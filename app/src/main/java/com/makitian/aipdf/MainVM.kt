@@ -1,0 +1,744 @@
+package com.makitian.aipdf
+
+import android.app.Application
+import android.app.DownloadManager
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import androidx.documentfile.provider.DocumentFile
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+class Msg(val user: Boolean, text: String, val compare: Boolean = false) {
+    var text by mutableStateOf(text)
+    var sources by mutableStateOf(emptyList<Hit>())
+    var terms = emptyList<String>()
+    var done by mutableStateOf(true)
+    var savedId by mutableStateOf<Long?>(null)
+    var status by mutableStateOf("")
+    var followUps by mutableStateOf(emptyList<String>())
+    /** Index of the source shown as a picture in the chat, or -1. */
+    var figure by mutableStateOf(-1)
+    /** Source numbers the answer actually cites. */
+    val cited: Set<Int> get() = Regex("\\[(\\d+(?:\\s*,\\s*\\d+)*)\\]").findAll(text)
+        .flatMap { m -> m.groupValues[1].split(',').mapNotNull { it.trim().toIntOrNull() } }.toSet()
+}
+
+class MainVM(private val app: Application) : AndroidViewModel(app) {
+    private val prefs = app.getSharedPreferences("settings", 0)
+    // declared before init {}: init already loads the model
+    private var loadJob: Job? = null
+    private var idleJob: Job? = null
+    private var asleep = false
+    private val lib = Lib.get(app)
+    private val db = lib.db
+    private val emb = lib.emb
+    private val llm = Llm(app)
+
+    val msgs = mutableStateListOf<Msg>()
+    // shared with the background indexing service
+    var books: List<Book> get() = Lib.books; private set(v) { Lib.books = v }
+    var status: String get() = Lib.status; set(v) { Lib.status = v }
+    var busy: Boolean get() = Lib.busy; private set(v) { Lib.busy = v }
+    var generating by mutableStateOf(false); private set
+    var category by mutableStateOf<String?>(null)
+    /** Books chosen in the filter (Choose books…); empty = the whole shelf. */
+    var chosenBooks by mutableStateOf<Set<Long>>(emptySet())
+    var folder by mutableStateOf(prefs.getString("tree", null)); private set
+    var modelInfo by mutableStateOf("None — search-only mode"); private set
+    var useGpu by mutableStateOf(prefs.getBoolean("gpu", true)); private set
+    var textScale by mutableStateOf(prefs.getFloat("scale", 1f)); private set
+    var modelPath by mutableStateOf(prefs.getString("model", null)); private set
+    var hfToken by mutableStateOf(prefs.getString("hf", "") ?: ""); private set
+    var downloaded by mutableStateOf(emptySet<String>()); private set
+    var dlText by mutableStateOf<String?>(null); private set
+    var dlFraction by mutableStateOf(0f); private set
+    var dlError by mutableStateOf<String?>(null); private set
+    var theme by mutableStateOf(prefs.getString("theme", "system") ?: "system"); private set
+    var pageMode by mutableStateOf(prefs.getString("pagemode", null) ?: if (prefs.getBoolean("night", false)) "night" else "day"); private set
+    var fingerDraw by mutableStateOf(prefs.getBoolean("fingerdraw", false)); private set
+    var chats by mutableStateOf(emptyList<ChatInfo>()); private set
+    var saved by mutableStateOf(emptyList<SavedItem>()); private set
+    var compareMode by mutableStateOf(false)
+    var chatId by mutableStateOf<Long?>(null); private set
+    private val dm = app.getSystemService(DownloadManager::class.java)
+
+    init {
+        PDFBoxResourceLoader.init(app)
+        viewModelScope.launch(Dispatchers.IO) { books = db.books() }
+        modelPath?.let { if (File(it).exists()) loadModel(it) }
+        refreshDownloaded()
+        // resume watching a download that was running when the app closed
+        val id = prefs.getLong("dl", -1)
+        Models.LIST.firstOrNull { it.file == prefs.getString("dlFile", null) }?.let { m ->
+            if (id >= 0) { dlText = "Downloading ${m.name}…"; viewModelScope.launch(Dispatchers.IO) { watch(id, m) } }
+        }
+        viewModelScope.launch(Dispatchers.IO) { refreshLists() }
+        sync() // picks up new / changed / deleted books on every start
+        // follow the background reader (it runs in its own process)
+        viewModelScope.launch(Dispatchers.IO) {
+            var wasBusy = false
+            while (true) {
+                kotlinx.coroutines.delay(1500)
+                readExport()
+                if (localRun || System.currentTimeMillis() - startedAt < 12_000) continue
+                val (b, s) = Lib.readStatus(app) ?: (false to "")
+                if (b || wasBusy) { books = db.books(); if (s.isNotBlank()) status = s }
+                busy = b; wasBusy = b
+            }
+        }
+    }
+    @Volatile private var localRun = false
+    @Volatile private var startedAt = 0L
+
+    var drawTip by mutableStateOf(!prefs.getBoolean("drawtip_seen", false)); private set
+    fun dismissDrawTip() { drawTip = false; prefs.edit().putBoolean("drawtip_seen", true).apply() }
+    fun setThemeMode(t: String) { theme = t; prefs.edit().putString("theme", t).apply() }
+    fun setPage(m: String) { pageMode = m; prefs.edit().putString("pagemode", m).apply() }
+    // ---- reading rules, editions, whole-library tools ----
+    private fun rules() = runCatching { Lib.rulesFile(app).readText() }.getOrDefault("")
+    var onlyCharging by mutableStateOf("charging=1" in rules()); private set
+    var lowBattery by mutableStateOf("lowbat=1" in rules()); private set
+    private fun saveRules() = runCatching { Lib.rulesFile(app).writeText("charging=${if (onlyCharging) 1 else 0}\nlowbat=${if (lowBattery) 1 else 0}\n") }
+    fun toggleCharging() { onlyCharging = !onlyCharging; saveRules() }
+    fun toggleLowBattery() { lowBattery = !lowBattery; saveRules() }
+    var preferNewest by mutableStateOf(prefs.getBoolean("newest", false)); private set
+    /** Settings → Passages per answer: 4, 6 (standard), 8 or 10. */
+    var passages by mutableIntStateOf(prefs.getInt("passages", 6)); private set
+    fun updatePassages(n: Int) { passages = n; prefs.edit().putInt("passages", n).apply() }
+
+    fun togglePreferNewest() { preferNewest = !preferNewest; prefs.edit().putBoolean("newest", preferNewest).apply() }
+    /** Settings → AI freedom: "strict" (only your books), "balanced" (may explain, marked), "open" (may add its own suggestions, marked). */
+    var freedom by mutableStateOf(prefs.getString("freedom", "strict") ?: "strict"); private set
+    fun updateFreedom(f: String) { freedom = f; prefs.edit().putString("freedom", f).apply() }
+
+    /** Read every book again (e.g. after the PDF reader changed). Notes, chats and saved answers stay. */
+    fun reindexAll() {
+        if (busy) { status = "Stop the current reading first (menu → Stop)"; return }
+        viewModelScope.launch(Dispatchers.IO) {
+            db.resetAll(); CrashLog.clearAllAttempts("")
+            withContext(Dispatchers.Main) { books = db.books(); sync() }
+        }
+    }
+
+    /** Space used: search index, cached pictures, AI models (bytes). */
+    fun storage(): Triple<Long, Long, Long> {
+        fun size(f: File?): Long = if (f == null || !f.exists()) 0 else if (f.isFile) f.length() else f.listFiles()?.sumOf { size(it) } ?: 0
+        val dbf = app.getDatabasePath("library.db")
+        val index = listOf("", "-wal", "-shm", "-journal").sumOf { size(File(dbf.path + it)) }
+        return Triple(index, size(app.cacheDir), size(app.getExternalFilesDir("models")))
+    }
+    fun clearCache() { runCatching { app.cacheDir.listFiles()?.forEach { it.deleteRecursively() } } }
+
+    fun backup(out: Uri) = viewModelScope.launch(Dispatchers.IO) {
+        val r = runCatching { app.contentResolver.openOutputStream(out)!!.use { it.write(db.backup().toByteArray()) } }
+        withContext(Dispatchers.Main) { Toast.makeText(app, if (r.isSuccess) "Backup saved" else "Backup failed: ${r.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show() }
+    }
+    fun restore(src: Uri) = viewModelScope.launch(Dispatchers.IO) {
+        val r = runCatching { db.restore(app.contentResolver.openInputStream(src)!!.use { String(it.readBytes()) }) }
+        refreshLists()
+        withContext(Dispatchers.Main) { Toast.makeText(app, r.getOrElse { "Couldn't restore: ${it.message}" }, Toast.LENGTH_LONG).show() }
+    }
+
+    fun toggleFingerDraw() { fingerDraw = !fingerDraw; prefs.edit().putBoolean("fingerdraw", fingerDraw).apply() }
+
+    // ---------- reader data (call from a background thread) ----------
+    fun annots(id: Long) = db.annots(id)
+    fun addAnnot(a: Annot) = db.addAnnot(a)
+    fun deleteAnnot(id: Long) = db.deleteAnnot(id)
+    fun setNote(id: Long, note: String) = db.setNote(id, note)
+    fun bookmarks(id: Long) = db.bookmarks(id)
+    fun addBookmark(id: Long, page: Int, title: String) = db.addBookmark(id, page, title)
+    fun deleteBookmark(id: Long) = db.deleteBookmark(id)
+    fun chapters(id: Long) = db.chapters(id)
+    fun addChapter(id: Long, page: Int, title: String) = db.addChapter(id, page, title)
+    fun deleteChapter(id: Long) = db.deleteChapter(id)
+    val aiReady get() = llm.ready
+
+    /** Builds chapters for a PDF without contents: finds large-type lines, then (if a model is loaded) lets the AI pick real titles. */
+    suspend fun autoChapters(b: Book, progress: (String) -> Unit): Int {
+        var cands = PdfTools.headingCandidates(app, Uri.parse(b.uri), progress)
+        // drop running headers/footers that repeat on many pages
+        val repeats = cands.groupingBy { it.second.lowercase() }.eachCount()
+        cands = cands.filter { (repeats[it.second.lowercase()] ?: 0) <= 3 }
+        if (cands.isEmpty()) { db.replaceChapters(b.id, emptyList()); return 0 }
+        val sizes = cands.map { it.third }.sorted()
+        val big = sizes[(sizes.size * 0.6).toInt().coerceAtMost(sizes.lastIndex)]
+        val result = ArrayList<Pair<Int, String>>()
+        if (llm.ready) {
+            cands.chunked(60).forEachIndexed { i, batch ->
+                progress("AI is picking chapter titles… ${i * 60 + batch.size} of ${cands.size}")
+                var out = ""
+                runCatching {
+                    llm.generate("Below are lines printed in large type in a book, as page|size|text. Keep only real chapter and main " +
+                        "section titles (skip running headers, figure or table labels and repeated lines). Fix capitalization. " +
+                        "Reply only with lines in the form page|title.\n\n" +
+                        batch.joinToString("\n") { "${it.first}|${"%.0f".format(it.third)}|${it.second}" }) { out = it }
+                }
+                val picked = Regex("(?m)^\\s*(\\d+)\\s*\\|\\s*(.+)$").findAll(out).mapNotNull { m ->
+                    m.groupValues[1].toIntOrNull()?.let { it to m.groupValues[2].trim() }
+                }.filter { (p, t) -> t.isNotBlank() && batch.any { it.first == p } }.toList()
+                result += picked.ifEmpty { batch.filter { it.third >= big }.map { it.first to it.second } }
+            }
+        } else result += cands.filter { it.third >= big }.map { it.first to it.second }
+        val clean = result.distinctBy { it.first to it.second.lowercase() }.sortedBy { it.first }.take(400)
+        db.replaceChapters(b.id, clean)
+        return clean.size
+    }
+
+    // ---- export progress (from the export process) ----
+    class ExportState(val state: String, val title: String, val detail: String, val out: Uri?)
+    var export by mutableStateOf<ExportState?>(null); private set
+    private fun readExport() {
+        val l = runCatching { Lib.exportFile(app).readText().split("\n", limit = 5) }.getOrNull()
+        if (l == null || l.size < 5) { if (export?.state != "starting") export = null; return }
+        val age = System.currentTimeMillis() - (l[0].toLongOrNull() ?: 0)
+        // a running export that went quiet was ended by the system
+        val state = if (l[1] == "running" && age > 20_000) "failed" else l[1]
+        export = ExportState(state, if (state != l[1]) "Export stopped" else l[2],
+            if (state != l[1]) "The export was ended by the phone. Try fewer pages." else l[3], l[4].takeIf { it.isNotBlank() }?.let(Uri::parse))
+    }
+    fun cancelExport() { runCatching { app.startService(Intent(app, ExportService::class.java).setAction(ExportService.ACTION_CANCEL)) } }
+    fun dismissExport() { runCatching { Lib.exportFile(app).delete() }; export = null }
+    fun openExport(share: Boolean) {
+        val u = export?.out ?: return
+        val i = if (share) Intent.createChooser(Intent(Intent.ACTION_SEND).setType("application/pdf").putExtra(Intent.EXTRA_STREAM, u)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Share PDF")
+            else Intent(Intent.ACTION_VIEW).setDataAndType(u, "application/pdf").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        runCatching { app.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            .onFailure { Toast.makeText(app, "No app found to open PDFs", Toast.LENGTH_LONG).show() }
+    }
+
+    fun exportPdf(b: Book, out: Uri, pages: List<Int>?, withNotes: Boolean) {
+        runCatching { Lib.exportFile(app).delete() }
+        export = ExportState("starting", "Exporting ${b.name}", "Getting ready…", null)
+        // runs in its own process with a progress notification
+        val i = Intent(app, ExportService::class.java).setData(out)
+            .putExtra("src", b.uri).putExtra("book", b.id).putExtra("name", b.name).putExtra("notes", withNotes)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        pages?.let { i.putExtra("pages", it.toIntArray()) }
+        val started = runCatching { androidx.core.content.ContextCompat.startForegroundService(app, i) }.isSuccess
+        Toast.makeText(app, if (started) "Exporting in the background. Progress is in your notifications." else "Couldn't start the export", Toast.LENGTH_LONG).show()
+    }
+    fun lastPage(id: Long) = prefs.getInt("page_$id", 1)
+    fun saveLastPage(id: Long, p: Int) = prefs.edit().putInt("page_$id", p).apply()
+    fun findInBook(id: Long, q: String, phrase: Boolean = false, whole: Boolean = false) =
+        runCatching { db.findInBook(id, q, phrase, whole) }.getOrDefault(emptyList()).also { if (q.isNotBlank()) rememberSearch(q) }
+
+    /** Recent searches inside books (this session and the last few). */
+    var recentSearches by mutableStateOf(prefs.getString("recent_find", "")!!.split("\n").filter { it.isNotBlank() }); private set
+    private fun rememberSearch(q: String) {
+        recentSearches = (listOf(q.trim()) + recentSearches.filter { !it.equals(q.trim(), true) }).take(6)
+        prefs.edit().putString("recent_find", recentSearches.joinToString("\n")).apply()
+    }
+
+    fun setToken(t: String) { hfToken = t.trim(); prefs.edit().putString("hf", hfToken).apply() }
+
+    private fun modelFile(m: ModelInfo) = File(app.getExternalFilesDir("models"), m.file)
+
+    private fun refreshDownloaded() {
+        downloaded = Models.LIST.filter { m -> modelFile(m).let { it.exists() && it.length() > 0 } && prefs.getString("dlFile", null) != m.file }
+            .map { it.file }.toSet()
+    }
+
+    fun download(m: ModelInfo) {
+        if (dlText != null) return
+        dlText = "Starting ${m.name}…"; dlFraction = 0f; dlError = null
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val (url, needsToken) = Models.resolve(m, hfToken)
+                modelFile(m).delete()
+                val req = DownloadManager.Request(Uri.parse(url))
+                    .setTitle("AI-PDF: ${m.name}")
+                    .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                    .setDestinationInExternalFilesDir(app, "models", m.file)
+                if (needsToken) req.addRequestHeader("Authorization", "Bearer $hfToken")
+                val id = dm.enqueue(req)
+                prefs.edit().putLong("dl", id).putString("dlFile", m.file).apply()
+                watch(id, m)
+            } catch (e: Throwable) { dlText = null; dlError = e.message ?: "Download failed. Check your internet and try again." }
+        }
+    }
+
+    fun cancelDownload() {
+        val id = prefs.getLong("dl", -1)
+        if (id >= 0) dm.remove(id)
+        prefs.edit().remove("dl").remove("dlFile").apply()
+        dlText = null; refreshDownloaded()
+    }
+
+    private suspend fun watch(id: Long, m: ModelInfo) {
+        while (true) {
+            val row = dm.query(DownloadManager.Query().setFilterById(id)).use { c ->
+                if (!c.moveToFirst()) null else listOf(
+                    c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)),
+                    c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)),
+                    c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)),
+                    c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON)))
+            }
+            if (row == null) { dlText = null; prefs.edit().remove("dl").remove("dlFile").apply(); refreshDownloaded(); return }
+            val (st, got, total, reason) = row
+            when (st.toInt()) {
+                DownloadManager.STATUS_SUCCESSFUL -> {
+                    prefs.edit().remove("dl").remove("dlFile").apply()
+                    dlText = null; refreshDownloaded(); useModel(m); return
+                }
+                DownloadManager.STATUS_FAILED -> {
+                    prefs.edit().remove("dl").remove("dlFile").apply()
+                    dlText = null; dlError = "Download failed (code $reason). Check your internet and try again."; refreshDownloaded(); return
+                }
+                else -> {
+                    dlFraction = if (total > 0) got.toFloat() / total else 0f
+                    dlText = "Downloading ${m.name}: ${got shr 20} / ${if (total > 0) total shr 20 else m.sizeMb} MB" +
+                        if (st.toInt() == DownloadManager.STATUS_PAUSED) " (paused, waiting for connection)" else ""
+                }
+            }
+            delay(1000)
+        }
+    }
+
+    fun useModel(m: ModelInfo) {
+        val path = modelFile(m).path
+        prefs.edit().putString("model", path).apply(); modelPath = path
+        loadModel(path)
+    }
+
+    fun deleteModel(m: ModelInfo) {
+        val f = modelFile(m)
+        if (modelPath == f.path) {
+            llm.close(); modelInfo = "None — search-only mode"; modelPath = null
+            prefs.edit().remove("model").apply()
+        }
+        f.delete(); refreshDownloaded()
+    }
+
+    fun setFolder(uri: Uri) {
+        app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        prefs.edit().putString("tree", uri.toString()).apply()
+        folder = uri.toString(); sync()
+    }
+
+    /**
+     * Reads new/changed books. [fresh] (the Sync button) also restarts a reading that's already running,
+     * with a new scan of the folder, so removed or added books are picked up straight away.
+     */
+    fun sync(fresh: Boolean = false) {
+        val f = folder ?: return
+        if (busy && !fresh) return
+        if (busy && localRun) return
+        busy = true; status = if (fresh) "Starting over with a fresh scan…" else "Getting ready…"; startedAt = System.currentTimeMillis()
+        // runs as a background service so big books keep indexing outside the app
+        runCatching { androidx.core.content.ContextCompat.startForegroundService(app, Intent(app, IndexService::class.java).putExtra("tree", f).putExtra("fresh", fresh)) }
+            .onFailure {
+                localRun = true
+                viewModelScope.launch {
+                    try { lib.indexer.sync(Uri.parse(f)) { status = it }; status = "Library up to date" }
+                    catch (e: Throwable) { status = "Sync error: ${e.message}" }
+                    books = db.books(); busy = false; localRun = false
+                }
+            }
+    }
+
+    /** Stops background reading after the current page batch; progress is kept and Sync continues it. */
+    fun stopReading() {
+        runCatching { app.startService(Intent(app, IndexService::class.java).setAction(IndexService.ACTION_STOP)) }
+        status = "Stopping…"
+    }
+
+    /** Read a book again from the start (also gives a skipped book another chance). */
+    fun reindex(b: Book) {
+        if (busy) { status = "Stop the current reading first (menu → Stop)"; return }
+        viewModelScope.launch(Dispatchers.IO) {
+            db.reset(b.id); CrashLog.clearAllAttempts(b.uri)
+            withContext(Dispatchers.Main) { books = db.books(); sync() }
+        }
+    }
+
+    /** What the app read on a page, to check a book's text came out right. */
+    fun pageText(b: Book, page: Int) = db.pageText(b.id, page).ifBlank { "(nothing was read on this page)" } +
+        "\n\n— ${db.chunkCount(b.id)} passages indexed for this book —"
+
+    fun pickModel(uri: Uri) {
+        if (busy) return
+        busy = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val name = DocumentFile.fromSingleUri(app, uri)?.name ?: "model.litertlm"
+                if (!name.endsWith(".litertlm", true)) { status = "Only .litertlm model files work (e.g. Gemma 4 E2B or E4B)."; busy = false; return@launch }
+                // only remove an old *copied* model; downloaded ones stay until deleted
+                modelPath?.let { if (it.startsWith(app.filesDir.path)) File(it).delete() }
+                val out = File(app.filesDir, name)
+                val total = DocumentFile.fromSingleUri(app, uri)?.length() ?: 0L
+                app.contentResolver.openInputStream(uri)!!.use { inp ->
+                    out.outputStream().use { o ->
+                        val buf = ByteArray(1 shl 20); var copied = 0L; var r: Int
+                        while (inp.read(buf).also { r = it } > 0) {
+                            o.write(buf, 0, r); copied += r
+                            if (total > 0) status = "Copying model… ${copied * 100 / total}%"
+                        }
+                    }
+                }
+                prefs.edit().putString("model", out.path).apply()
+                modelPath = out.path
+                busy = false
+                loadModel(out.path)
+            } catch (e: Throwable) { status = "Model copy failed: ${e.message}"; busy = false }
+        }
+    }
+
+    /** App left: after 5 minutes in the background the model is released, so the phone stays quick. */
+    fun onAppHidden() {
+        idleJob?.cancel()
+        idleJob = viewModelScope.launch(Dispatchers.IO) {
+            kotlinx.coroutines.delay(5 * 60_000L)
+            if (!generating && llm.ready) { llm.close(); asleep = true; modelInfo = "Resting (loads again when you open the app)" }
+        }
+    }
+    /** App back: load the model again in the background, so it's ready before the next question. */
+    fun onAppShown() {
+        idleJob?.cancel()
+        if (asleep) { asleep = false; modelPath?.let { if (File(it).exists()) loadModel(it) } }
+    }
+
+    private fun loadModel(path: String) {
+        loadJob = viewModelScope.launch(Dispatchers.IO) {
+            modelInfo = "Loading…"
+            try { llm.load(path, useGpu); modelInfo = "${File(path).name} (${llm.backend})" }
+            catch (e: Throwable) { modelInfo = "Failed to load: ${e.message}" }
+        }
+    }
+
+    fun toggleGpu() {
+        useGpu = !useGpu; prefs.edit().putBoolean("gpu", useGpu).apply()
+        modelPath?.let { if (File(it).exists()) loadModel(it) }
+    }
+
+    fun scaleText(d: Float) {
+        textScale = (textScale + d).coerceIn(0.8f, 1.6f); prefs.edit().putFloat("scale", textScale).apply()
+    }
+
+    fun categories() = books.map { it.category }.distinct()
+
+    // ---------- chat history ----------
+
+    private fun refreshLists() { chats = db.chats(); saved = db.saved() }
+
+    fun newChat() { if (!generating) { msgs.clear(); chatId = null } }
+
+    fun openChat(id: Long) {
+        if (generating) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val sv = db.saved()
+            val list = db.loadMsgs(id).map { m ->
+                Msg(m.user, m.text, m.compare).also { x ->
+                    x.sources = m.sources; x.terms = m.terms; x.figure = m.figure
+                    if (!m.user) x.savedId = sv.firstOrNull { it.answer == m.text }?.id
+                }
+            }
+            withContext(Dispatchers.Main) { msgs.clear(); msgs.addAll(list); chatId = id }
+        }
+    }
+
+    fun deleteChat(id: Long) {
+        if (generating && chatId == id) return
+        viewModelScope.launch(Dispatchers.IO) {
+            db.deleteChat(id)
+            if (chatId == id) withContext(Dispatchers.Main) { msgs.clear(); chatId = null }
+            refreshLists()
+        }
+    }
+
+    // ---------- saved answers ----------
+    fun toggleSave(m: Msg) {
+        val q = msgs.getOrNull(msgs.indexOf(m) - 1)?.takeIf { it.user }?.text ?: ""
+        viewModelScope.launch(Dispatchers.IO) {
+            val id = m.savedId
+            if (id != null) { db.deleteSaved(id); m.savedId = null }
+            else m.savedId = db.addSaved(q, m.text, m.sources, m.figure)
+            refreshLists()
+        }
+    }
+
+    fun deleteSaved(id: Long) {
+        msgs.filter { it.savedId == id }.forEach { it.savedId = null }
+        viewModelScope.launch(Dispatchers.IO) { db.deleteSaved(id); refreshLists() }
+    }
+
+    fun asText(q: String, a: String, sources: List<Hit>) = buildString {
+        if (q.isNotBlank()) append("Q: $q\n\n")
+        append(Markdown.plain(a).trim())
+        if (sources.isNotEmpty()) append("\n\nSources: " + sources.mapIndexed { i, h -> "[${i + 1}] ${h.book}, ${Formats.unit(h.kind)} ${h.page}" }.joinToString("; "))
+    }
+
+    fun exportSaved(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val md = "# AI-PDF notes\n\n" + saved.joinToString("\n\n---\n\n") { s ->
+                "## ${s.question.ifBlank { "Answer" }}\n\n${s.answer.trim()}\n\n" +
+                    s.sources.mapIndexed { i, h -> "- [${i + 1}] ${h.book}, ${Formats.unit(h.kind)} ${h.page}" }.joinToString("\n")
+            }
+            val ok = runCatching { app.contentResolver.openOutputStream(uri)!!.use { it.write(md.toByteArray()) } }.isSuccess
+            withContext(Dispatchers.Main) { Toast.makeText(app, if (ok) "Notes exported" else "Couldn't save the file", Toast.LENGTH_SHORT).show() }
+        }
+    }
+
+
+    var style by mutableStateOf(prefs.getString("style", "detailed") ?: "detailed"); private set
+    fun setAnswerStyle(v: String) { style = v; prefs.edit().putString("style", v).apply() }
+    private var genJob: Job? = null
+
+    fun stop() { genJob?.cancel() }
+
+    fun ask(q: String) {
+        if (q.isBlank() || generating) return
+        val question = q.trim()
+        val compare = compareMode
+        val st = style
+        // previous exchange, for follow-up questions like "what about in children?"
+        val prevQ = msgs.lastOrNull { it.user }?.text
+        val prevA = msgs.lastOrNull { !it.user }?.text?.takeIf { llm.ready && it.isNotBlank() }
+        msgs += Msg(true, question)
+        val reply = Msg(false, "", compare).also { it.done = false; it.status = "Searching your library…"; msgs += it }
+        generating = true
+        CrashLog.crumb(if (compare) "comparing books for: $question" else "answering ($st): $question")
+        genJob = viewModelScope.launch(Dispatchers.IO) {
+            // the model may still be loading (app just opened): wait for it
+            loadJob?.let { if (it.isActive) { reply.status = "Getting the AI model ready…"; it.join() } }
+            try {
+                // fix typos ("hyponatr3mia" → "hyponatremia") using the words in your books
+                val fixes = runCatching { db.spellFix(Db.terms(question)) }.getOrDefault(emptyMap())
+                val question = Db.applyFixes(question, fixes)
+                val rq = if (prevQ != null && Db.terms(question).size < 4) "$question $prevQ" else question
+                // widen the search: built-in synonyms, plus the AI's own keywords when a model is loaded
+                if (llm.ready) reply.status = "Finding related terms…"
+                val aiWords = if (llm.ready) runCatching { llm.keywords(rq) }.getOrDefault("") else ""
+                reply.status = "Searching your library…"
+                val sq = Db.expand(rq) + " " + aiWords
+                reply.terms = Db.terms(rq + " " + aiWords)
+                val qv = emb.embed(rq)
+                // keep the whole request well inside the model's memory (too long can crash the AI engine)
+                // the last answer closed the app (AI engine crash): answer this one in safe mode (less text, no picture)
+                val safe = prefs.getBoolean("answer_crash", false)
+                prefs.edit().putBoolean("answer_crash", true).commit()
+                // Settings → Passages per answer; the total text stays about the same, so more passages are shorter
+                val n = if (llm.small || safe) 4 else passages
+                val picked = chosenBooks.ifEmpty { null }
+                val max = if (llm.small) 600 else if (compare) 800 else (5400 / n).coerceIn(450, 900)
+                // two-part questions ("treatment ... and its dose") are searched part by part, then merged
+                val parts = question.split(Regex("(?i)\\s+(?:and|&|as well as|plus)\\s+(?:its |their |the |what |how )?"), limit = 2)
+                    .map { it.trim() }.filter { Db.terms(it).isNotEmpty() }
+                val split = !compare && parts.size == 2 && (Db.terms(parts[1]) - Db.terms(parts[0]).toSet()).isNotEmpty()
+                var hits = try {
+                    if (compare) db.search(sq, qv, category, 40, only = picked).distinctBy { it.fileId }.take(4)
+                    else if (split) {
+                        val q2 = parts[1] + " " + parts[0]
+                        val a = db.search(Db.expand(parts[0]) + " " + aiWords, qv, category, n, core = Db.terms(parts[0]), only = picked)
+                        val b = db.search(Db.expand(q2) + " " + aiWords, emb.embed(q2), category, n, core = Db.terms(q2), only = picked)
+                        (0 until n).flatMap { listOfNotNull(a.getOrNull(it), b.getOrNull(it)) }.distinctBy { it.fileId to it.page }.take(n)
+                    }
+                    else db.search(sq, qv, category, n, core = Db.terms(question), only = picked)
+                } catch (e: Exception) { reply.text = "Search error: ${e.message}"; return@launch }
+                // relevance gate: if no passage contains any search word (question + synonyms), don't let the AI guess
+                val own = Db.terms(Db.expand(rq) + " " + aiWords)
+                if (own.isNotEmpty() && hits.none { h -> own.any { t -> Regex("\\b${Regex.escape(t.take(maxOf(4, t.length - 2)))}", RegexOption.IGNORE_CASE).containsMatchIn(h.text) } })
+                    hits = emptyList()
+                // "discuss / explain / overview" questions: also read the rest of the best section (next page)
+                val discuss = Regex("(?i)^\\s*(discuss|explain|describe|overview|summari[sz]e|tell me about|what (is|are)|approach to|management of|how (do|to) (manage|treat))\\b").containsMatchIn(question)
+                if (discuss && !compare && hits.isNotEmpty()) {
+                    val h = hits[0]
+                    val next = runCatching { db.pageText(h.fileId, h.page + 1) }.getOrDefault("")
+                    if (next.isNotBlank()) hits = listOf(h.copy(text = h.text + "\n" + next.take(1500))) + hits.drop(1)
+                }
+                // different editions of the same book: keep only the newest if that's the setting
+                val ed = hits.map { it.fileId }.distinct().mapNotNull { id -> books.firstOrNull { it.id == id } }
+                    .groupBy { Db.family(it.name) }.filterKeys { it != null }
+                    .filterValues { l -> l.mapNotNull { Db.edition(it.name) }.distinct().size >= 2 }
+                var editionNote = ""
+                if (ed.isNotEmpty()) {
+                    if (preferNewest) {
+                        val older = ed.values.flatMap { l -> val top = l.maxOf { Db.edition(it.name) ?: 0 }; l.filter { (Db.edition(it.name) ?: 0) < top } }.map { it.id }.toSet()
+                        hits = hits.filter { it.fileId !in older }
+                        editionNote = "_Older editions were left out (Settings → Prefer the newest edition)._"
+                    } else editionNote = "_Sources include different editions (" + ed.values.flatten().joinToString(", ") { it.name.take(40) } +
+                        "). Doses and guidelines can differ, so check against the newest._"
+                }
+                reply.sources = hits
+                // figures in chat: show the chart/table/flowchart page; Gemma 4 also reads the picture
+                var figFile: java.io.File? = null
+                if (!compare && hits.isNotEmpty()) {
+                    val fi = if (safe) -1 else Figures.pick(question, hits)
+                    if (fi >= 0) { figFile = Figures.file(app, hits[fi]); reply.figure = if (figFile != null) fi else -1 }
+                }
+                val seeFig = llm.vision && figFile != null
+                when {
+                    hits.isEmpty() -> reply.text = "Not found in your library. Try other words or a key term from the book."
+                    !llm.ready -> reply.text = if (compare) "No AI model loaded. Here is what each book says:"
+                        else "No AI model loaded, so here are the best matching passages:\n\n" +
+                            hits.mapIndexed { i, h -> "**[${i + 1}] ${h.book}, ${Formats.unit(h.kind)} ${h.page}**\n${h.text.take(600)}" }.joinToString("\n\n")
+                    else -> {
+                        val firstMax = if (discuss && !safe) max * 2 else max
+                        // keep the whole request inside the model's memory: a page picture takes room too
+                        val cap = if (safe) 2600 else if (seeFig) 3800 else 5400
+                        llm.temperature = when (freedom) { "open" -> 0.5; "balanced" -> 0.35; else -> 0.25 }
+                        val prompt = if (compare) Llm.comparePrompt(question, hits, max)
+                            else Llm.prompt(question, hits, prevQ, prevA, st, max, if (seeFig) reply.figure else -1, firstMax, freedom, cap)
+                        reply.status = if (!compare && Llm.plans(st)) "Thinking…" else ""
+                        var raw = ""
+                        if (seeFig) reply.status = "Reading the figure…"
+                        val show: (String) -> Unit = { t ->
+                            raw = t
+                            val i = t.indexOf("ANSWER:")
+                            if (!compare && Llm.plans(st)) { if (i >= 0) { reply.status = ""; reply.text = t.substring(i + 7).trimStart() } }
+                            else reply.text = t
+                        }
+                        val budget = Llm.budget(st) + if (Llm.plans(st)) 800 else 0
+                        val looped = llm.generate(prompt, if (seeFig) figFile.path else null, maxChars = budget, onText = show)
+                        // it got stuck repeating itself: write it once more, a little more freely, and keep the better one
+                        if (looped) {
+                            val first = reply.text
+                            reply.status = "Rewriting to avoid repetition…"
+                            reply.text = ""
+                            llm.generate(prompt + "\n\nWrite each point only once. Do not repeat any sentence.", if (seeFig) figFile.path else null,
+                                temp = llm.temperature + 0.2, maxChars = budget, onText = show)
+                            if (reply.text.length < first.length / 2) reply.text = first
+                            reply.status = ""
+                        }
+                        // the model skipped the plan format: show everything except a stray NOTES block
+                        if (reply.text.isBlank()) reply.text = raw.substringAfter("ANSWER:").replace(Regex("(?s)^\\s*NOTES:.*?\\n\\n"), "").trim()
+                        // check pass: re-read the draft against the sources (all styles except Quick)
+                        if (st != "quick" && !reply.text.trim().startsWith("Not found", true)) {
+                            reply.status = "Double-checking against your books…"
+                            val draft = reply.text
+                            var checked = ""
+                            runCatching { llm.generate(Llm.checkPrompt(question, hits, draft, (max * 0.75).toInt(), (firstMax * 0.75).toInt(), freedom), temp = 0.3,
+                                maxChars = draft.length + 600) { checked = it } }
+                            if (checked.trim().length >= draft.length * 0.4) reply.text = checked.trim()
+                        }
+                        reply.text = guard(Db.tidy(reply.text), hits)
+                        if (reply.text.trim().startsWith("Not found", true))
+                            reply.text = reply.text.trim() + "\n\nThe closest passages are linked below. Tap a source to check them yourself."
+                        reply.status = ""
+                        // follow-up suggestions
+                        if (!reply.text.startsWith("Not found")) runCatching {
+                            var f = ""
+                            llm.generate(Llm.followUpPrompt(question, reply.text)) { f = it }
+                            reply.followUps = f.lines().map { Markdown.clean(it.trim().trimStart('-', '*', '•', ' ').trim()) }
+                                .filter { it.length in 8..120 && it.endsWith("?") }.take(3)
+                        }
+                    }
+                }
+                if (compare && hits.map { it.fileId }.distinct().size == 1) reply.text += "\n\n_(Only one book in your library covers this.)_"
+                if (editionNote.isNotEmpty() && hits.isNotEmpty()) reply.text += "\n\n" + editionNote
+                // books that can't be searched yet: say so, so a thin answer isn't mistaken for "not in my books"
+                runCatching {
+                    val shelf = db.books().filter { if (picked != null) it.id in picked else category == null || it.category == category }
+                    val waiting = shelf.count { !it.done }; val failed = shelf.count { it.done && it.pages == -1 }
+                    if (waiting + failed > 0) reply.text += "\n\n_⚠️ " + listOfNotNull(
+                        if (waiting > 0) "$waiting book${if (waiting > 1) "s are" else " is"} still being read" else null,
+                        if (failed > 0) "$failed couldn't be read" else null).joinToString(" and ") +
+                        ", so this answer may be incomplete._"
+                }
+                if (safe && reply.text.isNotBlank()) reply.text += "\n\n_Answered in safe mode (fewer passages, no page picture) because the last answer closed the app._"
+                if (fixes.isNotEmpty()) reply.text = "_Showing results for **${fixes.values.joinToString(", ")}**._\n\n" + reply.text
+            } catch (e: CancellationException) {
+                reply.text = reply.text.trimEnd() + if (reply.text.isBlank()) "_(stopped)_" else "\n\n_(stopped)_"
+            } catch (e: Throwable) {
+                reply.text = "Model error: ${e.message}"
+            } finally {
+                withContext(NonCancellable) {
+                    // reached the end without the app closing: next answer runs normally
+                    prefs.edit().putBoolean("answer_crash", false).apply()
+                    reply.status = ""
+                    // keep the chat in history
+                    runCatching {
+                        val cid = chatId ?: db.newChat(question.take(80)).also { chatId = it }
+                        db.addMsg(cid, StoredMsg(true, question, emptyList(), emptyList(), false))
+                        db.addMsg(cid, StoredMsg(false, reply.text, reply.sources, reply.terms, compare, reply.figure))
+                        chats = db.chats()
+                    }
+                    reply.done = true
+                    generating = false
+                    CrashLog.crumb(null)
+                }
+            }
+        }
+    }
+
+    /**
+     * Safety net against made-up details: removes citations to sources that don't exist,
+     * and flags any number that appears in none of the sources.
+     */
+    /**
+     * Safety check on the answer: removes citations to sources that don't exist, and marks every number
+     * that isn't in the source the sentence cites (or in any source, if it cites none) with ⚠️.
+     */
+    private val UNITS = setOf("mg", "mcg", "µg", "g", "kg", "ml", "l", "dl", "mmol", "meq", "iu", "u", "units", "unit", "%", "mmhg", "mm", "cm", "h", "hr", "min")
+    private val NUM_UNIT = Regex("(?<![\\d./])(\\d+(?:\\.\\d+)?(?:/\\d+(?:\\.\\d+)?)?)(?![\\d])(?!\\.\\d)(\\s*(?:%|[A-Za-zµ][A-Za-zµ/]*))?")
+
+    private fun guard(answer: String, hits: List<Hit>): String {
+        fun norm(s: String) = s.replace(Regex("[\u2013\u2014\u2212]"), "-").replace(Regex("(?<=\\d),(?=\\d{3})"), "").replace('\u00A0', ' ')
+        val texts = hits.map { norm(it.text) }
+        val all = texts.joinToString(" ")
+        var flagged = false
+        val fixed = answer.replace(Regex("\\[(\\d+(?:\\s*,\\s*\\d+)*)\\]")) { m ->
+            val ok = m.groupValues[1].split(',').mapNotNull { it.trim().toIntOrNull() }.filter { it in 1..hits.size }
+            if (ok.isEmpty()) "" else "[" + ok.joinToString(", ") + "]"
+        }.lines().joinToString("\n") { raw ->
+            val line = norm(raw)
+            val cited = Regex("\\[([\\d,\\s]+)\\]").findAll(line).flatMap { it.groupValues[1].split(',') }
+                .mapNotNull { it.trim().toIntOrNull() }.filter { it in 1..hits.size }.toSet()
+            val src = if (cited.isEmpty()) all else cited.joinToString(" ") { texts[it - 1] }
+            val body = line.replace(Regex("\\[[\\d,\\s]+\\]"), "")
+            fun has(src: String, n: String) = Regex("(?<![\\d./])${Regex.escape(n)}(?![\\d])(?!\\.\\d)(?!/\\d)").containsMatchIn(src)
+            fun lev(a: String, b: String): Int {
+                val d = IntArray(b.length + 1) { it }
+                for (i in 1..a.length) {
+                    var prev = d[0]; d[0] = i
+                    for (j in 1..b.length) { val t = d[j]; d[j] = minOf(d[j] + 1, d[j - 1] + 1, prev + if (a[i - 1] == b[j - 1]) 0 else 1); prev = t }
+                }
+                return d[b.length]
+            }
+            // the model stutters on digits ("4111%" for "41%", "8775" for "875"): compare with repeats squashed
+            fun squash(x: String) = x.replace(Regex("(\\d)\\1+"), "$1")
+            val repair = HashMap<String, String>()
+            val bad = LinkedHashSet<String>()
+            // every number (also ratios like 875/125), with the unit after it: a dose is checked even if it's one digit
+            NUM_UNIT.findAll(body).forEach { m ->
+                val n = m.groupValues[1]
+                val unit = Regex("[A-Za-zµ%]+").find(m.groupValues[2])?.value?.lowercase()
+                val dose = unit != null && unit in UNITS
+                if ((n.length == 1 && !dose) || has(src, n) || has(all, n)) return@forEach
+                // the model slipped on a digit ("8775/125 mg" for the book's "875/125 mg", "1.1" for "11.1"):
+                // use the book's number when exactly one number in the sources is that close (and has the same unit)
+                val near = NUM_UNIT.findAll(all).map { it.groupValues[1] to Regex("[A-Za-zµ%]+").find(it.groupValues[2])?.value?.lowercase() }
+                    .filter { (c, _) -> c != n && c.length >= 2 && (lev(n, c) <= 1 || squash(n) == squash(c) || (c.length >= 3 && (n.startsWith(c) || n.endsWith(c) || c.startsWith(n) || c.endsWith(n)))) }
+                    .toList()
+                val sameUnit = if (unit != null) near.filter { it.second != null && (it.second!!.startsWith(unit) || unit.startsWith(it.second!!)) } else near
+                val fits = sameUnit.map { it.first }.distinct()
+                if (fits.size == 1 && (unit != null || n.length >= 3)) repair[n] = fits[0] else bad += n
+            }
+            var out = line
+            repair.forEach { (n, r) -> out = out.replace(Regex("(?<![\\d./])${Regex.escape(n)}(?![\\d])(?!\\.\\d)(?!/\\d)"), r) }
+            if (bad.isNotEmpty()) flagged = true
+            // mark the number itself, so it's clear which one to check
+            out = bad.fold(out) { acc, n -> acc.replace(Regex("(?<![\\d./])${Regex.escape(n)}(?![\\d])(?!\\.\\d)(?!/\\d)"), "$n⚠️") }
+            if (repair.isEmpty() && bad.isEmpty()) raw else out
+        }
+        return if (flagged) "$fixed\n\n_⚠️ marks a number that isn't in the book page it cites. Check the original page before using it._" else fixed
+    }
+
+    override fun onCleared() { llm.close() }
+}

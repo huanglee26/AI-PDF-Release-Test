@@ -1,0 +1,39 @@
+import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+
+plugins {
+    kotlin("jvm") version "2.4.0"
+    id("org.jetbrains.kotlin.plugin.compose") version "2.4.0"
+    id("org.jetbrains.compose") version "1.9.0"
+}
+
+dependencies {
+    implementation(compose.desktop.currentOs)
+    implementation(compose.material3)
+    implementation("org.jetbrains.compose.material:material-icons-core:1.7.3")
+    implementation("org.jetbrains.compose.material:material-icons-extended:1.7.3")
+    implementation("org.json:json:20240303")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.10.2")
+    implementation("com.google.ai.edge.litertlm:litertlm-jvm:0.18.0")
+    implementation("org.apache.pdfbox:pdfbox:3.0.3")
+    implementation("org.xerial:sqlite-jdbc:3.46.1.3")
+    implementation("org.jsoup:jsoup:1.18.1")
+}
+
+kotlin { jvmToolchain(21) }
+
+compose.desktop {
+    application {
+        mainClass = "aipdf.MainKt"
+        jvmArgs += listOf("-Xmx6g")
+        nativeDistributions {
+            appResourcesRootDir.set(project.layout.projectDirectory.dir("resources"))
+            targetFormats(TargetFormat.Msi)
+            packageName = "AI-PDF"
+            packageVersion = "1.0.0"
+            description = "Offline study assistant for your own books"
+            vendor = "MakiTiAn"
+            includeAllModules = true
+            windows { menu = true; shortcut = true; dirChooser = true; upgradeUuid = "6f1d7c2e-3b7a-4f0e-9a51-2c4d8e7b9a10"; iconFile.set(project.file("icon.ico")) }
+        }
+    }
+}

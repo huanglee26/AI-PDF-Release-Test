@@ -1,0 +1,733 @@
+package com.makitian.aipdf
+
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Bundle
+import android.speech.RecognizerIntent
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.QuestionAnswer
+import androidx.compose.material.icons.filled.LocalLibrary
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material.icons.automirrored.outlined.CompareArrows
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.tom_roush.pdfbox.io.MemoryUsageSetting
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.text.PDFTextStripper
+import com.tom_roush.pdfbox.text.TextPosition
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+class MainActivity : ComponentActivity() {
+    private var vm: MainVM? = null
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        CrashLog.install(this)
+        enableEdgeToEdge()
+        setContent { App(viewModel<MainVM>().also { vm = it }) }
+    }
+    // the AI model is released after a while in the background (frees memory) and ready again on return
+    override fun onStart() { super.onStart(); vm?.onAppShown() }
+    override fun onStop() { vm?.onAppHidden(); super.onStop() }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun App(vm: MainVM) {
+    val sysDark = isSystemInDarkTheme()
+    val dark = when (vm.theme) { "light" -> false; "dark", "gray" -> true; else -> sysDark }
+    val scheme = when { vm.theme == "gray" -> AppTheme.Gray; dark -> AppTheme.Dark; else -> AppTheme.Light }
+    val activity = LocalContext.current as? ComponentActivity
+    LaunchedEffect(dark) {
+        val t = android.graphics.Color.TRANSPARENT
+        activity?.enableEdgeToEdge(
+            statusBarStyle = if (dark) SystemBarStyle.dark(t) else SystemBarStyle.light(t, t),
+            navigationBarStyle = if (dark) SystemBarStyle.dark(t) else SystemBarStyle.light(t, t))
+    }
+    MaterialTheme(colorScheme = scheme, typography = AppTheme.Type) {
+        val d = LocalDensity.current
+        CompositionLocalProvider(LocalDensity provides Density(d.density, d.fontScale * vm.textScale)) {
+            val drawer = rememberDrawerState(DrawerValue.Closed)
+            val scope = rememberCoroutineScope()
+            var reading by remember { mutableStateOf<ReadReq?>(null) }
+            var settings by remember { mutableStateOf(false) }
+            var tab by remember { mutableIntStateOf(0) }
+            val view = LocalView.current
+            DisposableEffect(vm.busy) { view.keepScreenOn = vm.busy; onDispose { view.keepScreenOn = false } }
+            val open: (Hit, List<String>) -> Unit = { h, t -> vm.books.find { it.id == h.fileId }?.let { reading = ReadReq(it, h.page, t, h.text) } }
+
+            // ask once for notifications, so background indexing can show its progress
+            val notifAsk = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+            LaunchedEffect(Unit) {
+                if (android.os.Build.VERSION.SDK_INT >= 33 && activity != null &&
+                    activity.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                    runCatching { notifAsk.launch(android.Manifest.permission.POST_NOTIFICATIONS) }
+            }
+            // after a crash: offer to share what happened
+            var report by remember { mutableStateOf<String?>(null) }
+            LaunchedEffect(Unit) { report = withContext(Dispatchers.IO) { CrashLog.takeReport() } }
+            report?.let { rep ->
+                val ctx = LocalContext.current
+                // background reading restarts by itself: a short note instead of an alarming dialog
+                if (CrashLog.backgroundOnly) AlertDialog(onDismissRequest = { report = null },
+                    title = { Text("Reading restarted") },
+                    text = { Text("Background reading stopped on a difficult page and restarted. It continues where it stopped; " +
+                        "a page that keeps failing is read from its image, or skipped.", style = MaterialTheme.typography.bodySmall) },
+                    confirmButton = { TextButton({ report = null }) { Text("OK") } },
+                    dismissButton = { TextButton({ shareText(ctx, rep); report = null }) { Text("Share details") } })
+                else AlertDialog(onDismissRequest = { report = null }, title = { Text("AI-PDF closed unexpectedly") },
+                    text = { Text("Sorry about that. If it happened while reading a book, the app will read that book more carefully next time, and skip it if it happens again.\n\nShare the report so it can be fixed:\n\n" + rep.take(300) + "…",
+                        style = MaterialTheme.typography.bodySmall) },
+                    confirmButton = { TextButton({ shareText(ctx, rep); report = null }) { Text("Share report") } },
+                    dismissButton = { TextButton({ report = null }) { Text("Close") } })
+            }
+
+            val r = reading
+            if (r != null) Reader(vm, r) { reading = null }
+            else if (settings) SettingsScreen(vm) { settings = false }
+            else {
+                // back: close the menu first, then return to Ask, then leave the app
+                BackHandler(enabled = drawer.isOpen || tab != 0) { if (drawer.isOpen) scope.launch { drawer.close() } else tab = 0 }
+                ModalNavigationDrawer(drawerState = drawer, drawerContent = {
+                    ModalDrawerSheet(drawerContainerColor = MaterialTheme.colorScheme.surfaceContainer) {
+                        DrawerContent(vm, { tab = 0; scope.launch { drawer.close() } }, { settings = true; scope.launch { drawer.close() } })
+                    }
+                }) {
+                    Scaffold(
+                        containerColor = MaterialTheme.colorScheme.background,
+                        topBar = {
+                            // landscape with the keyboard open: hide the top bar so the question box has room
+                            if (!(LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE && WindowInsets.isImeVisible))
+                            TopAppBar(
+                                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                                title = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (tab == 0) Image(painterResource(R.drawable.logo_mark), null, Modifier.size(26.dp))
+                                        if (tab == 0) Spacer(Modifier.width(8.dp))
+                                        Text(listOf("AI-PDF", "Library", "Saved")[tab], fontWeight = FontWeight.SemiBold)
+                                    }
+                                },
+                                navigationIcon = { IconButton({ scope.launch { drawer.open() } }) { Icon(Icons.Default.Menu, "Menu") } },
+                                actions = {
+                                    if (tab < 2) FilterPill(vm)
+                                    if (tab == 0) IconButton({ vm.newChat() }) { Icon(Icons.Outlined.AddComment, "New chat") }
+                                })
+                        },
+                        bottomBar = { if (!WindowInsets.isImeVisible) BottomBar(tab) { tab = it } }
+                    ) { pad ->
+                        when (tab) {
+                            0 -> Column(Modifier.padding(pad).consumeWindowInsets(pad)) {
+                                Messages(vm, Modifier.weight(1f), open)
+                                Composer(vm)
+                            }
+                            1 -> LibraryScreen(vm, Modifier.padding(pad)) { reading = ReadReq(it, null, emptyList(), null) }
+                            else -> SavedScreen(vm, Modifier.padding(pad), open)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Compact 56dp bottom navigation. */
+@Composable
+fun BottomBar(tab: Int, onTab: (Int) -> Unit) {
+    val items = listOf(
+        Triple("Ask", Icons.Outlined.QuestionAnswer, Icons.Filled.QuestionAnswer),
+        Triple("Library", Icons.Outlined.LocalLibrary, Icons.Filled.LocalLibrary),
+        Triple("Saved", Icons.Outlined.BookmarkBorder, Icons.Filled.Bookmark))
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+        Column {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Row(Modifier.fillMaxWidth().navigationBarsPadding().height(56.dp)) {
+                items.forEachIndexed { i, (label, off, on) ->
+                    val sel = tab == i
+                    val c = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    Column(Modifier.weight(1f).fillMaxHeight().clickable { onTab(i) }, horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center) {
+                        Icon(if (sel) on else off, label, tint = c, modifier = Modifier.size(22.dp))
+                        Text(label, style = MaterialTheme.typography.labelSmall, color = c, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** "All books ▾" filter as a pill with a book icon. */
+@Composable
+fun FilterPill(vm: MainVM) {
+    var open by remember { mutableStateOf(false) }
+    var choose by remember { mutableStateOf(false) }
+    if (choose) BookChooser(vm) { choose = false }
+    Box {
+        Surface(onClick = { open = true }, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+            Row(Modifier.padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.AutoMirrored.Outlined.MenuBook, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(6.dp))
+                val chosen = vm.chosenBooks
+                Text(when {
+                    chosen.size == 1 -> vm.books.firstOrNull { it.id in chosen }?.name ?: "1 book"
+                    chosen.size > 1 -> "${chosen.size} books"
+                    else -> vm.category ?: "All books"
+                }, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 120.dp))
+                Icon(Icons.Default.ArrowDropDown, null, Modifier.size(20.dp))
+            }
+        }
+        DropdownMenu(open, { open = false }) {
+            DropdownMenuItem({ Text("All books") }, { vm.category = null; vm.chosenBooks = emptySet(); open = false })
+            vm.categories().forEach { c -> DropdownMenuItem({ Text(c) }, { vm.category = c; vm.chosenBooks = emptySet(); open = false }) }
+            HorizontalDivider()
+            DropdownMenuItem({ Text("Choose books…") }, { open = false; choose = true },
+                leadingIcon = { Icon(Icons.Outlined.Checklist, null) })
+        }
+    }
+}
+
+@Composable
+fun DrawerContent(vm: MainVM, onChat: () -> Unit, onSettings: () -> Unit) {
+    val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(vm::setFolder) }
+    var editing by remember { mutableStateOf(false) }
+    Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Image(painterResource(R.drawable.logo_mark), null, Modifier.size(28.dp))
+            Spacer(Modifier.width(10.dp))
+            Text("AI-PDF", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        }
+        FilledTonalButton({ vm.newChat(); onChat() }, Modifier.fillMaxWidth()) {
+            Icon(Icons.Outlined.AddComment, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("New chat")
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Chats", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+            if (vm.chats.isNotEmpty()) TextButton({ editing = !editing }) { Text(if (editing) "Done" else "Edit") }
+        }
+        if (vm.chats.isEmpty()) Text("Your past questions will appear here.", style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        vm.chats.take(30).forEach { c ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(c.title, Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).clickable { vm.openChat(c.id); onChat() }.padding(8.dp, 8.dp),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    fontWeight = if (c.id == vm.chatId) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (c.id == vm.chatId) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                if (editing) IconButton({ vm.deleteChat(c.id) }, Modifier.size(32.dp)) {
+                    Icon(Icons.Outlined.Delete, "Delete chat", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Text("Library", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(vm.folder?.let { Uri.decode(it).substringAfterLast(':') } ?: "No folder chosen", style = MaterialTheme.typography.bodyMedium)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button({ pickFolder.launch(null) }, enabled = !vm.busy) { Text("Choose folder") }
+            // while reading: Sync starts over with a fresh folder scan; Stop pauses (progress is kept)
+            OutlinedButton({ vm.sync(fresh = true) }, enabled = vm.folder != null) { Text("Sync") }
+            if (vm.busy) OutlinedButton({ vm.stopReading() }) { Text("Stop") }
+        }
+        if (vm.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (vm.status.isNotEmpty()) Text(vm.status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("${vm.books.size} books · PDF, EPUB, Word, TXT", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        if (vm.dlText != null) Text(vm.dlText ?: "", style = MaterialTheme.typography.bodySmall)
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(onClick = onSettings).padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Outlined.Settings, null)
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Text("Settings", style = MaterialTheme.typography.titleSmall)
+                Text("AI model: ${vm.modelInfo}", style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+fun KindBadge(kind: String) {
+    Box(Modifier.clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.primaryContainer).padding(horizontal = 5.dp, vertical = 2.dp)) {
+        Text(kind.uppercase(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+fun PagePill(text: String) {
+    Box(Modifier.clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.secondaryContainer).padding(horizontal = 8.dp, vertical = 3.dp)) {
+        Text(text, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSecondaryContainer)
+    }
+}
+
+/** One source: number, book (2 lines), type badge and page pill. */
+@Composable
+fun SourceRow(n: Int, h: Hit, used: Boolean, onClick: () -> Unit) {
+    OutlinedCard(onClick = onClick, Modifier.fillMaxWidth().alpha(if (used) 1f else 0.6f),
+        colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+        Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("$n", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+            KindBadge(h.kind)
+            Text(h.book, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            // printed page number when the book has one, PDF page after it
+            PagePill(if (h.printed > 0) "${Formats.unit(h.kind)} ${h.printed} · PDF ${h.page}" else "${Formats.unit(h.kind)} ${h.page}")
+        }
+    }
+}
+
+/** A chart/table/flowchart page shown in the chat; tap to zoom. */
+@Composable
+fun FigureCard(h: Hit, onOpenPage: () -> Unit) {
+    val ctx = LocalContext.current
+    val bmp by produceState<Bitmap?>(null, h.fileId, h.page) { value = withContext(Dispatchers.IO) { Figures.file(ctx, h)?.let { Figures.bitmap(it) } } }
+    var zoom by remember { mutableStateOf(false) }
+    var shown by rememberSaveable(h.fileId, h.page) { mutableStateOf(false) }
+    val b = bmp ?: return
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        // folded by default (one line); tap to show the page picture
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { shown = !shown }.padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(Icons.Outlined.Image, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Figure", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("${h.book} · ${Formats.unit(h.kind)} ${h.page}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Icon(if (shown) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, if (shown) "Hide figure" else "Show figure",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (shown) {
+            Image(b.asImageBitmap(), "Figure from ${h.book}, page ${h.page}",
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                    .background(Color.White).clickable { zoom = true }, contentScale = ContentScale.FillWidth)
+            Text("Tap the picture to zoom", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+    if (zoom) Dialog({ zoom = false }, DialogProperties(usePlatformDefaultWidth = false)) {
+        var scale by remember { mutableFloatStateOf(1f) }
+        var off by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+        val tf = rememberTransformableState { z, pan, _ -> scale = (scale * z).coerceIn(1f, 6f); off += pan }
+        Surface(Modifier.fillMaxSize(), color = Color.Black) {
+            Box(Modifier.fillMaxSize().transformable(tf), contentAlignment = Alignment.Center) {
+                Image(b.asImageBitmap(), null, Modifier.fillMaxWidth().graphicsLayer(scaleX = scale, scaleY = scale, translationX = off.x, translationY = off.y),
+                    contentScale = ContentScale.FillWidth)
+                Row(Modifier.align(Alignment.TopEnd).systemBarsPadding().padding(8.dp)) {
+                    FilledTonalButton({ zoom = false; onOpenPage() }) { Text("Open page") }
+                    Spacer(Modifier.width(8.dp))
+                    FilledTonalIconButton({ zoom = false }) { Icon(Icons.Default.Close, "Close") }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun Messages(vm: MainVM, modifier: Modifier, onSource: (Hit, List<String>) -> Unit) {
+    val ctx = LocalContext.current
+    val list = rememberLazyListState()
+    val last = vm.msgs.lastOrNull()
+    // follow the answer as it's written, unless you scroll up to read earlier messages
+    var follow by remember { mutableStateOf(true) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(list) {
+        list.interactionSource.interactions.collect { if (it is androidx.compose.foundation.interaction.DragInteraction.Start) follow = false }
+    }
+    LaunchedEffect(list) { snapshotFlow { list.canScrollForward }.collect { if (!it) follow = true } }
+    LaunchedEffect(vm.msgs.size) { follow = true; if (vm.msgs.isNotEmpty()) list.scrollToItem(vm.msgs.lastIndex, Int.MAX_VALUE) }
+    LaunchedEffect(last?.text?.length, last?.status) { if (follow && vm.msgs.isNotEmpty()) list.scrollToItem(vm.msgs.lastIndex, Int.MAX_VALUE) }
+    if (vm.msgs.isEmpty()) {
+        Column(modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            Image(painterResource(R.drawable.logo_mark), null, Modifier.size(72.dp))
+            Spacer(Modifier.height(16.dp))
+            Text("Ask your books anything", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+            Text("Textbooks, readings, manuals or notes. Answers come only from your own files, with the page they came from.\n\n" +
+                "First time? Open the menu ☰ to choose your book folder, then download an AI model in Settings.",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+        }
+        return
+    }
+    Box(modifier.fillMaxSize()) {
+    LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(16.dp, 12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        items(vm.msgs) { m ->
+            if (m.user) {
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                    Text(m.text, Modifier.widthIn(max = 300.dp)
+                        .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp)).padding(14.dp, 10.dp),
+                        color = MaterialTheme.colorScheme.onPrimaryContainer)
+                }
+            } else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (m.status.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp))
+                    Text(m.status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                val notFound = m.text.trimStart().startsWith("Not found")
+                if (m.text.isNotEmpty()) {
+                    if (notFound) OutlinedCard(colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                        Row(Modifier.padding(12.dp)) {
+                            Icon(Icons.Outlined.Info, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.width(10.dp))
+                            SelectionContainer { MarkdownText(m.text) { n -> m.sources.getOrNull(n - 1)?.let { onSource(it, m.terms) } } }
+                        }
+                    } else SelectionContainer { MarkdownText(m.text) { n -> m.sources.getOrNull(n - 1)?.let { onSource(it, m.terms) } } }
+                }
+                m.sources.getOrNull(m.figure)?.let { h -> if (m.done || m.text.isNotEmpty()) FigureCard(h) { onSource(h, m.terms) } }
+                if (m.compare && m.sources.isNotEmpty()) {
+                    // side-by-side: one card per book
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(m.sources) { h ->
+                            OutlinedCard(onClick = { onSource(h, m.terms) }, Modifier.width(260.dp).heightIn(max = 320.dp),
+                                colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                                Column(Modifier.padding(12.dp)) {
+                                    Text(h.book, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Row(verticalAlignment = Alignment.CenterVertically) { KindBadge(h.kind); Spacer(Modifier.width(6.dp)); PagePill("${Formats.unit(h.kind)} ${h.page}") }
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(highlightText(h.text.take(700), m.terms, MaterialTheme.colorScheme.tertiaryContainer),
+                                        Modifier.verticalScroll(rememberScrollState()), style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
+                } else if (m.sources.isNotEmpty()) {
+                    // sources the answer used first; the rest are folded away
+                    val used = m.cited
+                    val all = used.isEmpty() || notFound
+                    val (shown, others) = m.sources.withIndex().partition { all || (it.index + 1) in used }
+                    // folded by default: one line with the books; tap to see each source
+                    var open by remember(m) { mutableStateOf(false) }
+                    Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text((if (notFound) "Closest passages" else "Sources") + " (${shown.size})", style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(shown.map { it.value.book }.distinct().joinToString(" · "), Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Icon(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, if (open) "Hide sources" else "Show sources",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (open) shown.forEach { (i, h) -> SourceRow(i + 1, h, true) { onSource(h, m.terms) } }
+                    if (open && others.isNotEmpty()) {
+                        var expand by remember(m) { mutableStateOf(false) }
+                        TextButton({ expand = !expand }, contentPadding = PaddingValues(0.dp)) {
+                            Text((if (expand) "Hide" else "Also searched") + " (${others.size}) " + (if (expand) "▴" else "▾"),
+                                style = MaterialTheme.typography.labelLarge)
+                        }
+                        if (expand) others.forEach { (i, h) -> SourceRow(i + 1, h, false) { onSource(h, m.terms) } }
+                    }
+                }
+                if (m.done && m.sources.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val q = vm.msgs.getOrNull(vm.msgs.indexOf(m) - 1)?.text ?: ""
+                    val fig = m.sources.getOrNull(m.figure)
+                    ActionButton(if (m.savedId != null) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder, if (m.savedId != null) "Saved" else "Save") { vm.toggleSave(m) }
+                    ActionButton(Icons.Outlined.Share, "Share") {
+                        Figures.share(ctx, vm.asText(q, m.text, m.sources), fig?.let { Figures.file(ctx, it) })
+                    }
+                    ActionButton(Icons.Outlined.ContentCopy, "Copy") {
+                        ctx.getSystemService(android.content.ClipboardManager::class.java)
+                            ?.setPrimaryClip(android.content.ClipData.newPlainText("AI-PDF answer", vm.asText(q, m.text, m.sources)))
+                        Toast.makeText(ctx, "Copied", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                if (m.done && m.followUps.isNotEmpty()) {
+                    Text("Ask next", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        m.followUps.forEach { f -> SuggestionChip({ vm.ask(f) }, { Text(f) }, enabled = !vm.generating) }
+                    }
+                }
+            }
+        }
+    }
+        // scrolled up while an answer is written: a button back to the newest text
+        if (!follow && list.canScrollForward) SmallFloatingActionButton(
+            { follow = true; scope.launch { list.scrollToItem(vm.msgs.lastIndex, Int.MAX_VALUE) } },
+            Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
+            containerColor = MaterialTheme.colorScheme.secondaryContainer) { Icon(Icons.Outlined.ArrowDownward, "Jump to the latest") }
+    }
+}
+
+@Composable
+fun ActionButton(icon: ImageVector, label: String, onClick: () -> Unit) {
+    TextButton(onClick, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
+        Icon(icon, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text(label, style = MaterialTheme.typography.labelLarge)
+    }
+}
+
+private val STYLES = listOf("quick" to "Quick", "detailed" to "Detailed", "notes" to "Study notes", "simple" to "Explain simply")
+
+/** One card: answer-style pill on top, then the input with a mic inside and the send/stop button. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun Composer(vm: MainVM) {
+    var q by remember { mutableStateOf("") }
+    var modeMenu by remember { mutableStateOf(false) }
+    val ctx = LocalContext.current
+    val speech = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let { q = it }
+    }
+    val label = if (vm.compareMode) "Compare books" else STYLES.first { it.first == vm.style }.second
+    val compact = LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE && WindowInsets.isImeVisible
+    OutlinedCard(Modifier.fillMaxWidth().imePadding().padding(12.dp, 6.dp, 12.dp, 8.dp), shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+        Column(Modifier.padding(start = 10.dp, end = 6.dp, top = if (compact) 2.dp else 6.dp, bottom = if (compact) 2.dp else 4.dp)) {
+            if (!compact) Box {
+                Surface(onClick = { modeMenu = true }, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.secondaryContainer) {
+                    Row(Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(if (vm.compareMode) Icons.AutoMirrored.Outlined.CompareArrows else Icons.Outlined.AutoAwesome, null, Modifier.size(14.dp),
+                            tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(6.dp))
+                        Text(label, style = MaterialTheme.typography.labelMedium)
+                        Icon(Icons.Default.ArrowDropDown, null, Modifier.size(18.dp))
+                    }
+                }
+                DropdownMenu(modeMenu, { modeMenu = false }) {
+                    STYLES.forEach { (k, l) ->
+                        DropdownMenuItem({ Text(l) }, { vm.compareMode = false; vm.setAnswerStyle(k); modeMenu = false },
+                            trailingIcon = { if (!vm.compareMode && vm.style == k) Icon(Icons.Outlined.Check, null) })
+                    }
+                    HorizontalDivider()
+                    DropdownMenuItem({ Text("Compare books") }, { vm.compareMode = !vm.compareMode; modeMenu = false },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Outlined.CompareArrows, null) },
+                        trailingIcon = { if (vm.compareMode) Icon(Icons.Outlined.Check, null) })
+                }
+            }
+            Row(Modifier.heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (compact) IconButton({ modeMenu = true }, Modifier.size(40.dp)) {
+                    Icon(if (vm.compareMode) Icons.AutoMirrored.Outlined.CompareArrows else Icons.Outlined.AutoAwesome, "Answer style: $label", tint = MaterialTheme.colorScheme.primary)
+                    DropdownMenu(modeMenu, { modeMenu = false }) {
+                        STYLES.forEach { (k, l) -> DropdownMenuItem({ Text(l) }, { vm.compareMode = false; vm.setAnswerStyle(k); modeMenu = false }) }
+                        DropdownMenuItem({ Text("Compare books") }, { vm.compareMode = !vm.compareMode; modeMenu = false })
+                    }
+                }
+                TextField(q, { q = it }, Modifier.weight(1f),
+                    placeholder = { Text(if (vm.compareMode) "What do my books say about…" else "Ask your library…") },
+                    maxLines = if (compact) 2 else 5,
+                    colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+                        focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent),
+                    trailingIcon = {
+                        IconButton({
+                            val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                                .putExtra(RecognizerIntent.EXTRA_PROMPT, "Ask your library")
+                            runCatching { speech.launch(i) }.onFailure { Toast.makeText(ctx, "Voice input isn't available on this phone", Toast.LENGTH_SHORT).show() }
+                        }) { Icon(Icons.Outlined.Mic, "Speak your question", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    })
+                if (vm.generating) FilledTonalIconButton({ vm.stop() }, Modifier.size(48.dp)) { Icon(Icons.Outlined.StopCircle, "Stop") }
+                else FilledIconButton({ vm.ask(q); q = "" }, Modifier.size(48.dp), enabled = q.isNotBlank()) { Icon(Icons.AutoMirrored.Filled.Send, "Send") }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SavedScreen(vm: MainVM, modifier: Modifier, onSource: (Hit, List<String>) -> Unit) {
+    val ctx = LocalContext.current
+    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { it?.let(vm::exportSaved) }
+    Column(modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(16.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("${vm.saved.size} saved answers", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            OutlinedButton({ export.launch("AI-PDF notes.md") }, enabled = vm.saved.isNotEmpty()) {
+                Icon(Icons.Outlined.FileDownload, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Export all")
+            }
+        }
+        if (vm.saved.isEmpty()) EmptyState(Icons.Outlined.BookmarkBorder, "No saved answers yet",
+            "Tap Save under any answer to keep it here. You can share answers or export them all as a notes file.")
+        LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(vm.saved, key = { it.id }) { s ->
+                OutlinedCard(colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (s.question.isNotBlank()) Text(s.question, fontWeight = FontWeight.SemiBold)
+                        SelectionContainer { MarkdownText(s.answer) { n -> s.sources.getOrNull(n - 1)?.let { onSource(it, Db.terms(s.question)) } } }
+                        s.sources.getOrNull(s.figure)?.let { h -> FigureCard(h) { onSource(h, Db.terms(s.question)) } }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            s.sources.forEachIndexed { i, h ->
+                                Surface(onClick = { onSource(h, Db.terms(s.question)) }, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.secondaryContainer) {
+                                    Text("${i + 1} · ${h.book.take(22)}, ${Formats.unit(h.kind)} ${h.page}", Modifier.padding(10.dp, 4.dp),
+                                        style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                }
+                            }
+                        }
+                        Row {
+                            ActionButton(Icons.Outlined.Share, "Share") {
+                                Figures.share(ctx, vm.asText(s.question, s.answer, s.sources), s.sources.getOrNull(s.figure)?.let { Figures.file(ctx, it) })
+                            }
+                            ActionButton(Icons.Outlined.Delete, "Delete") { vm.deleteSaved(s.id) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Centered empty state: icon, title, one line of help. */
+@Composable
+fun EmptyState(icon: ImageVector, title: String, body: String) {
+    Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Icon(icon, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(12.dp))
+        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(6.dp))
+        Text(body, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+    }
+}
+
+fun shareText(ctx: Context, text: String) = Figures.share(ctx, text, null)
+
+fun highlightPage(ctx: Context, uri: Uri, page: Int, terms: List<String>, src: Bitmap): Bitmap? = runCatching {
+    val rects = ArrayList<android.graphics.RectF>()
+    PdfBox.shared(ctx, uri) { doc ->
+        run {
+            val box = doc.getPage(page - 1).cropBox
+            val sx = src.width / box.width; val sy = src.height / box.height
+            val st = object : PDFTextStripper() {
+                override fun writeString(text: String, pos: MutableList<TextPosition>) {
+                    var i = 0
+                    while (i < pos.size) {
+                        if (!pos[i].unicode.any { it.isLetterOrDigit() }) { i++; continue }
+                        var j = i
+                        while (j + 1 < pos.size && pos[j + 1].unicode.any { it.isLetterOrDigit() }) j++
+                        val word = pos.subList(i, j + 1).joinToString("") { it.unicode }
+                        if (terms.any { Db.matches(word, it) }) {
+                            val a = pos[i]; val b = pos[j]
+                            rects += android.graphics.RectF(a.xDirAdj * sx, (a.yDirAdj - a.heightDir * 1.2f) * sy,
+                                (b.xDirAdj + b.widthDirAdj) * sx, (a.yDirAdj + a.heightDir * 0.3f) * sy)
+                        }
+                        i = j + 1
+                    }
+                }
+            }
+            st.startPage = page; st.endPage = page; st.getText(doc)
+        }
+    }
+    if (rects.isEmpty()) null else src.copy(Bitmap.Config.ARGB_8888, true).also { out ->
+        val c = android.graphics.Canvas(out)
+        val p = android.graphics.Paint().apply { color = 0x66FFD600; xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.MULTIPLY) }
+        rects.forEach { c.drawRect(it, p) }
+    }
+}.getOrNull()
+
+fun openUrl(ctx: Context, url: String) { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } }
+
+/** Export progress (the export runs in the background), with Cancel, then Open / Share when done. */
+@Composable
+fun ExportCard(vm: MainVM) {
+    val e = vm.export ?: return
+    val running = e.state == "running" || e.state == "starting"
+    Surface(Modifier.fillMaxWidth().padding(12.dp, 6.dp), shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+        Column(Modifier.padding(14.dp, 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(when (e.state) { "done" -> Icons.Outlined.CheckCircle; "failed", "cancelled" -> Icons.Outlined.ErrorOutline; else -> Icons.Outlined.FileDownload },
+                    null, Modifier.size(18.dp), tint = if (e.state == "failed") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(8.dp))
+                Text(e.title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Text(e.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3)
+            if (running) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                if (running) TextButton({ vm.cancelExport() }) { Text("Cancel") }
+                if (e.state == "done" && e.out != null) {
+                    TextButton({ vm.openExport(false) }) { Text("Open") }
+                    TextButton({ vm.openExport(true) }) { Text("Share") }
+                }
+                if (!running) TextButton({ vm.dismissExport() }) { Text("Close") }
+            }
+        }
+    }
+}
+
+
+/** Pick exactly which books answers come from (search, tick, Done). */
+@Composable
+fun BookChooser(vm: MainVM, onDone: () -> Unit) {
+    var picked by remember { mutableStateOf(vm.chosenBooks) }
+    var find by remember { mutableStateOf("") }
+    val list = vm.books.filter { it.done && it.pages > 0 && (find.isBlank() || it.name.contains(find, true) || it.category.contains(find, true)) }
+    AlertDialog(onDismissRequest = onDone,
+        title = { Text("Search only these books") },
+        text = {
+            Column {
+                OutlinedTextField(find, { find = it }, Modifier.fillMaxWidth(), placeholder = { Text("Find a book") }, singleLine = true,
+                    leadingIcon = { Icon(Icons.Outlined.Search, null) })
+                Spacer(Modifier.height(6.dp))
+                LazyColumn(Modifier.heightIn(max = 380.dp)) {
+                    items(list, key = { it.id }) { b ->
+                        Row(Modifier.fillMaxWidth().clickable { picked = if (b.id in picked) picked - b.id else picked + b.id }.padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(b.id in picked, { picked = if (it) picked + b.id else picked - b.id })
+                            Column(Modifier.weight(1f)) {
+                                Text(b.name, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(b.category, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton({ vm.chosenBooks = picked; if (picked.isNotEmpty()) vm.category = null; onDone() }) { Text(if (picked.isEmpty()) "All books" else "Search ${picked.size}") } },
+        dismissButton = { TextButton({ picked = emptySet() }) { Text("Clear") } })
+}

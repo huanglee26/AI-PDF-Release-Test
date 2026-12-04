@@ -1,0 +1,9 @@
+build/
+.gradle/
+local.properties
+*.iml
+.idea/
+app/src/main/assets/embedder.tflite
+app/pdfium/
+app/src/main/jniLibs/
+app/.cxx/

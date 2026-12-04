@@ -1,0 +1,164 @@
+package com.makitian.aipdf
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+
+/** The library index, shared by the app screens and the background indexing service. */
+object Lib {
+    class Holder(ctx: Context) {
+        val db = Db(ctx)
+        val emb = Embedder(ctx)
+        val indexer = Indexer(ctx, db, emb)
+    }
+    private var inst: Holder? = null
+    @Synchronized fun get(ctx: Context) = inst ?: Holder(ctx.applicationContext).also { inst = it }
+
+    fun statusFile(ctx: Context) = java.io.File(ctx.filesDir, "index_status")
+    /** Reading rules from Settings ("charging=1", "lowbat=1"), read by the background reader. */
+    fun rulesFile(ctx: Context) = java.io.File(ctx.filesDir, "index_rules")
+    /** Export progress, written by the export process and shown in the app. */
+    fun exportFile(ctx: Context) = java.io.File(ctx.filesDir, "export_status")
+
+    /** (busy, status) from the background reader; busy only if it reported in the last 15 s. */
+    fun readStatus(ctx: Context): Pair<Boolean, String>? = runCatching {
+        val l = statusFile(ctx).readText().split("\n", limit = 3)
+        val fresh = System.currentTimeMillis() - l[0].toLong() < 15_000
+        (l[1] == "1" && fresh) to l.getOrElse(2) { "" }
+    }.getOrNull()
+
+    var books by mutableStateOf(emptyList<Book>())
+    var status by mutableStateOf("")
+    var busy by mutableStateOf(false)
+}
+
+/**
+ * Reads (indexes) the library in its own process with a notification, so big books keep going
+ * when you leave the app, and a crash while reading a book can't close the app you're using.
+ * Progress is shared with the app through a small status file.
+ */
+class IndexService : Service() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var job: Job? = null
+    @Volatile private var text = "Getting ready…"
+    @Volatile private var running = false
+
+    override fun onBind(intent: Intent?) = null
+
+    override fun onCreate() {
+        super.onCreate()
+        CrashLog.install(this, "index")
+        com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(applicationContext)
+    }
+
+    private fun writeStatus() = runCatching {
+        Lib.statusFile(this).writeText("${System.currentTimeMillis()}\n${if (running) 1 else 0}\n$text")
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val action = intent?.action
+        val tree = intent?.getStringExtra("tree")
+        // never reset the text of a reading that's already running
+        if (runCatching { startFg(if (job?.isActive == true) text else "Getting ready…") }.isFailure) { stopSelf(); return START_NOT_STICKY }
+        val lib = Lib.get(this)
+        if (action == ACTION_STOP) {
+            // Stop button: finish the current page batch, then stop (progress is kept)
+            text = "Stopping…"; show(text)
+            lib.indexer.stop = true
+            if (job?.isActive != true) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
+            return START_NOT_STICKY
+        }
+        if (job?.isActive == true) {
+            // Sync while reading: stop the current run and start over with a fresh scan of the folder
+            if (tree != null && intent.getBooleanExtra("fresh", false)) { lastTree = tree; restart = true; lib.indexer.stop = true; text = "Starting over with a fresh scan…" }
+            return START_REDELIVER_INTENT
+        }
+        if (tree == null) { stopSelf(); return START_NOT_STICKY }
+        run(tree, lib)
+        // if this process is ended (out of memory, crash), Android restarts it and reading continues
+        return START_REDELIVER_INTENT
+    }
+
+    @Volatile private var restart = false
+    @Volatile private var lastTree: String? = null
+
+    private fun run(tree: String, lib: Lib.Holder) {
+        val wake = (getSystemService(POWER_SERVICE) as PowerManager)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "aipdf:index").apply { acquire(6 * 60 * 60 * 1000L) }
+        running = true; writeStatus()
+        // heartbeat: keeps the app's status and the notification in step with the real progress
+        val beat = scope.launch { while (true) { writeStatus(); show(text); kotlinx.coroutines.delay(3000) } }
+        job = scope.launch {
+            var last = 0L
+            try {
+                lib.indexer.sync(Uri.parse(tree)) { s ->
+                    text = s
+                    val now = System.currentTimeMillis()
+                    if (now - last > 1500) { last = now; show(s); writeStatus() }
+                }
+                text = "Library up to date"
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                text = "Reading stopped. Tap Sync to continue."
+            } catch (e: Throwable) {
+                text = "Sync error: ${e.message}"
+            } finally {
+                beat.cancel()
+                runCatching { wake.release() }
+                lib.indexer.stop = false
+                val again = restart; restart = false
+                if (again && lastTree != null) {
+                    text = "Starting over with a fresh scan…"
+                    run(lastTree!!, lib)
+                } else {
+                    running = false; writeStatus()
+                    stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
+                }
+            }
+        }
+    }
+
+    private fun notification(text: String): Notification {
+        val nm = getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel("index") == null)
+            nm.createNotificationChannel(NotificationChannel("index", "Reading your books", NotificationManager.IMPORTANCE_LOW))
+        val open = packageManager.getLaunchIntentForPackage(packageName)?.let {
+            android.app.PendingIntent.getActivity(this, 0, it, android.app.PendingIntent.FLAG_IMMUTABLE)
+        }
+        return Notification.Builder(this, "index")
+            .setSmallIcon(R.drawable.ic_launcher_mono)
+            .setContentTitle("AI-PDF is reading your books")
+            .setContentText(text)
+            .setOngoing(true).setOnlyAlertOnce(true)
+            .apply { if (open != null) setContentIntent(open) }
+            .addAction(Notification.Action.Builder(null, "Stop",
+                android.app.PendingIntent.getService(this, 3, Intent(this, IndexService::class.java).setAction(ACTION_STOP),
+                    android.app.PendingIntent.FLAG_IMMUTABLE)).build())
+            .build()
+    }
+
+    private fun startFg(text: String) {
+        val n = notification(text)
+        if (Build.VERSION.SDK_INT >= 29) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) else startForeground(1, n)
+    }
+
+    private fun show(text: String) = runCatching { getSystemService(NotificationManager::class.java).notify(1, notification(text)) }
+
+    override fun onDestroy() { scope.coroutineContext[Job]?.cancel(); super.onDestroy() }
+
+    companion object { const val ACTION_STOP = "com.makitian.aipdf.STOP_READING" }
+}

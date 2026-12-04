@@ -1,0 +1,1005 @@
+package com.makitian.aipdf
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.RectF
+import android.graphics.pdf.PdfRenderer
+import android.net.Uri
+import android.text.Html
+import android.text.SpannableStringBuilder
+import android.text.style.BackgroundColorSpan
+import android.view.ActionMode
+import android.view.Menu
+import android.view.MenuItem
+import android.widget.TextView
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Create
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.outlined.Toc
+import androidx.compose.material.icons.automirrored.outlined.StickyNote2
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.Closeable
+
+data class ReadReq(val book: Book, val page: Int?, val terms: List<String>, val passage: String?)
+
+sealed interface Doc : Closeable { val count: Int }
+
+class PdfDoc(ctx: Context, uri: Uri) : Doc {
+    private val fd = ctx.contentResolver.openFileDescriptor(uri, "r")!!
+    private val r = PdfRenderer(fd)
+    private var closed = false
+    private val sizes = HashMap<Int, Float>()
+    override val count = r.pageCount
+
+    @Synchronized fun aspect(i: Int): Float =
+        if (closed) 1.414f else sizes.getOrPut(i) { r.openPage(i).use { it.height.toFloat() / it.width } }
+
+    /** Recently shown pages stay in memory, so scrolling back is instant. */
+    private val cache = object : android.util.LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 6 / 1024).toInt()) {
+        override fun sizeOf(key: String, value: Bitmap) = value.byteCount / 1024
+    }
+    fun cached(i: Int, w: Int): Bitmap? = cache.get("$i@$w")
+
+    @Synchronized fun render(i: Int, w: Int): Bitmap? = if (closed) null else cache.get("$i@$w") ?: r.openPage(i).use { p ->
+        Bitmap.createBitmap(w, (p.height * w.toFloat() / p.width).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888).also {
+            it.eraseColor(android.graphics.Color.WHITE)
+            p.render(it, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+        }
+    }.also { cache.put("$i@$w", it) }
+
+    /**
+     * Search words marked on the page with Android's own PDF engine (Android 15+).
+     * Returns null on older phones (the caller then uses PDFBox), the page itself if nothing matched.
+     */
+    @Synchronized fun highlight(i: Int, terms: List<String>, src: Bitmap): Bitmap? {
+        if (closed || android.os.Build.VERSION.SDK_INT < 35) return null
+        return runCatching { NativeText.highlight(r, i, terms, src) }.getOrNull()
+    }
+
+    /** Text inside a rectangle (relative 0..1 coordinates), Android 15+; null if unsupported. */
+    @Synchronized fun textIn(i: Int, rel: android.graphics.RectF): String? {
+        if (closed || android.os.Build.VERSION.SDK_INT < 35) return null
+        return runCatching { NativeText.textIn(r, i, rel) }.getOrNull()
+    }
+
+    @Synchronized override fun close() { if (!closed) { closed = true; r.close(); fd.close() } }
+}
+
+class TextDoc(val sections: List<CharSequence>) : Doc {
+    override val count = sections.size
+    override fun close() {}
+    fun title(i: Int) = sections[i].toString().lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(80) ?: "Section ${i + 1}"
+}
+
+fun openDoc(ctx: Context, b: Book): Doc = when (b.kind) {
+    "epub" -> TextDoc(Formats.epubChapters(ctx, Uri.parse(b.uri)).map { Html.fromHtml(it, Html.FROM_HTML_MODE_COMPACT) })
+    "txt" -> TextDoc(Formats.txtParts(ctx, Uri.parse(b.uri)))
+    "docx" -> TextDoc(Formats.docxSections(ctx, Uri.parse(b.uri)))
+    else -> PdfDoc(ctx, Uri.parse(b.uri))
+}
+
+fun highlightText(text: String, terms: List<String>, mark: Color): AnnotatedString = buildAnnotatedString {
+    append(text)
+    Regex("[A-Za-z0-9]+").findAll(text).forEach { w ->
+        if (terms.any { Db.matches(w.value, it) }) addStyle(SpanStyle(background = mark, fontWeight = FontWeight.Bold), w.range.first, w.range.last + 1)
+    }
+}
+
+private val INVERT = ColorFilter.colorMatrix(ColorMatrix(floatArrayOf(
+    -1f, 0f, 0f, 0f, 255f, 0f, -1f, 0f, 0f, 255f, 0f, 0f, -1f, 0f, 255f, 0f, 0f, 0f, 1f, 0f)))
+// softer "gray paper": grayscale with lower contrast
+private val GRAY = ColorFilter.colorMatrix(ColorMatrix(floatArrayOf(
+    0.2f, 0.4f, 0.07f, 0f, 20f, 0.2f, 0.4f, 0.07f, 0f, 20f, 0.2f, 0.4f, 0.07f, 0f, 20f, 0f, 0f, 0f, 1f, 0f)))
+
+private fun pageBg(mode: String) = when (mode) { "night" -> Color.Black; "gray" -> Color(0xFF3A3D41); else -> Color(0xFFE8E8E8) }
+
+enum class Tool(val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector) {
+    PEN("Pen", Icons.Outlined.Draw), HL("Highlighter", Icons.Outlined.BorderColor),
+    ERASER("Eraser", Icons.Outlined.CleaningServices), SELECT("Select text", Icons.Outlined.HighlightAlt)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun Reader(vm: MainVM, req: ReadReq, onClose: () -> Unit) {
+    BackHandler(onBack = onClose)
+    DisposableEffect(req.book.id) { CrashLog.crumb("reading \"${req.book.name}\""); onDispose { CrashLog.crumb(null); PdfBox.release() } }
+    val ctx = LocalContext.current
+    val res by produceState<Result<Doc>?>(null, req.book.id) {
+        val r = withContext(Dispatchers.IO) { runCatching { openDoc(ctx, req.book) } }
+        value = r
+        awaitDispose { r.getOrNull()?.close() }
+    }
+    val doc = res?.getOrNull()
+    if (doc == null) {
+        Scaffold(topBar = { TopAppBar(title = { Text(req.book.name, maxLines = 1) },
+            navigationIcon = { IconButton(onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } }) }) { pad ->
+            Box(Modifier.padding(pad).fillMaxSize(), contentAlignment = Alignment.Center) {
+                if (res == null) CircularProgressIndicator() else Text("Couldn't open this file.\n${res?.exceptionOrNull()?.message ?: ""}")
+            }
+        }
+        return
+    }
+    ReaderBody(vm, req, doc, onClose)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    val book = req.book
+    val count = doc.count
+    val unit = Formats.unit(book.kind)
+    val isPdf = doc is PdfDoc
+    val scope = rememberCoroutineScope()
+    val list = rememberLazyListState(((req.page ?: vm.lastPage(book.id)) - 1).coerceIn(0, maxOf(0, count - 1)))
+    var mark by remember { mutableStateOf(if (req.page != null && req.terms.isNotEmpty()) req.page to req.terms else null) }
+    var passage by remember { mutableStateOf(req.passage) }
+    var searchOpen by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<Db.Match>?>(null) }
+    var matchIdx by remember { mutableIntStateOf(0) }
+    var listOpen by remember { mutableStateOf(true) }
+    var phrase by remember { mutableStateOf(false) }
+    var whole by remember { mutableStateOf(false) }
+    var jumpOpen by remember { mutableStateOf(false) }
+    var panelOpen by remember { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var exportOpen by remember { mutableStateOf(false) }
+    var noteFor by remember { mutableStateOf<Annot?>(null) }
+    var readText by remember { mutableStateOf<String?>(null) }
+    var annotate by remember { mutableStateOf(false) }
+    var tool by remember { mutableStateOf(Tool.PEN) }
+    var color by remember { mutableIntStateOf(Ink.COLORS[1]) }
+    var scale by remember { mutableFloatStateOf(1f) }
+    var ox by remember { mutableFloatStateOf(0f) }
+    val annots = remember { mutableStateListOf<Annot>() }
+    val bookmarks = remember { mutableStateListOf<Bookmark>() }
+    val undo = remember { mutableStateListOf<Long>() }
+    val redo = remember { mutableStateListOf<Annot>() }
+    val mode = vm.pageMode
+    val current = list.firstVisibleItemIndex + 1
+
+    LaunchedEffect(book.id) {
+        val (a, b) = withContext(Dispatchers.IO) { vm.annots(book.id) to vm.bookmarks(book.id) }
+        annots.clear(); annots.addAll(a); bookmarks.clear(); bookmarks.addAll(b)
+    }
+    LaunchedEffect(list) { snapshotFlow { list.firstVisibleItemIndex }.collect { vm.saveLastPage(book.id, it + 1) } }
+    fun go(p: Int) { if (count > 0) scope.launch { list.scrollToItem((p - 1).coerceIn(0, count - 1)) } }
+    fun add(a: Annot, openNote: Boolean = false, keepRedo: Boolean = false) = scope.launch {
+        if (!keepRedo) redo.clear()
+        val saved = withContext(Dispatchers.IO) { vm.addAnnot(a) }
+        annots += saved; undo += saved.id
+        if (openNote) noteFor = saved
+    }
+    fun remove(ids: Collection<Long>) {
+        if (ids.isEmpty()) return
+        annots.removeAll { it.id in ids }; undo.removeAll { it in ids }
+        scope.launch(Dispatchers.IO) { ids.forEach { vm.deleteAnnot(it) } }
+    }
+    val bookmarked = bookmarks.firstOrNull { it.page == current }
+    val saveJob = remember { mutableStateOf<Pair<List<Int>?, Boolean>?>(null) }
+    val createPdf = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+        val job = saveJob.value
+        if (uri != null && job != null) vm.exportPdf(book, uri, job.first, job.second)
+    }
+
+    if (panelOpen) {
+        ReaderPanel(vm, book, doc, annots, bookmarks, current, onGo = { go(it); panelOpen = false }, onClose = { panelOpen = false },
+            onDeleteAnnot = { remove(listOf(it.id)) },
+            onDeleteBookmark = { b -> bookmarks.remove(b); scope.launch(Dispatchers.IO) { vm.deleteBookmark(b.id) } },
+            onNote = { noteFor = it })
+    } else Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            Column(Modifier.background(MaterialTheme.colorScheme.background)) {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                    title = { Text(book.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium) },
+                    navigationIcon = { IconButton(onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+                    actions = {
+                        Box {
+                            IconButton({ menuOpen = true }) { Icon(Icons.Default.MoreVert, "More") }
+                            DropdownMenu(menuOpen, { menuOpen = false }) {
+                                listOf("day" to "Day pages", "gray" to "Gray pages", "night" to "Night pages").forEach { (m, label) ->
+                                    DropdownMenuItem({ Text(label) }, { vm.setPage(m); menuOpen = false },
+                                        trailingIcon = { if (mode == m) Icon(Icons.Outlined.Check, null) })
+                                }
+                                HorizontalDivider()
+                                DropdownMenuItem({ Text("What the app read on this page") }, {
+                                    menuOpen = false; scope.launch { readText = withContext(Dispatchers.IO) { vm.pageText(book, current) } }
+                                }, leadingIcon = { Icon(Icons.Outlined.FindInPage, null) })
+                                DropdownMenuItem({ Text("Read this book again") }, { menuOpen = false; vm.reindex(book) },
+                                    leadingIcon = { Icon(Icons.Outlined.Refresh, null) })
+                                if (isPdf) {
+                                    HorizontalDivider()
+                                    DropdownMenuItem({ Text("Save a copy with my notes") }, {
+                                        menuOpen = false; saveJob.value = null to true; createPdf.launch("${book.name} (notes).pdf")
+                                    }, leadingIcon = { Icon(Icons.Outlined.SaveAlt, null) })
+                                    DropdownMenuItem({ Text("Export pages or a chapter…") }, { menuOpen = false; exportOpen = true },
+                                        leadingIcon = { Icon(Icons.Outlined.IosShare, null) })
+                                    DropdownMenuItem({ Text("Draw with finger") }, { vm.toggleFingerDraw(); menuOpen = false },
+                                        leadingIcon = { Icon(Icons.Outlined.TouchApp, null) },
+                                        trailingIcon = { if (vm.fingerDraw) Icon(Icons.Outlined.Check, null) })
+                                }
+                            }
+                        }
+                    })
+                // page pill + quick actions
+                Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Surface(onClick = { if (count > 0) jumpOpen = true }, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.secondaryContainer) {
+                        Text("${if (isPdf) "p." else unit} $current / $count", Modifier.padding(12.dp, 6.dp), style = MaterialTheme.typography.labelLarge)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    IconButton({ searchOpen = !searchOpen }) { Icon(Icons.Outlined.Search, "Search this book") }
+                    IconButton({
+                        if (bookmarked != null) { bookmarks.remove(bookmarked); scope.launch(Dispatchers.IO) { vm.deleteBookmark(bookmarked.id) } }
+                        else scope.launch {
+                            val title = if (doc is TextDoc) doc.title(current - 1) else "$unit $current"
+                            val id = withContext(Dispatchers.IO) { vm.addBookmark(book.id, current, title) }
+                            bookmarks += Bookmark(id, book.id, current, title)
+                        }
+                    }) {
+                        if (bookmarked != null) Icon(Icons.Filled.Bookmark, "Remove bookmark", tint = MaterialTheme.colorScheme.primary)
+                        else Icon(Icons.Outlined.BookmarkBorder, "Bookmark this page")
+                    }
+                    if (isPdf) IconButton({ annotate = !annotate }) {
+                        Icon(if (annotate) Icons.Filled.Edit else Icons.Outlined.Edit, "Draw and highlight",
+                            tint = if (annotate) MaterialTheme.colorScheme.primary else LocalContentColor.current)
+                    }
+                    IconButton({ panelOpen = true }) { Icon(Icons.AutoMirrored.Outlined.Toc, "Contents, pages, bookmarks and notes") }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            }
+        },
+        bottomBar = {
+            if (annotate && isPdf) AnnotationDock(vm, tool, { tool = it }, color, { color = it },
+                canUndo = undo.isNotEmpty(), canRedo = redo.isNotEmpty(),
+                onUndo = {
+                    undo.lastOrNull()?.let { id -> annots.firstOrNull { it.id == id }?.let { redo += it }; remove(listOf(id)) }
+                },
+                onRedo = { redo.removeLastOrNull()?.let { a -> add(a.copy(id = 0), keepRedo = true) } },
+                onDone = { annotate = false })
+        }
+    ) { pad ->
+        Column(Modifier.padding(pad).fillMaxSize().background(pageBg(mode))) {
+            ExportCard(vm)
+            // is this book fully searchable yet?
+            val live = vm.books.firstOrNull { it.id == book.id }
+            if (live != null && (!live.done || live.pages < 0)) Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
+                Row(Modifier.fillMaxWidth().padding(12.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(when {
+                        live.pages == -2 -> live.error ?: "This is a copy of another book in your library, so it's searched only once."
+                        live.pages < 0 -> "AI search couldn't read this book. ${live.error ?: ""}"
+                        live.pages > 0 -> "Still reading this book for search: ${unit} ${live.progress} of ${live.pages} (${live.progress * 100 / live.pages}%). Pages after that can't be searched yet."
+                        else -> "This book hasn't been read for search yet. Sync your library to start."
+                    }, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                    if (live.pages == -1) TextButton({ vm.reindex(live) }) { Text("Read again") }
+                }
+            }
+            if (searchOpen) Surface(tonalElevation = 2.dp) {
+                // find bar: ▲ ▼ step through the matches on the page; the list groups them by chapter
+                fun runSearch() {
+                    if (query.isBlank()) { results = null; return }
+                    scope.launch {
+                        results = withContext(Dispatchers.IO) { vm.findInBook(book.id, query, phrase, whole) }
+                        matchIdx = 0; listOpen = true
+                    }
+                }
+                fun jump(i: Int) {
+                    val rs = results ?: return
+                    if (rs.isEmpty()) return
+                    matchIdx = (i + rs.size) % rs.size
+                    mark = rs[matchIdx].page to Db.terms(query); go(rs[matchIdx].page)
+                }
+                Column {
+                    Row(Modifier.padding(start = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(query, { query = it }, Modifier.weight(1f).padding(vertical = 6.dp), placeholder = { Text("Search this book") },
+                            singleLine = true, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { runSearch() }),
+                            trailingIcon = { if (query.isNotEmpty()) IconButton({ query = ""; results = null }) { Icon(Icons.Default.Close, "Clear") } })
+                        val rs = results
+                        if (!rs.isNullOrEmpty()) {
+                            Text("${matchIdx + 1} of ${rs.size}", Modifier.padding(horizontal = 6.dp), style = MaterialTheme.typography.labelMedium)
+                            IconButton({ jump(matchIdx - 1) }, Modifier.size(40.dp)) { Icon(Icons.Outlined.KeyboardArrowUp, "Previous match") }
+                            IconButton({ jump(matchIdx + 1) }, Modifier.size(40.dp)) { Icon(Icons.Outlined.KeyboardArrowDown, "Next match") }
+                            IconButton({ listOpen = !listOpen }, Modifier.size(40.dp)) {
+                                Icon(Icons.AutoMirrored.Filled.List, if (listOpen) "Hide the list" else "Show all matches",
+                                    tint = if (listOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                    Row(Modifier.padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(phrase, { phrase = !phrase; runSearch() }, { Text("Exact phrase") })
+                        FilterChip(whole, { whole = !whole; runSearch() }, { Text("Whole word") })
+                    }
+                    if (query.isBlank() && vm.recentSearches.isNotEmpty()) LazyRow(contentPadding = PaddingValues(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(vm.recentSearches) { r -> AssistChip({ query = r; runSearch() }, { Text(r, maxLines = 1) }) }
+                    }
+                    results?.let { rs ->
+                        val hl = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+                        if (rs.isEmpty()) Text(
+                            if (live != null && !live.done && live.pages > 0) "No matches in ${unit} 1–${live.progress} (the part read so far)." else "No matches.",
+                            Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
+                        else if (listOpen) LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                            if (live != null && !live.done && live.pages > 0) item {
+                                Text("Pages 1–${live.progress} searched; the rest are still being read.", Modifier.padding(12.dp, 4.dp),
+                                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            // grouped by chapter/section
+                            rs.withIndex().groupBy { it.value.label ?: "" }.forEach { (label, group) ->
+                                if (label.isNotEmpty()) item {
+                                    Text("$label · ${group.size}", Modifier.padding(12.dp, 8.dp, 12.dp, 2.dp), style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                items(group) { (i, m) ->
+                                    Row(Modifier.fillMaxWidth().clickable { jump(i) }.background(if (i == matchIdx) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
+                                        .padding(12.dp, 8.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceVariant) {
+                                            Text("$unit ${m.page}", Modifier.padding(8.dp, 2.dp), style = MaterialTheme.typography.labelSmall)
+                                        }
+                                        Text(buildAnnotatedString {
+                                            var on = false
+                                            m.snippet.forEach { ch ->
+                                                when (ch) {
+                                                    '\u0001' -> on = true
+                                                    '\u0002' -> on = false
+                                                    else -> if (on) withStyle(SpanStyle(background = hl, fontWeight = FontWeight.SemiBold)) { append(ch) } else append(ch)
+                                                }
+                                            }
+                                        }, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            passage?.let { p ->
+                Card(Modifier.padding(8.dp).heightIn(max = 140.dp)) {
+                    Row {
+                        Text(highlightText(p, req.terms, MaterialTheme.colorScheme.tertiaryContainer),
+                            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(12.dp), style = MaterialTheme.typography.bodySmall)
+                        IconButton({ passage = null }) { Icon(Icons.Default.Close, "Hide passage") }
+                    }
+                }
+            }
+            val drawing = annotate && isPdf
+            Box(Modifier.weight(1f).fillMaxWidth().clipToBounds().pointerInput(Unit) {
+                // two fingers: zoom and pan
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    do {
+                        val ev = awaitPointerEvent(PointerEventPass.Initial)
+                        if (ev.changes.count { it.pressed } >= 2) {
+                            scale = (scale * ev.calculateZoom()).coerceIn(1f, 4f)
+                            val maxX = (scale - 1f) * size.width / 2f
+                            ox = (ox + ev.calculatePan().x).coerceIn(-maxX, maxX)
+                            ev.changes.forEach { it.consume() }
+                        }
+                    } while (ev.changes.any { it.pressed })
+                    if (scale < 1.05f) { scale = 1f; ox = 0f }
+                }
+            }) {
+                LazyColumn(Modifier.fillMaxSize().graphicsLayer(scaleX = scale, scaleY = scale, translationX = ox), state = list,
+                    userScrollEnabled = !(drawing && (vm.fingerDraw || tool == Tool.SELECT)),
+                    verticalArrangement = Arrangement.spacedBy(if (isPdf) 6.dp else 0.dp)) {
+                    items(count) { i ->
+                        val page = i + 1
+                        val m = mark?.takeIf { it.first == page }?.second
+                        val pageAnnots = annots.filter { it.page == page }
+                        when (doc) {
+                            is PdfDoc -> PdfPage(doc, i, m, mode, book, pageAnnots, drawing, tool, color, vm.fingerDraw,
+                                onStroke = { st -> add(Annot(0, book.id, page, "ink", Ink.encode(st.tool, st.width, st.pts), "", "", color)) },
+                                onErase = { pts -> remove(pageAnnots.filter { Ink.hit(it, pts, 0.025f) }.map { it.id }) },
+                                onSelect = { r ->
+                                    scope.launch {
+                                        val text = withContext(Dispatchers.IO) { doc.textIn(page - 1, r) ?: PdfTools.textIn(ctx, Uri.parse(book.uri), page, r) }
+                                        add(Annot(0, book.id, page, "rect", Ink.rectJson(r), text, "", Ink.HIGHLIGHT), openNote = true)
+                                    }
+                                },
+                                onTapNote = { noteFor = it })
+                            is TextDoc -> TextSection(doc.sections[i], m, mode, vm.textScale, pageAnnots,
+                                onHighlight = { s, e, note ->
+                                    add(Annot(0, book.id, page, "texthl", Ink.rangeJson(s, e), doc.sections[i].substring(s, e), "", Ink.HIGHLIGHT), note)
+                                })
+                        }
+                    }
+                }
+                if (scale > 1f) FilledTonalButton({ scale = 1f; ox = 0f }, Modifier.align(Alignment.BottomEnd).padding(12.dp)) { Text("Fit width") }
+            }
+        }
+    }
+
+    readText?.let { t ->
+        AlertDialog(onDismissRequest = { readText = null }, title = { Text("What the app read on ${unit} $current") },
+            text = {
+                Column {
+                    Text("This is the text the AI searches. If it looks like gibberish, the PDF's text layer is broken: tap \"Read this book again\" and the app will read the page images instead.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(8.dp))
+                    Text(t, Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()), style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = { TextButton({ readText = null }) { Text("Close") } })
+    }
+    if (jumpOpen && count > 0) JumpDialog(count, unit, { jumpOpen = false }) { go(it) }
+    if (exportOpen) ExportDialog(vm, book, count, current, { exportOpen = false }) { pages, withNotes ->
+        exportOpen = false
+        saveJob.value = pages to withNotes
+        val name = if (pages == null) book.name else "${book.name} p${pages.first()}-${pages.last()}"
+        createPdf.launch("$name.pdf")
+    }
+    noteFor?.let { a ->
+        NoteDialog(a, onDismiss = { noteFor = null },
+            onSave = { note ->
+                val i = annots.indexOfFirst { it.id == a.id }
+                if (i >= 0) annots[i] = annots[i].copy(note = note)
+                scope.launch(Dispatchers.IO) { vm.setNote(a.id, note) }
+                noteFor = null
+            },
+            onDelete = { remove(listOf(a.id)); noteFor = null })
+    }
+}
+
+@Composable
+private fun PdfPage(
+    doc: PdfDoc, i: Int, terms: List<String>?, mode: String, book: Book, pageAnnots: List<Annot>,
+    drawing: Boolean, tool: Tool, color: Int, finger: Boolean,
+    onStroke: (Ink.Stroke) -> Unit, onErase: (List<Offset>) -> Unit, onSelect: (RectF) -> Unit, onTapNote: (Annot) -> Unit,
+) {
+    val ctx = LocalContext.current
+    val w = with(LocalDensity.current) { (LocalConfiguration.current.screenWidthDp.dp.toPx() * 1.3f).toInt().coerceIn(600, 1800) }
+    val aspect by produceState(1.414f, i) { value = withContext(Dispatchers.IO) { doc.aspect(i) } }
+    val bmp by produceState<Bitmap?>(doc.cached(i, w), i, terms) {
+        // a quick low-detail page first while scrolling fast, then the sharp one
+        if (value == null) withContext(Dispatchers.IO) { doc.render(i, w / 3) }?.let { if (value == null) value = it }
+        val plain = withContext(Dispatchers.IO) { doc.render(i, w) }
+        value = plain
+        if (plain != null && !terms.isNullOrEmpty())
+            withContext(Dispatchers.IO) { doc.highlight(i, terms, plain) ?: highlightPage(ctx, Uri.parse(book.uri), i + 1, terms, plain) }?.let { value = it }
+    }
+    var live by remember { mutableStateOf<Ink.Stroke?>(null) }
+    var sel by remember { mutableStateOf<RectF?>(null) }
+    val gestures = when {
+        drawing -> Modifier.pointerInput(tool, color, finger) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val pen = down.type == PointerType.Stylus || down.type == PointerType.Eraser
+                if (tool != Tool.SELECT && !pen && !finger) return@awaitEachGesture
+                down.consume()
+                fun norm(o: Offset) = Offset((o.x / size.width).coerceIn(0f, 1f), (o.y / size.height).coerceIn(0f, 1f))
+                val t = if (down.type == PointerType.Eraser) Tool.ERASER else tool
+                val width = if (t == Tool.HL) 0.022f else if (t == Tool.ERASER) 0.01f else 0.0035f
+                val name = when (t) { Tool.HL -> "hl"; Tool.ERASER -> "er"; else -> "pen" }
+                val pts = arrayListOf(norm(down.position))
+                while (true) {
+                    val ev = awaitPointerEvent()
+                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!ch.pressed) break
+                    pts += norm(ch.position); ch.consume()
+                    if (t == Tool.SELECT) {
+                        val a = pts.first(); val b = pts.last()
+                        sel = RectF(minOf(a.x, b.x), minOf(a.y, b.y), maxOf(a.x, b.x), maxOf(a.y, b.y))
+                    } else live = Ink.Stroke(name, width, pts.toList())
+                }
+                live = null
+                when (t) {
+                    Tool.SELECT -> { sel?.takeIf { it.width() > 0.02f && it.height() > 0.005f }?.let(onSelect); sel = null }
+                    Tool.ERASER -> onErase(pts)
+                    else -> if (pts.size > 1) onStroke(Ink.Stroke(name, width, pts))
+                }
+            }
+        }
+        pageAnnots.any { it.type == "rect" } -> Modifier.pointerInput(pageAnnots) {
+            detectTapGestures { o ->
+                val x = o.x / size.width; val y = o.y / size.height
+                pageAnnots.firstOrNull { it.type == "rect" && Ink.rect(it.data)?.contains(x, y) == true }?.let(onTapNote)
+            }
+        }
+        else -> Modifier
+    }
+    Box(Modifier.fillMaxWidth().aspectRatio(1f / aspect).background(if (mode == "day") Color.White else pageBg(mode)).then(gestures)) {
+        bmp?.let {
+            Image(it.asImageBitmap(), "Page ${i + 1}", Modifier.fillMaxSize(),
+                colorFilter = when (mode) { "night" -> INVERT; "gray" -> GRAY; else -> null })
+        }
+        Canvas(Modifier.matchParentSize()) {
+            Ink.draw(this, pageAnnots, live, if (live?.tool == "er") 0xFF9E9E9E.toInt() else color)
+            sel?.let { r -> drawRect(Color(0x55FFD600), Offset(r.left * size.width, r.top * size.height), Size(r.width() * size.width, r.height() * size.height)) }
+        }
+    }
+}
+
+@Composable
+private fun TextSection(text: CharSequence, terms: List<String>?, mode: String, scale: Float, pageAnnots: List<Annot>,
+                        onHighlight: (Int, Int, Boolean) -> Unit) {
+    val shown = remember(text, terms, pageAnnots) {
+        SpannableStringBuilder(text).also { sb ->
+            pageAnnots.filter { it.type == "texthl" }.forEach { a ->
+                Ink.range(a.data)?.let { r -> if (r.last < sb.length) sb.setSpan(BackgroundColorSpan(0x77FFD600), r.first, r.last + 1, 0) }
+            }
+            if (!terms.isNullOrEmpty()) Regex("[A-Za-z0-9]+").findAll(sb).forEach { m ->
+                if (terms.any { Db.matches(m.value, it) }) sb.setSpan(BackgroundColorSpan(0x99FFAB40.toInt()), m.range.first, m.range.last + 1, 0)
+            }
+        }
+    }
+    val fg = when (mode) { "night" -> 0xFFDDDDDD.toInt(); "gray" -> 0xFFD6D6D6.toInt(); else -> MaterialTheme.colorScheme.onSurface.toArgb() }
+    val bg = when (mode) { "night" -> 0xFF000000.toInt(); "gray" -> 0xFF3A3D41.toInt(); else -> MaterialTheme.colorScheme.surface.toArgb() }
+    val callback = rememberUpdatedState(onHighlight)
+    AndroidView(factory = { c ->
+        TextView(c).apply {
+            setTextIsSelectable(true); setPadding(48, 32, 48, 32); setLineSpacing(0f, 1.25f)
+            customSelectionActionModeCallback = object : ActionMode.Callback {
+                override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+                    menu.add(0, 1, 0, "Highlight"); menu.add(0, 2, 0, "Add note"); return true
+                }
+                override fun onPrepareActionMode(mode: ActionMode, menu: Menu) = false
+                override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+                    if (item.itemId != 1 && item.itemId != 2) return false
+                    val s = minOf(selectionStart, selectionEnd); val e = maxOf(selectionStart, selectionEnd)
+                    if (e > s) callback.value(s, e, item.itemId == 2)
+                    mode.finish(); return true
+                }
+                override fun onDestroyActionMode(mode: ActionMode) {}
+            }
+        }
+    }, update = { it.text = shown; it.setTextColor(fg); it.setBackgroundColor(bg); it.textSize = 17f * scale }, modifier = Modifier.fillMaxWidth())
+    HorizontalDivider()
+}
+
+@Composable
+private fun NoteDialog(a: Annot, onDismiss: () -> Unit, onSave: (String) -> Unit, onDelete: () -> Unit) {
+    var note by remember { mutableStateOf(a.note) }
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("Highlight") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (a.text.isNotBlank()) Text("“${a.text.take(400)}”", Modifier.heightIn(max = 160.dp).verticalScroll(rememberScrollState()),
+                    style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth(), label = { Text("Your note (optional)") }, minLines = 2)
+            }
+        },
+        confirmButton = { TextButton({ onSave(note.trim()) }) { Text("Save") } },
+        dismissButton = { TextButton(onDelete) { Text("Delete highlight") } })
+}
+
+@Composable
+private fun JumpDialog(count: Int, unit: String, onDismiss: () -> Unit, onGo: (Int) -> Unit) {
+    var t by remember { mutableStateOf("") }
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("Go to $unit") },
+        text = {
+            OutlinedTextField(t, { s -> t = s.filter { it.isDigit() } }, singleLine = true, label = { Text("1 – $count") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+        },
+        confirmButton = { TextButton({ t.toIntOrNull()?.let { onGo(it.coerceIn(1, count)) }; onDismiss() }) { Text("Go") } },
+        dismissButton = { TextButton(onDismiss) { Text("Cancel") } })
+}
+
+/** Slim annotation dock: tool menu, color, undo/redo, Done. */
+@Composable
+private fun AnnotationDock(vm: MainVM, tool: Tool, onTool: (Tool) -> Unit, color: Int, onColor: (Int) -> Unit,
+                           canUndo: Boolean, canRedo: Boolean, onUndo: () -> Unit, onRedo: () -> Unit, onDone: () -> Unit) {
+    var toolMenu by remember { mutableStateOf(false) }
+    var colorMenu by remember { mutableStateOf(false) }
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            if (vm.drawTip) Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (vm.fingerDraw) "Tip: your finger draws now. Tap Done to scroll again." else "Tip: the S Pen draws, your finger still scrolls.",
+                    Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton({ vm.dismissDrawTip() }) { Text("Got it") }
+            }
+            Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box {
+                    Surface(onClick = { toolMenu = true }, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.secondaryContainer) {
+                        Row(Modifier.padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(tool.icon, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(6.dp))
+                            Text(tool.label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                            Icon(Icons.Default.ArrowDropDown, null, Modifier.size(18.dp))
+                        }
+                    }
+                    DropdownMenu(toolMenu, { toolMenu = false }) {
+                        Tool.entries.forEach { t ->
+                            DropdownMenuItem({ Text(t.label) }, { onTool(t); toolMenu = false }, leadingIcon = { Icon(t.icon, null) },
+                                trailingIcon = { if (t == tool) Icon(Icons.Outlined.Check, null) })
+                        }
+                    }
+                }
+                if (tool == Tool.PEN || tool == Tool.HL) {
+                    Box(Modifier.padding(start = 8.dp).height(24.dp).width(1.dp).background(MaterialTheme.colorScheme.outlineVariant))
+                    Box {
+                        Box(Modifier.padding(horizontal = 8.dp).size(26.dp).clip(CircleShape).background(Color(color))
+                            .border(2.dp, MaterialTheme.colorScheme.primary, CircleShape).clickable { colorMenu = true })
+                        DropdownMenu(colorMenu, { colorMenu = false }) {
+                            Row(Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Ink.COLORS.forEach { c ->
+                                    Box(Modifier.size(24.dp).clip(CircleShape).background(Color(c))
+                                        .border(if (c == color) 3.dp else 1.dp, if (c == color) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, CircleShape)
+                                        .clickable { onColor(c); colorMenu = false })
+                                }
+                            }
+                        }
+                    }
+                }
+                IconButton(onUndo, enabled = canUndo) { Icon(Icons.AutoMirrored.Filled.Undo, "Undo") }
+                IconButton(onRedo, enabled = canRedo) { Icon(Icons.AutoMirrored.Filled.Redo, "Redo") }
+                Spacer(Modifier.weight(1f))
+                Button(onDone, shape = RoundedCornerShape(50), contentPadding = PaddingValues(horizontal = 18.dp)) { Text("Done", maxLines = 1) }
+            }
+        }
+    }
+}
+
+/** Contents · Pages · Bookmarks · Notes, as a full screen (scrolls normally). */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ReaderPanel(vm: MainVM, book: Book, doc: Doc, annots: List<Annot>, bookmarks: List<Bookmark>, current: Int,
+                        onGo: (Int) -> Unit, onClose: () -> Unit, onDeleteAnnot: (Annot) -> Unit,
+                        onDeleteBookmark: (Bookmark) -> Unit, onNote: (Annot) -> Unit) {
+    BackHandler(onBack = onClose)
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val unit = Formats.unit(book.kind)
+    var tab by remember { mutableIntStateOf(0) }
+    val chapters = remember { mutableStateListOf<Chapter>() }
+    var outline by remember { mutableStateOf<List<Triple<Int, String, Int>>?>(null) }
+    var working by remember { mutableStateOf<String?>(null) }
+    var addOpen by remember { mutableStateOf(false) }
+    var confirmAuto by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(false) }
+    suspend fun reload() {
+        val (c, o) = withContext(Dispatchers.IO) {
+            vm.chapters(book.id) to when (doc) {
+                is PdfDoc -> PdfTools.outline(ctx, Uri.parse(book.uri))
+                is TextDoc -> List(doc.count) { Triple(it + 1, doc.title(it), 0) }
+            }
+        }
+        chapters.clear(); chapters.addAll(c); outline = o
+    }
+    LaunchedEffect(Unit) { reload() }
+
+    Scaffold(containerColor = MaterialTheme.colorScheme.background, topBar = {
+        TopAppBar(colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+            title = { Text(book.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium) },
+            navigationIcon = { IconButton(onClose) { Icon(Icons.Default.Close, "Close") } })
+    }) { pad ->
+        Column(Modifier.padding(pad).fillMaxSize()) {
+            val tabs = listOf("Contents", "Pages", "Bookmarks", "Notes")
+            TabRow(tab, containerColor = MaterialTheme.colorScheme.background) {
+                tabs.forEachIndexed { i, t -> Tab(tab == i, { tab = i }, text = { Text(t, maxLines = 1) }) }
+            }
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                when (tab) {
+                    0 -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+                        if (doc is PdfDoc) item {
+                            Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton({ addOpen = true }, enabled = working == null) { Text("Add chapter at p. $current") }
+                                FilledTonalButton({ confirmAuto = true }, enabled = working == null) {
+                                    Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Auto-create")
+                                }
+                            }
+                        }
+                        working?.let { w -> item {
+                            Column(Modifier.padding(16.dp, 0.dp)) {
+                                Text(w, style = MaterialTheme.typography.bodySmall); LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp))
+                            }
+                        } }
+                        if (chapters.isNotEmpty()) {
+                            item {
+                                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Your chapters", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    TextButton({ editing = !editing }) { Text(if (editing) "Done" else "Edit") }
+                                }
+                            }
+                            items(chapters) { c ->
+                                ContentRow(c.title, c.page, 0, unit, { onGo(c.page) },
+                                    trailing = if (editing) ({
+                                        IconButton({ chapters.remove(c); scope.launch(Dispatchers.IO) { vm.deleteChapter(c.id) } }) {
+                                            Icon(Icons.Outlined.Delete, "Delete chapter", tint = MaterialTheme.colorScheme.error)
+                                        }
+                                    }) else null)
+                            }
+                        }
+                        val o = outline
+                        if (o == null) item { Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() } }
+                        else if (o.isNotEmpty()) {
+                            item {
+                                Text(if (doc is PdfDoc) "Book's contents" else "Sections", Modifier.padding(16.dp, 12.dp, 16.dp, 4.dp),
+                                    style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            items(o) { (p, t, depth) -> ContentRow(t, p, depth, unit, { onGo(p) }) }
+                        } else if (chapters.isEmpty()) item {
+                            EmptyState(Icons.AutoMirrored.Outlined.Toc, "No contents list in this PDF",
+                                "Tap Auto-create to build chapters (the AI model makes them more accurate), or add your own with Add chapter.")
+                        }
+                    }
+                    1 -> when (doc) {
+                        is PdfDoc -> PageGrid(doc, current, onGo)
+                        is TextDoc -> LazyColumn(Modifier.fillMaxSize()) {
+                            items(doc.count) { i -> ContentRow(doc.title(i), i + 1, 0, unit, { onGo(i + 1) }) }
+                        }
+                    }
+                    2 -> if (bookmarks.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        EmptyState(Icons.Outlined.BookmarkBorder, "No bookmarks yet", "Tap the bookmark icon at the top of a page to save your place.")
+                    } else LazyColumn(Modifier.fillMaxSize()) {
+                        items(bookmarks.sortedBy { it.page }) { b ->
+                            ContentRow(b.title, b.page, 0, unit, { onGo(b.page) }, trailing = {
+                                IconButton({ onDeleteBookmark(b) }) { Icon(Icons.Outlined.BookmarkRemove, "Remove bookmark") }
+                            })
+                        }
+                    }
+                    else -> {
+                        val notes = annots.filter { it.type == "rect" || it.type == "texthl" }
+                        val drawings = annots.count { it.type == "ink" }
+                        if (notes.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            EmptyState(Icons.AutoMirrored.Outlined.StickyNote2, "No notes or highlights yet",
+                                if (doc is PdfDoc) "Tap the pencil, choose Select text, and drag over text to highlight it and add a note."
+                                else "Long-press text, then choose Highlight or Add note." +
+                                    if (drawings > 0) "\n\n$drawings pen marks in this book." else "")
+                        } else LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (drawings > 0) item { Text("$drawings pen and highlighter marks in this book.", style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                            items(notes) { a ->
+                                OutlinedCard(onClick = { onGo(a.page) }, colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.Top) {
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            PagePill("$unit ${a.page}")
+                                            Text("“${a.text.ifBlank { "(highlighted area)" }.take(200)}”", maxLines = 3, overflow = TextOverflow.Ellipsis,
+                                                style = MaterialTheme.typography.bodyMedium)
+                                            if (a.note.isNotBlank()) Text(a.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                                        }
+                                        IconButton({ onNote(a) }) { Icon(Icons.Outlined.EditNote, "Edit note") }
+                                        IconButton({ onDeleteAnnot(a) }) { Icon(Icons.Outlined.Delete, "Delete highlight") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (addOpen) {
+        var title by remember { mutableStateOf("") }
+        AlertDialog(onDismissRequest = { addOpen = false }, title = { Text("New chapter at p. $current") },
+            text = { OutlinedTextField(title, { title = it }, label = { Text("Chapter title") }, singleLine = true) },
+            confirmButton = {
+                TextButton({
+                    addOpen = false
+                    scope.launch { withContext(Dispatchers.IO) { vm.addChapter(book.id, current, title.ifBlank { "Chapter at p. $current" }) }; reload() }
+                }) { Text("Add") }
+            },
+            dismissButton = { TextButton({ addOpen = false }) { Text("Cancel") } })
+    }
+    if (confirmAuto) AlertDialog(onDismissRequest = { confirmAuto = false }, title = { Text("Create chapters automatically?") },
+        text = {
+            Text("The app looks for titles printed in large type" + (if (vm.aiReady) ", then the AI model picks the real chapter titles." else ". Load an AI model in Settings for better results.") +
+                " This replaces your current chapters and can take a few minutes for big books.")
+        },
+        confirmButton = {
+            TextButton({
+                confirmAuto = false; working = "Starting…"
+                scope.launch {
+                    val n = withContext(Dispatchers.IO) { runCatching { vm.autoChapters(book) { working = it } }.getOrDefault(-1) }
+                    working = null; reload()
+                    android.widget.Toast.makeText(ctx, if (n >= 0) "$n chapters created" else "Couldn't create chapters", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }) { Text("Create") }
+        },
+        dismissButton = { TextButton({ confirmAuto = false }) { Text("Cancel") } })
+}
+
+/** A contents line: indented by level, page pill on the right. */
+@Composable
+private fun ContentRow(title: String, page: Int, depth: Int, unit: String, onClick: () -> Unit, trailing: (@Composable () -> Unit)? = null) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = (16 + depth * 18).dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
+            style = if (depth == 0) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodyMedium,
+            fontWeight = if (depth == 0) FontWeight.Medium else FontWeight.Normal,
+            color = if (depth == 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.width(8.dp))
+        PagePill("$unit $page")
+        trailing?.invoke()
+    }
+}
+
+/** Page thumbnails with a fast-scroll bar on the right. */
+@Composable
+private fun PageGrid(doc: PdfDoc, current: Int, onGo: (Int) -> Unit) {
+    val grid = rememberLazyGridState((current - 1).coerceAtLeast(0))
+    val scope = rememberCoroutineScope()
+    var drag by remember { mutableStateOf<Int?>(null) }
+    Box(Modifier.fillMaxSize()) {
+        LazyVerticalGrid(GridCells.Adaptive(104.dp), Modifier.fillMaxSize().padding(end = 20.dp), state = grid, contentPadding = PaddingValues(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            items(doc.count) { i ->
+                val here = i + 1 == current
+                val thumb by produceState<Bitmap?>(null, i) { value = withContext(Dispatchers.IO) { doc.render(i, 220) } }
+                Column(Modifier.clickable { onGo(i + 1) }, horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.fillMaxWidth().aspectRatio(0.72f).clip(RoundedCornerShape(8.dp)).background(Color.White)
+                        .border(if (here) 2.dp else 1.dp, if (here) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))) {
+                        thumb?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize()) }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    if (here) PagePill("${i + 1}") else Text("${i + 1}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        // fast-scroll bar: drag to move through the pages
+        BoxWithConstraints(Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(24.dp)
+            .pointerInput(doc.count) {
+                fun page(y: Float) = ((y / size.height) * doc.count).toInt().coerceIn(0, doc.count - 1)
+                detectVerticalDragGestures(onDragStart = { drag = page(it.y) }, onDragEnd = { drag = null }, onDragCancel = { drag = null }) { ch, _ ->
+                    val p = page(ch.position.y); drag = p; scope.launch { grid.scrollToItem(p) }
+                }
+            }) {
+            val frac = (grid.firstVisibleItemIndex.toFloat() / maxOf(1, doc.count - 1)).coerceIn(0f, 1f)
+            Box(Modifier.align(Alignment.TopCenter).offset(y = (maxHeight - 40.dp) * frac).width(6.dp).height(40.dp)
+                .clip(RoundedCornerShape(3.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = if (drag != null) 1f else 0.5f)))
+        }
+        drag?.let { p ->
+            Surface(Modifier.align(Alignment.Center), shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, shadowElevation = 6.dp) {
+                Column(Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    val pv by produceState<Bitmap?>(null, p) { value = withContext(Dispatchers.IO) { doc.render(p, 160) } }
+                    Box(Modifier.width(96.dp).aspectRatio(0.72f).clip(RoundedCornerShape(6.dp)).background(Color.White)) {
+                        pv?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize()) }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text("Page ${p + 1}", style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+    }
+}
+
+/** Choose what to export: whole book, a page range, or one chapter. */
+@Composable
+private fun ExportDialog(vm: MainVM, book: Book, count: Int, current: Int, onDismiss: () -> Unit, onExport: (List<Int>?, Boolean) -> Unit) {
+    var choice by remember { mutableIntStateOf(1) }
+    var from by remember { mutableStateOf("$current") }
+    var to by remember { mutableStateOf("$current") }
+    var withNotes by remember { mutableStateOf(true) }
+    val chapters by produceState(emptyList<Chapter>(), book.id) { value = withContext(Dispatchers.IO) { vm.chapters(book.id) } }
+    var chapterIdx by remember { mutableIntStateOf(0) }
+    var chapterMenu by remember { mutableStateOf(false) }
+    fun chapterPages(i: Int): List<Int> {
+        val start = chapters[i].page
+        val end = (chapters.getOrNull(i + 1)?.page?.minus(1) ?: count).coerceAtLeast(start)
+        return (start..end).toList()
+    }
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("Export to a new PDF") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("Whole book", "Pages", "Chapter").forEachIndexed { i, label ->
+                    Row(Modifier.fillMaxWidth().selectable(choice == i, enabled = i != 2 || chapters.isNotEmpty()) { choice = i },
+                        verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(choice == i, null, enabled = i != 2 || chapters.isNotEmpty())
+                        Text(if (i == 2 && chapters.isEmpty()) "Chapter (make chapters in Contents first)" else label)
+                    }
+                }
+                if (choice == 1) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(from, { s -> from = s.filter { it.isDigit() } }, Modifier.width(96.dp), label = { Text("From") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                    OutlinedTextField(to, { s -> to = s.filter { it.isDigit() } }, Modifier.width(96.dp), label = { Text("To") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                    Text("of $count")
+                }
+                if (choice == 2 && chapters.isNotEmpty()) Box {
+                    OutlinedButton({ chapterMenu = true }) {
+                        Text(chapters[chapterIdx].title.trim().take(40) + " (p. ${chapterPages(chapterIdx).first()}–${chapterPages(chapterIdx).last()})", maxLines = 1)
+                    }
+                    DropdownMenu(chapterMenu, { chapterMenu = false }) {
+                        chapters.forEachIndexed { i, c -> DropdownMenuItem({ Text("${c.title.trim().take(50)} · p. ${c.page}") }, { chapterIdx = i; chapterMenu = false }) }
+                    }
+                }
+                Row(Modifier.fillMaxWidth().clickable { withNotes = !withNotes }, verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(withNotes, { withNotes = it }); Text("Include my drawings, highlights and notes")
+                }
+                // rough time on a phone: about 1.5 MB of PDF per second
+                val ctx = LocalContext.current
+                val bytes by produceState(0L, book.uri) {
+                    value = withContext(Dispatchers.IO) { runCatching { androidx.documentfile.provider.DocumentFile.fromSingleUri(ctx, Uri.parse(book.uri))?.length() ?: 0L }.getOrDefault(0L) }
+                }
+                val n = when (choice) {
+                    0 -> count
+                    1 -> ((to.toIntOrNull() ?: 0) - (from.toIntOrNull() ?: 0) + 1).coerceIn(0, count)
+                    else -> if (chapters.isNotEmpty()) chapterPages(chapterIdx).size else 0
+                }
+                if (bytes > 0 && count > 0 && n > 0) {
+                    val secs = (bytes.toDouble() * n / count / 1_500_000 + 5).toInt()
+                    Text("$n pages · about ${if (secs < 60) "under a minute" else "${(secs + 59) / 60} min"}. It runs in the background; progress shows in your notifications.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton({
+                val pages = when (choice) {
+                    0 -> null
+                    1 -> {
+                        val a = (from.toIntOrNull() ?: 1).coerceIn(1, count); val b = (to.toIntOrNull() ?: a).coerceIn(1, count)
+                        (minOf(a, b)..maxOf(a, b)).toList()
+                    }
+                    else -> chapterPages(chapterIdx)
+                }
+                onExport(pages, withNotes)
+            }) { Text("Choose where to save") }
+        },
+        dismissButton = { TextButton(onDismiss) { Text("Cancel") } })
+}

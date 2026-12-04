@@ -1,0 +1,47 @@
+name: Build Windows
+on:
+  push:
+    branches: ["**"]
+    paths: ["desktop/**", ".github/workflows/windows.yml"]
+    tags: ["*"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.14.3" }
+      - name: Bundle the big-model engine (llama.cpp, Vulkan GPU build)
+        shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          for tag in $(gh release list -R ggml-org/llama.cpp -L 15 --json tagName -q '.[].tagName'); do
+            if gh release download "$tag" -R ggml-org/llama.cpp --pattern "*bin-win-vulkan-x64.zip" -D llama-dl 2>/dev/null; then echo "Using llama.cpp $tag"; break; fi
+          done
+          ls llama-dl
+          mkdir -p desktop/resources/windows/llama
+          unzip -q -o llama-dl/*.zip -d llama-tmp
+          exe=$(find llama-tmp -name llama-server.exe | head -1)
+          src=$(dirname "$exe")
+          # only the server and the shared libraries it needs (skip the other tools)
+          cp "$src"/llama-server* desktop/resources/windows/llama/
+          for f in "$src"/*.dll; do case "$(basename "$f")" in *-impl.dll) ;; *) cp "$f" desktop/resources/windows/llama/ ;; esac; done
+          ls desktop/resources/windows/llama | head -50
+      - name: Build the Windows app
+        working-directory: desktop
+        run: gradle createDistributable --no-daemon --stacktrace
+      - name: Zip it
+        shell: pwsh
+        run: Compress-Archive -Path desktop/build/compose/binaries/main/app/AI-PDF -DestinationPath AI-PDF-Windows.zip
+      - uses: actions/upload-artifact@v4
+        with: { name: AI-PDF-Windows, path: AI-PDF-Windows.zip }
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh release upload "$GITHUB_REF_NAME" AI-PDF-Windows.zip --clobber

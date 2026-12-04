@@ -1,0 +1,786 @@
+package com.makitian.aipdf
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlin.math.ln
+import kotlin.math.roundToInt
+
+data class Book(val id: Long, val uri: String, val name: String, val category: String, val pages: Int, val done: Boolean, val kind: String, val progress: Int = 0, val error: String? = null, val poffset: Int = 0)
+data class Hit(val fileId: Long, val book: String, val uri: String, val page: Int, val text: String, val kind: String, val printed: Int = 0)
+data class ChatInfo(val id: Long, val title: String, val updated: Long)
+data class StoredMsg(val user: Boolean, val text: String, val sources: List<Hit>, val terms: List<String>, val compare: Boolean, val figure: Int = -1)
+data class Annot(val id: Long, val fileId: Long, val page: Int, val type: String, val data: String, val text: String, val note: String, val color: Int)
+data class Bookmark(val id: Long, val fileId: Long, val page: Int, val title: String)
+data class Chapter(val id: Long, val fileId: Long, val page: Int, val title: String)
+data class SavedItem(val id: Long, val question: String, val answer: String, val sources: List<Hit>, val created: Long, val figure: Int = -1)
+
+/** Library index: one row per PDF, a full-text (FTS4) table of page chunks, and meaning vectors per chunk. */
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 12) {
+    // the background reader writes from its own process while the app reads
+    init { setWriteAheadLoggingEnabled(true) }
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE files(id INTEGER PRIMARY KEY, uri TEXT UNIQUE, name TEXT, category TEXT, modified INTEGER, size INTEGER, pages INTEGER DEFAULT 0, done INTEGER DEFAULT 0)")
+        db.execSQL("CREATE VIRTUAL TABLE chunks USING fts4(text, file_id, page, notindexed=file_id, notindexed=page, tokenize=porter)")
+        onUpgrade(db, 1, 12)
+    }
+    override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) {
+        if (o < 2) db.execSQL("CREATE TABLE IF NOT EXISTS vecs(id INTEGER PRIMARY KEY, file_id INTEGER, v BLOB)")
+        if (o < 3) db.execSQL("ALTER TABLE files ADD COLUMN kind TEXT DEFAULT 'pdf'")
+        if (o < 4) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS chats(id INTEGER PRIMARY KEY, title TEXT, updated INTEGER)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS msgs(id INTEGER PRIMARY KEY, chat_id INTEGER, user INTEGER, text TEXT, sources TEXT, terms TEXT, compare INTEGER)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS saved(id INTEGER PRIMARY KEY, question TEXT, answer TEXT, sources TEXT, created INTEGER)")
+            // re-read PDFs that look scanned (few text chunks for their pages) so the new text recognition can pick them up
+            if (o > 1) db.execSQL("UPDATE files SET done=0 WHERE kind='pdf' AND pages > 0 AND " +
+                "(SELECT count(*) FROM chunks WHERE chunks.file_id = files.id) < pages / 2")
+        }
+        if (o < 5) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS annots(id INTEGER PRIMARY KEY, file_id INTEGER, page INTEGER, type TEXT, data TEXT, text TEXT, note TEXT, color INTEGER, created INTEGER)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS bookmarks(id INTEGER PRIMARY KEY, file_id INTEGER, page INTEGER, title TEXT, created INTEGER)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS chapters(id INTEGER PRIMARY KEY, file_id INTEGER, page INTEGER, title TEXT)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS annots_file ON annots(file_id, page)")
+        }
+        // cleaner text extraction (joined lines, no repeated headers/footers): re-read every book once
+        if (o in 2..5) db.execSQL("UPDATE files SET done=0")
+        if (o < 7) {
+            db.execSQL("ALTER TABLE msgs ADD COLUMN figure INTEGER DEFAULT -1")
+            db.execSQL("ALTER TABLE saved ADD COLUMN figure INTEGER DEFAULT -1")
+        }
+        // list of every word in your books (used to fix typos in questions)
+        if (o < 8) db.execSQL("CREATE VIRTUAL TABLE IF NOT EXISTS chunks_terms USING fts4aux(chunks)")
+        // how far a big book got, so indexing can continue instead of starting over
+        if (o < 9) db.execSQL("ALTER TABLE files ADD COLUMN progress INTEGER DEFAULT 0")
+        // why a book couldn't be read, shown in the reader
+        if (o < 10) db.execSQL("ALTER TABLE files ADD COLUMN error TEXT")
+        if (o < 11) {
+            // printed page number = PDF page - poffset (0 = unknown)
+            db.execSQL("ALTER TABLE files ADD COLUMN poffset INTEGER")
+            // books that failed with the old PDF reader get another try with Android's own engine
+            db.execSQL("DELETE FROM chunks WHERE file_id IN (SELECT id FROM files WHERE pages<0)")
+            db.execSQL("DELETE FROM vecs WHERE file_id IN (SELECT id FROM files WHERE pages<0)")
+            db.execSQL("UPDATE files SET done=0, pages=0, progress=0, modified=0, error=NULL WHERE pages<0")
+        }
+        if (o < 12) {
+            // 1 = passages carry their chapter/section label
+            db.execSQL("ALTER TABLE files ADD COLUMN labeled INTEGER DEFAULT 0")
+            // books that failed get another try with PDFium (the engine now bundled with the app)
+            db.execSQL("DELETE FROM chunks WHERE file_id IN (SELECT id FROM files WHERE pages=-1)")
+            db.execSQL("DELETE FROM vecs WHERE file_id IN (SELECT id FROM files WHERE pages=-1)")
+            db.execSQL("UPDATE files SET done=0, pages=0, progress=0, modified=0, error=NULL WHERE pages=-1")
+        }
+    }
+
+    fun books(): List<Book> =
+        readableDatabase.rawQuery("SELECT id,uri,name,category,pages,done,kind,progress,error,poffset FROM files ORDER BY name COLLATE NOCASE", null).use { c ->
+            buildList { while (c.moveToNext()) add(Book(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getInt(4), c.getInt(5) == 1, c.getString(6) ?: "pdf", c.getInt(7), c.getString(8), c.getInt(9))) }
+        }
+
+    /**
+     * Returns (file id, page to start from) if the file needs indexing, or null if it's up to date.
+     * An unchanged PDF that was interrupted continues where it stopped.
+     */
+    fun upsert(uri: String, name: String, cat: String, modified: Long, size: Long, kind: String): Pair<Long, Int>? {
+        val db = writableDatabase
+        db.rawQuery("SELECT id, modified, size, done, progress FROM files WHERE uri=?", arrayOf(uri)).use { c ->
+            if (c.moveToFirst()) {
+                val id = c.getLong(0)
+                val same = c.getLong(1) == modified && c.getLong(2) == size
+                db.execSQL("UPDATE files SET name=?, category=? WHERE id=?", arrayOf<Any>(name, cat, id))
+                if (same && c.getInt(3) == 1) return null
+                if (same && kind == "pdf" && c.getInt(4) > 0) return id to c.getInt(4) + 1
+                clearChunks(id)
+                db.execSQL("UPDATE files SET modified=?,size=?,done=0,pages=0,progress=0 WHERE id=?", arrayOf<Any>(modified, size, id))
+                return id to 1
+            }
+        }
+        return db.insert("files", null, ContentValues().apply {
+            put("uri", uri); put("name", name); put("category", cat); put("modified", modified); put("size", size); put("kind", kind)
+        }) to 1
+    }
+
+    fun setTotal(id: Long, pages: Int) = writableDatabase.execSQL("UPDATE files SET pages=? WHERE id=?", arrayOf<Any>(pages, id))
+    fun setProgress(w: SQLiteDatabase, id: Long, page: Int) = w.execSQL("UPDATE files SET progress=? WHERE id=?", arrayOf<Any>(page, id))
+
+    /**
+     * Works out the printed page numbers: most pages start or end with their printed number,
+     * so the most common difference between PDF page and that number is the book's offset.
+     */
+    fun computeOffset(id: Long) {
+        val counts = HashMap<Int, Int>()
+        var pages = 0
+        fun look(page: Int, first: String, last: String) {
+            pages++
+            val nums = listOfNotNull(Regex("^\\s*(\\d{1,4})(?!\\d)").find(first.replace(LABEL, "").take(14))?.groupValues?.get(1),
+                Regex("(?<!\\d)(\\d{1,4})\\s*$").find(last.takeLast(14))?.groupValues?.get(1))
+            nums.mapNotNull { it.toIntOrNull() }.filter { it > 0 }.map { page - it }.filter { it in -10..400 }.distinct()
+                .forEach { counts[it] = (counts[it] ?: 0) + 1 }
+        }
+        readableDatabase.rawQuery("SELECT page, text FROM chunks WHERE file_id=CAST(? AS INTEGER) ORDER BY rowid", arrayOf(id.toString())).use { c ->
+            var page = -1; var first = ""; var last = ""
+            while (c.moveToNext()) {
+                val p = c.getInt(0); val t = c.getString(1)
+                if (p != page) { if (page >= 0) look(page, first, last); page = p; first = t }
+                last = t
+            }
+            if (page >= 0) look(page, first, last)
+        }
+        val best = counts.maxByOrNull { it.value }
+        val off = if (best != null && best.value >= maxOf(8, pages / 10)) best.key else 0
+        writableDatabase.execSQL("UPDATE files SET poffset=? WHERE id=?", arrayOf<Any>(off, id))
+    }
+    fun needOffset(): List<Long> = readableDatabase.rawQuery("SELECT id FROM files WHERE done=1 AND pages>0 AND kind='pdf' AND poffset IS NULL", null)
+        .use { c -> buildList { while (c.moveToNext()) add(c.getLong(0)) } }
+
+    // ---------- backup / restore of your own work (notes, highlights, bookmarks, chapters, chats, saved) ----------
+    private val BACKUP_TABLES = listOf("annots", "bookmarks", "chapters", "chats", "msgs", "saved")
+
+    private fun dump(sql: String): org.json.JSONArray = org.json.JSONArray().also { arr ->
+        readableDatabase.rawQuery(sql, null).use { c ->
+            while (c.moveToNext()) arr.put(org.json.JSONObject().also { o ->
+                for (i in 0 until c.columnCount) when (c.getType(i)) {
+                    android.database.Cursor.FIELD_TYPE_INTEGER -> o.put(c.getColumnName(i), c.getLong(i))
+                    android.database.Cursor.FIELD_TYPE_FLOAT -> o.put(c.getColumnName(i), c.getDouble(i))
+                    android.database.Cursor.FIELD_TYPE_STRING -> o.put(c.getColumnName(i), c.getString(i))
+                    else -> {}
+                }
+            })
+        }
+    }
+
+    fun backup(): String = org.json.JSONObject().apply {
+        put("app", "AI-PDF"); put("version", 1); put("created", System.currentTimeMillis())
+        put("files", dump("SELECT id, uri, name FROM files"))
+        BACKUP_TABLES.forEach { put(it, dump("SELECT * FROM $it")) }
+    }.toString()
+
+    /** Adds a backup's items to this library (books matched by file, then by name). Returns a short summary. */
+    fun restore(json: String): String {
+        val o = org.json.JSONObject(json)
+        require(o.optString("app") == "AI-PDF") { "This isn't an AI-PDF backup file." }
+        val now = books(); val byUri = now.associateBy { it.uri }; val byName = now.associateBy { it.name }
+        val fileMap = HashMap<Long, Long>()
+        o.optJSONArray("files")?.let { a -> for (i in 0 until a.length()) a.getJSONObject(i).let { f ->
+            (byUri[f.optString("uri")] ?: byName[f.optString("name")])?.let { fileMap[f.getLong("id")] = it.id }
+        } }
+        fun remapHits(s: String?) = hitsToJson(hitsFromJson(s).map { h -> fileMap[h.fileId]?.let { h.copy(fileId = it) } ?: h })
+        val w = writableDatabase
+        var added = 0; var skipped = 0
+        fun insert(table: String, row: org.json.JSONObject, change: (android.content.ContentValues) -> Unit = {}): Long? {
+            val cv = android.content.ContentValues()
+            row.keys().forEach { k -> if (k != "id") when (val v = row.get(k)) {
+                is Int -> cv.put(k, v.toLong()); is Long -> cv.put(k, v); is Double -> cv.put(k, v); is String -> cv.put(k, v); else -> {}
+            } }
+            change(cv)
+            // already there (restoring twice): skip
+            val keys = cv.keySet().filter { cv.get(it) != null }
+            val exists = w.rawQuery("SELECT id FROM $table WHERE " + keys.joinToString(" AND ") { "$it=?" },
+                keys.map { cv.get(it).toString() }.toTypedArray()).use { if (it.moveToFirst()) it.getLong(0) else null }
+            if (exists != null) return -exists
+            return w.insert(table, null, cv).also { if (it >= 0) added++ }
+        }
+        w.beginTransaction()
+        try {
+            for (t in listOf("annots", "bookmarks", "chapters")) o.optJSONArray(t)?.let { a ->
+                for (i in 0 until a.length()) { val r = a.getJSONObject(i)
+                    val nf = fileMap[r.optLong("file_id")] ?: run { skipped++; null } ?: continue
+                    insert(t, r) { it.put("file_id", nf) }
+                }
+            }
+            val chatMap = HashMap<Long, Long>()
+            val fresh = HashSet<Long>()
+            o.optJSONArray("chats")?.let { a -> for (i in 0 until a.length()) { val r = a.getJSONObject(i)
+                val id = insert("chats", r) ?: continue
+                if (id > 0) { chatMap[r.getLong("id")] = id; fresh += id }
+            } }
+            o.optJSONArray("msgs")?.let { a -> for (i in 0 until a.length()) { val r = a.getJSONObject(i)
+                val cid = chatMap[r.optLong("chat_id")] ?: continue
+                if (cid in fresh) insert("msgs", r) { it.put("chat_id", cid); it.put("sources", remapHits(r.optString("sources"))) }
+            } }
+            o.optJSONArray("saved")?.let { a -> for (i in 0 until a.length()) { val r = a.getJSONObject(i)
+                insert("saved", r) { it.put("sources", remapHits(r.optString("sources"))) }
+            } }
+            w.setTransactionSuccessful()
+        } finally { w.endTransaction() }
+        return "Restored $added item${if (added == 1) "" else "s"}" +
+            if (skipped > 0) ". $skipped note${if (skipped == 1) "" else "s"} belong to books that aren't in this library." else "."
+    }
+
+    /** Forget the whole library's index so every book is read again. */
+    fun resetAll() {
+        writableDatabase.execSQL("DELETE FROM chunks")
+        writableDatabase.execSQL("DELETE FROM vecs")
+        writableDatabase.execSQL("UPDATE files SET done=0, pages=0, progress=0, modified=0, error=NULL, poffset=NULL, labeled=0")
+        vecCache = null
+    }
+
+    /** Forget a book's index so it's read again from the start. */
+    fun reset(id: Long) {
+        clearChunks(id)
+        writableDatabase.execSQL("UPDATE files SET done=0, pages=0, progress=0, modified=0, error=NULL, poffset=NULL, labeled=0 WHERE id=?", arrayOf<Any>(id))
+    }
+
+    /** What the index holds for one page (to check that a book was read correctly). */
+    fun pageText(id: Long, page: Int): String = readableDatabase.rawQuery(
+        "SELECT text FROM chunks WHERE file_id=CAST(? AS INTEGER) AND page=CAST(? AS INTEGER) ORDER BY rowid", arrayOf(id.toString(), page.toString())).use { c ->
+        buildList { while (c.moveToNext()) add(c.getString(0)) }.fold("") { acc, t -> if (acc.isEmpty()) t else joinOverlap(acc, t.replace(LABEL, "")) }
+    }
+
+    fun chunkCount(id: Long): Int = readableDatabase.rawQuery(
+        "SELECT count(*) FROM chunks WHERE file_id=CAST(? AS INTEGER)", arrayOf(id.toString())).use { it.moveToFirst(); it.getInt(0) }
+
+    /** Forgets books no longer in the folder (or just [only]). Returns how many were removed. */
+    fun removeMissing(keep: Set<String>, only: String? = null): Int {
+        val gone = books().filter { if (only != null) it.uri == only else it.uri !in keep }
+        gone.forEach { clearChunks(it.id); writableDatabase.delete("files", "id=?", arrayOf(it.id.toString())) }
+        return gone.size
+    }
+
+    // ---------- duplicates: the same file twice is read once ----------
+    /** Name of an already-read book with exactly the same file size (another copy of the same file), if any. */
+    fun sameFileAs(id: Long, size: Long): String? = if (size < 100_000) null else readableDatabase.rawQuery(
+        "SELECT name FROM files WHERE id<>? AND size=? AND done=1 AND pages>0 LIMIT 1", arrayOf(id.toString(), size.toString())
+    ).use { if (it.moveToFirst()) it.getString(0) else null }
+
+    fun markDuplicate(id: Long, original: String) {
+        clearChunks(id)
+        writableDatabase.execSQL("UPDATE files SET done=1, pages=-2, error=? WHERE id=?",
+            arrayOf<Any>("Same file as \u201c$original\u201d, so it's read only once.", id))
+    }
+
+    /** Turns extra copies already in the library into duplicates; frees copies whose original was removed. */
+    fun dedupe() {
+        val w = writableDatabase
+        w.execSQL("UPDATE files SET done=0, pages=0, progress=0, modified=0, error=NULL WHERE pages=-2 AND size NOT IN (SELECT size FROM files WHERE pages>0)")
+        val seen = HashMap<Long, String>()
+        readableDatabase.rawQuery("SELECT id, size, name FROM files WHERE done=1 AND pages>0 AND size>=100000 ORDER BY id", null).use { c ->
+            buildList { while (c.moveToNext()) add(Triple(c.getLong(0), c.getLong(1), c.getString(2))) }
+        }.forEach { (id, size, name) -> val orig = seen[size]; if (orig == null) seen[size] = name else markDuplicate(id, orig) }
+    }
+
+    // ---------- chapter/section labels ----------
+    fun setLabeled(id: Long) = writableDatabase.execSQL("UPDATE files SET labeled=1 WHERE id=?", arrayOf<Any>(id))
+    fun needLabels(): List<Pair<Long, String>> = readableDatabase.rawQuery(
+        "SELECT id, uri FROM files WHERE done=1 AND pages>0 AND kind='pdf' AND labeled=0", null
+    ).use { c -> buildList { while (c.moveToNext()) add(c.getLong(0) to c.getString(1)) } }
+
+    /** Puts "[Chapter › Section]" in front of each passage of a book read before labels existed. */
+    fun applyLabels(id: Long, labels: Array<String?>) {
+        val rows = readableDatabase.rawQuery("SELECT rowid, page, text FROM chunks WHERE file_id=CAST(? AS INTEGER)", arrayOf(id.toString())).use { c ->
+            buildList { while (c.moveToNext()) add(Triple(c.getLong(0), c.getInt(1), c.getString(2))) }
+        }
+        val w = writableDatabase
+        w.beginTransaction()
+        try {
+            rows.forEach { (rowid, page, text) ->
+                val l = labels.getOrNull(page) ?: return@forEach
+                if (!text.startsWith("[")) w.execSQL("UPDATE chunks SET text=? WHERE rowid=?", arrayOf<Any>("[$l] $text", rowid))
+            }
+            // the passages changed, so their meaning vectors are made again
+            w.execSQL("DELETE FROM vecs WHERE file_id=?", arrayOf<Any>(id))
+            w.setTransactionSuccessful()
+        } finally { w.endTransaction() }
+        vecCache = null
+    }
+
+    /** Gives back space after books were removed or read again. */
+    fun compact() {
+        writableDatabase.execSQL("INSERT INTO chunks(chunks) VALUES('optimize')")
+        writableDatabase.execSQL("VACUUM")
+    }
+
+    private fun clearChunks(id: Long) {
+        writableDatabase.execSQL("DELETE FROM chunks WHERE file_id=?", arrayOf<Any>(id))
+        writableDatabase.execSQL("DELETE FROM vecs WHERE file_id=?", arrayOf<Any>(id))
+        vecCache = null
+    }
+
+    fun addChunk(db: SQLiteDatabase, fileId: Long, page: Int, text: String) =
+        db.execSQL("INSERT INTO chunks(text, file_id, page) VALUES(?,?,?)", arrayOf<Any>(text, fileId, page))
+
+    fun markDone(id: Long, pages: Int) =
+        writableDatabase.execSQL("UPDATE files SET done=1, pages=?, error=NULL WHERE id=?", arrayOf<Any>(pages, id))
+
+    /** Stops trying this book (until "Read this book again") and keeps the reason and how far it got. */
+    fun markFailed(id: Long, why: String) =
+        writableDatabase.execSQL("UPDATE files SET done=1, pages=-1, error=? WHERE id=?", arrayOf<Any>(why.take(300), id))
+
+    // ---------- meaning vectors ----------
+    fun countMissingVecs(): Int = readableDatabase.rawQuery(
+        "SELECT count(*) FROM chunks WHERE rowid NOT IN (SELECT id FROM vecs)", null).use { it.moveToFirst(); it.getInt(0) }
+
+    fun missingVecs(limit: Int): List<Triple<Long, Long, String>> = readableDatabase.rawQuery(
+        "SELECT rowid, file_id, text FROM chunks WHERE rowid NOT IN (SELECT id FROM vecs) LIMIT $limit", null).use { c ->
+        buildList { while (c.moveToNext()) add(Triple(c.getLong(0), c.getLong(1), c.getString(2))) }
+    }
+
+    fun addVecs(rows: List<Triple<Long, Long, FloatArray>>) {
+        val w = writableDatabase
+        w.beginTransaction()
+        try {
+            rows.forEach { (id, fid, v) ->
+                val b = ByteBuffer.allocate(v.size * 4).order(ByteOrder.LITTLE_ENDIAN).apply { asFloatBuffer().put(v) }.array()
+                w.execSQL("INSERT OR REPLACE INTO vecs(id, file_id, v) VALUES(?,?,?)", arrayOf<Any>(id, fid, b))
+            }
+            w.setTransactionSuccessful()
+        } finally { w.endTransaction() }
+        vecCache = null
+    }
+
+    /** Meaning vectors kept in memory as small whole numbers (-127..127): 4x less memory, same ranking. */
+    private class VecCache(val ids: LongArray, val files: LongArray, val dim: Int, val data: ByteArray) {
+        val index = HashMap<Long, Int>(ids.size * 2).also { m -> ids.forEachIndexed { i, id -> m[id] = i } }
+    }
+    @Volatile private var vecCache: VecCache? = null
+
+    private fun vecs(): VecCache? {
+        vecCache?.let { return it }
+        val ids = ArrayList<Long>(); val files = ArrayList<Long>(); val rows = ArrayList<ByteArray>()
+        var dim = 0
+        readableDatabase.rawQuery("SELECT id, file_id, v FROM vecs", null).use { c ->
+            while (c.moveToNext()) {
+                val bytes = c.getBlob(2); if (bytes.isEmpty()) continue
+                val fb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+                if (dim == 0) dim = fb.remaining()
+                if (fb.remaining() != dim) continue
+                rows += ByteArray(dim) { j -> (fb.get(j) * 127f).roundToInt().coerceIn(-127, 127).toByte() }
+                ids += c.getLong(0); files += c.getLong(1)
+            }
+        }
+        if (rows.isEmpty()) return null
+        val data = ByteArray(rows.size * dim)
+        rows.forEachIndexed { i, r -> r.copyInto(data, i * dim) }
+        return VecCache(ids.toLongArray(), files.toLongArray(), dim, data).also { vecCache = it }
+    }
+
+    private fun vecRank(qv: FloatArray, allowed: Set<Long>?, k: Int): List<Long> {
+        val vc = vecs() ?: return emptyList()
+        if (qv.size != vc.dim) return emptyList()
+        val scores = ArrayList<Pair<Long, Float>>(vc.ids.size)
+        for (i in vc.ids.indices) {
+            if (allowed != null && vc.files[i] !in allowed) continue
+            var s = 0f; val o = i * vc.dim
+            for (j in 0 until vc.dim) s += qv[j] * vc.data[o + j]
+            s /= 127f
+            scores += vc.ids[i] to s
+        }
+        return scores.sortedByDescending { it.second }.take(k).map { it.first }
+    }
+
+    // ---------- keyword ranking (BM25 from FTS4 matchinfo) ----------
+    private fun bm25Rank(terms: List<String>, category: String?, k: Int, only: Set<Long>? = null): List<Long> {
+        if (terms.isEmpty()) return emptyList()
+        val sql = "SELECT rowid, matchinfo(chunks,'pcnalx') FROM chunks WHERE chunks MATCH ?" +
+            (if (only != null) " AND file_id IN (${only.joinToString(",")})"
+             else if (category != null) " AND file_id IN (SELECT id FROM files WHERE category=?)" else "")
+        val args = listOfNotNull(terms.joinToString(" OR "), if (only != null) null else category).toTypedArray()
+        val out = ArrayList<Pair<Long, Double>>()
+        readableDatabase.rawQuery(sql, args).use { c ->
+            while (c.moveToNext()) {
+                val b = ByteBuffer.wrap(c.getBlob(1)).order(ByteOrder.nativeOrder()).asIntBuffer()
+                val p = b[0]; val cols = b[1]; val n = b[2].toDouble()
+                val avg = b[3].toDouble().coerceAtLeast(1.0); val len = b[3 + cols].toDouble()
+                var s = 0.0
+                for (i in 0 until p) {
+                    val x = 3 + 2 * cols + 3 * (i * cols) // phrase i, column 0 (text)
+                    val tf = b[x].toDouble(); val df = b[x + 2].toDouble()
+                    if (tf > 0) s += ln((n - df + 0.5) / (df + 0.5) + 1) * tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * len / avg))
+                }
+                out += c.getLong(0) to s
+            }
+        }
+        return out.sortedByDescending { it.second }.take(k).map { it.first }
+    }
+
+    /**
+     * Hybrid search: keyword (BM25) + meaning (vectors), merged with reciprocal-rank fusion,
+     * then re-ranked by how close each passage's meaning is to the question.
+     * Each hit also carries the passage right after it on the same page, for fuller context.
+     */
+    fun search(q: String, qv: FloatArray?, category: String?, limit: Int = 5, core: List<String> = emptyList(), only: Set<Long>? = null): List<Hit> {
+        val books = books().associateBy { it.id }
+        // chosen books (filter → Choose books) win over the shelf
+        val allowed = only ?: category?.let { c -> books.values.filter { it.category == c }.map { it.id }.toSet() }
+        val score = HashMap<Long, Double>()
+        val kw = HashMap<Long, Double>()
+        bm25Rank(terms(q), category, 80, only).forEachIndexed { r, id -> (1.0 / (60 + r)).let { score[id] = (score[id] ?: 0.0) + it; kw[id] = it } }
+        if (qv != null) vecRank(qv, allowed, 60).forEachIndexed { r, id -> score[id] = (score[id] ?: 0.0) + 1.0 / (60 + r) }
+        val vc = if (qv != null) vecs() else null
+        val fit = Fit(core)
+        val ranked = score.entries.sortedByDescending { it.value }.take(120).map { (id, s) ->
+            val vi = vc?.index?.get(id)
+            val cos = vi?.let { i -> if (qv!!.size == vc.dim) (0 until vc.dim).sumOf { j -> (qv[j] * vc.data[i * vc.dim + j]).toDouble() } / 127.0 else 0.0 } ?: 0.0
+            // books still being read have no meaning vectors yet: don't let that push them down
+            val fair = if (qv != null && vi == null) kw[id] ?: 0.0 else 0.0
+            val text = readableDatabase.rawQuery("SELECT text FROM chunks WHERE rowid=?", arrayOf(id.toString())).use { c -> if (c.moveToFirst()) c.getString(0) else "" }
+            id to s + fair + 0.03 * cos + fit.bonus(text)
+        }.sortedByDescending { it.second }.map { it.first }
+        val hits = ArrayList<Hit>()
+        val seen = HashSet<Pair<Long, Int>>()
+        // the best page of each book first, so several books get a say; then the next best, at most two per book; then anything
+        val perBook = HashMap<Long, Int>()
+        fun add(id: Long, cap: Int) {
+            readableDatabase.rawQuery("SELECT text, page, file_id FROM chunks WHERE rowid=?", arrayOf(id.toString())).use { c ->
+                if (!c.moveToFirst()) return
+                val fid = c.getLong(2); val page = c.getInt(1); val bk = books[fid] ?: return
+                if ((perBook[fid] ?: 0) >= cap) return
+                if (!seen.add(fid to page)) return
+                val next = readableDatabase.rawQuery("SELECT text, page, file_id FROM chunks WHERE rowid=?", arrayOf((id + 1).toString())).use { n ->
+                    if (n.moveToFirst() && n.getLong(2) == fid && n.getInt(1) == page) n.getString(0).replace(LABEL, "") else ""
+                }
+                hits += Hit(fid, bk.name, bk.uri, page, cleanLabel(joinOverlap(c.getString(0), next)), bk.kind,
+                    if (bk.poffset != 0 && page - bk.poffset > 0) page - bk.poffset else 0)
+                perBook[fid] = (perBook[fid] ?: 0) + 1
+            }
+        }
+        for (id in ranked) { if (hits.size >= maxOf(1, limit - 1)) break; add(id, 1) }
+        for (id in ranked) { if (hits.size >= limit) break; add(id, 2) }
+        for (id in ranked) { if (hits.size >= limit) break; add(id, Int.MAX_VALUE) }
+        return hits
+    }
+
+    /** Fixes misspelled search words using the words that actually appear in your books. */
+    fun spellFix(words: List<String>): Map<String, String> {
+        val out = HashMap<String, String>()
+        for (w in words.distinct()) {
+            if (w.length < 4 || w.all { it.isDigit() }) continue
+            val exists = runCatching {
+                readableDatabase.rawQuery("SELECT 1 FROM chunks WHERE chunks MATCH ? LIMIT 1", arrayOf(w)).use { it.moveToFirst() }
+            }.getOrDefault(true)
+            if (exists) continue
+            val p = w.take(2); val hi = p.dropLast(1) + (p.last() + 1)
+            var best: String? = null; var bestD = 99; var bestN = 0
+            runCatching {
+                readableDatabase.rawQuery("SELECT term, documents FROM chunks_terms WHERE col='*' AND term >= ? AND term < ?", arrayOf(p, hi)).use { c ->
+                    while (c.moveToNext()) {
+                        val t = c.getString(0)
+                        if (kotlin.math.abs(t.length - w.length) > 3) continue
+                        val d = lev(w, t); val n = c.getInt(1)
+                        if (d < bestD || (d == bestD && n > bestN)) { best = t; bestD = d; bestN = n }
+                    }
+                }
+            }
+            val b = best ?: continue
+            if (bestD > (if (w.length < 6) 1 else 2)) continue
+            // the index stores word stems ("diseas"); show the word as it appears in the book
+            val shown = runCatching {
+                readableDatabase.rawQuery("SELECT text FROM chunks WHERE chunks MATCH ? LIMIT 1", arrayOf(b)).use { c ->
+                    if (c.moveToFirst()) Regex("(?i)\\b${Regex.escape(b)}[a-z]*").find(c.getString(0))?.value?.lowercase() else null
+                }
+            }.getOrNull() ?: b
+            out[w] = shown
+        }
+        return out
+    }
+
+    /** Matches inside one book, by page/chapter, with a short snippet. */
+    /** A match inside one book: page, its chapter/section label, snippet with the words between \u0001 and \u0002. */
+    class Match(val page: Int, val label: String?, val snippet: String)
+
+    /** Search inside one book. [phrase]: the words together, in order. [whole]: "diabetes" doesn't also find "diabetic". */
+    fun findInBook(fileId: Long, q: String, phrase: Boolean = false, whole: Boolean = false): List<Match> {
+        val t = terms(q); if (t.isEmpty()) return emptyList()
+        val match = if (phrase) "\"" + t.joinToString(" ") + "\"" else t.joinToString(" ")
+        val exact = if (whole) t.map { Regex("(?i)\\b${Regex.escape(it)}\\b") } else emptyList()
+        return readableDatabase.rawQuery(
+            "SELECT page, snippet(chunks, char(1), char(2), '…', 0, 16), text FROM chunks WHERE chunks MATCH ? AND file_id=CAST(? AS INTEGER) LIMIT 600",
+            arrayOf(match, fileId.toString())).use { c ->
+            buildList {
+                while (c.moveToNext()) {
+                    val text = c.getString(2)
+                    if (exact.isNotEmpty() && exact.any { !it.containsMatchIn(text) }) continue
+                    val label = LABEL.find(text)?.value?.trim()?.removePrefix("[")?.removeSuffix("]")?.let { labelParts(it) }
+                    add(Match(c.getInt(0), label, c.getString(1).replace(LABEL, "").replace('\n', ' ')))
+                }
+            }
+        }.distinctBy { it.page }.sortedBy { it.page }
+    }
+
+    // ---------- reading: annotations, bookmarks, chapters ----------
+    fun annots(fileId: Long): List<Annot> = readableDatabase.rawQuery(
+        "SELECT id, file_id, page, type, data, text, note, color FROM annots WHERE file_id=? ORDER BY page, id", arrayOf(fileId.toString())).use { c ->
+        buildList { while (c.moveToNext()) add(Annot(c.getLong(0), c.getLong(1), c.getInt(2), c.getString(3), c.getString(4) ?: "", c.getString(5) ?: "", c.getString(6) ?: "", c.getInt(7))) }
+    }
+
+    fun addAnnot(a: Annot): Annot = a.copy(id = writableDatabase.insert("annots", null, ContentValues().apply {
+        put("file_id", a.fileId); put("page", a.page); put("type", a.type); put("data", a.data); put("text", a.text)
+        put("note", a.note); put("color", a.color); put("created", System.currentTimeMillis())
+    }))
+
+    fun setNote(id: Long, note: String) = writableDatabase.execSQL("UPDATE annots SET note=? WHERE id=?", arrayOf<Any>(note, id))
+    fun deleteAnnot(id: Long) = writableDatabase.delete("annots", "id=?", arrayOf(id.toString()))
+
+    fun bookmarks(fileId: Long): List<Bookmark> = readableDatabase.rawQuery(
+        "SELECT id, file_id, page, title FROM bookmarks WHERE file_id=? ORDER BY page", arrayOf(fileId.toString())).use { c ->
+        buildList { while (c.moveToNext()) add(Bookmark(c.getLong(0), c.getLong(1), c.getInt(2), c.getString(3) ?: "")) }
+    }
+
+    fun addBookmark(fileId: Long, page: Int, title: String) = writableDatabase.insert("bookmarks", null, ContentValues().apply {
+        put("file_id", fileId); put("page", page); put("title", title); put("created", System.currentTimeMillis())
+    })
+
+    fun deleteBookmark(id: Long) = writableDatabase.delete("bookmarks", "id=?", arrayOf(id.toString()))
+
+    fun chapters(fileId: Long): List<Chapter> = readableDatabase.rawQuery(
+        "SELECT id, file_id, page, title FROM chapters WHERE file_id=? ORDER BY page, id", arrayOf(fileId.toString())).use { c ->
+        buildList { while (c.moveToNext()) add(Chapter(c.getLong(0), c.getLong(1), c.getInt(2), c.getString(3) ?: "")) }
+    }
+
+    fun addChapter(fileId: Long, page: Int, title: String) = writableDatabase.insert("chapters", null, ContentValues().apply {
+        put("file_id", fileId); put("page", page); put("title", title)
+    })
+
+    fun replaceChapters(fileId: Long, list: List<Pair<Int, String>>) {
+        val w = writableDatabase
+        w.beginTransaction()
+        try {
+            w.delete("chapters", "file_id=?", arrayOf(fileId.toString()))
+            list.forEach { (p, t) -> addChapter(fileId, p, t) }
+            w.setTransactionSuccessful()
+        } finally { w.endTransaction() }
+    }
+
+    fun deleteChapter(id: Long) = writableDatabase.delete("chapters", "id=?", arrayOf(id.toString()))
+
+    // ---------- chat history ----------
+    fun chats(): List<ChatInfo> = readableDatabase.rawQuery("SELECT id, title, updated FROM chats ORDER BY updated DESC LIMIT 100", null).use { c ->
+        buildList { while (c.moveToNext()) add(ChatInfo(c.getLong(0), c.getString(1), c.getLong(2))) }
+    }
+
+    fun newChat(title: String): Long = writableDatabase.insert("chats", null, ContentValues().apply {
+        put("title", title); put("updated", System.currentTimeMillis())
+    })
+
+    fun addMsg(chat: Long, m: StoredMsg) {
+        writableDatabase.insert("msgs", null, ContentValues().apply {
+            put("chat_id", chat); put("user", if (m.user) 1 else 0); put("text", m.text)
+            put("sources", hitsToJson(m.sources)); put("terms", JSONArray(m.terms).toString()); put("compare", if (m.compare) 1 else 0); put("figure", m.figure)
+        })
+        writableDatabase.execSQL("UPDATE chats SET updated=? WHERE id=?", arrayOf<Any>(System.currentTimeMillis(), chat))
+    }
+
+    fun loadMsgs(chat: Long): List<StoredMsg> = readableDatabase.rawQuery(
+        "SELECT user, text, sources, terms, compare, figure FROM msgs WHERE chat_id=? ORDER BY id", arrayOf(chat.toString())).use { c ->
+        buildList {
+            while (c.moveToNext()) add(StoredMsg(c.getInt(0) == 1, c.getString(1), hitsFromJson(c.getString(2)),
+                runCatching { JSONArray(c.getString(3)).let { a -> List(a.length()) { a.getString(it) } } }.getOrDefault(emptyList()),
+                c.getInt(4) == 1, if (c.isNull(5)) -1 else c.getInt(5)))
+        }
+    }
+
+    fun deleteChat(id: Long) {
+        writableDatabase.delete("msgs", "chat_id=?", arrayOf(id.toString()))
+        writableDatabase.delete("chats", "id=?", arrayOf(id.toString()))
+    }
+
+    // ---------- saved answers ----------
+    fun saved(): List<SavedItem> = readableDatabase.rawQuery("SELECT id, question, answer, sources, created, figure FROM saved ORDER BY created DESC", null).use { c ->
+        buildList { while (c.moveToNext()) add(SavedItem(c.getLong(0), c.getString(1), c.getString(2), hitsFromJson(c.getString(3)), c.getLong(4), if (c.isNull(5)) -1 else c.getInt(5))) }
+    }
+
+    fun addSaved(q: String, a: String, sources: List<Hit>, figure: Int = -1): Long = writableDatabase.insert("saved", null, ContentValues().apply {
+        put("question", q); put("answer", a); put("sources", hitsToJson(sources)); put("created", System.currentTimeMillis()); put("figure", figure)
+    })
+
+    fun deleteSaved(id: Long) = writableDatabase.delete("saved", "id=?", arrayOf(id.toString()))
+
+    companion object {
+        /** The "[Chapter › Section] " put in front of passages. */
+        val LABEL = Regex("^\\[[^\\]]{0,200}\\]\\s*")
+        fun hitsToJson(h: List<Hit>) = JSONArray().apply {
+            h.forEach { put(JSONObject().put("f", it.fileId).put("b", it.book).put("u", it.uri).put("p", it.page).put("t", it.text).put("k", it.kind).put("pp", it.printed)) }
+        }.toString()
+
+        fun hitsFromJson(s: String?): List<Hit> = runCatching {
+            val a = JSONArray(s ?: "[]")
+            List(a.length()) { i -> a.getJSONObject(i).let { o -> Hit(o.getLong("f"), o.getString("b"), o.getString("u"), o.getInt("p"), o.getString("t"), o.optString("k", "pdf"), o.optInt("pp", 0)) } }
+        }.getOrDefault(emptyList())
+
+        val STOP = setOf("the", "of", "and", "or", "to", "in", "is", "are", "was", "be", "for", "on", "by", "with", "an",
+            "what", "which", "how", "does", "do", "can", "should", "when", "why", "who", "where", "it", "its", "as", "at",
+            "me", "my", "give", "tell", "about", "this", "that", "from", "there", "any", "much", "many", "please", "use", "used",
+            "them", "they", "those", "these", "also", "then", "than", "if", "so", "you", "your",
+            // request words: they say what you want done, not what to find
+            "show", "explain", "describe", "list", "summarize", "discuss", "provide", "help", "know", "want", "need",
+            "would", "could", "let", "see", "look", "find", "regarding", "kindly")
+
+        fun terms(q: String) = Regex("[a-z0-9]+").findAll(q.lowercase()).map { it.value }
+            .filter { it.length > 1 && it !in STOP }.distinct().take(24).toList()
+
+        /** Common study-question words and the other ways books phrase them (any subject). */
+        private val SYN = mapOf(
+            "symptom" to "signs manifestations presentation features clinical",
+            "sign" to "symptoms manifestations features",
+            "treatment" to "management therapy treat intervention", "treat" to "management therapy treatment",
+            "manage" to "management treatment therapy", "management" to "treatment therapy",
+            "cause" to "etiology causes factors origin", "etiology" to "causes",
+            "diagnosis" to "diagnostic criteria diagnose test", "diagnose" to "diagnosis diagnostic criteria",
+            "dose" to "dosage mg dosing", "dosage" to "dose dosing",
+            "definition" to "defined define refers meaning", "define" to "definition defined", "meaning" to "definition defined",
+            "complication" to "complications sequelae adverse", "prevent" to "prevention preventive prophylaxis",
+            "prevention" to "preventive prophylaxis", "risk" to "factors predictors", "effect" to "effects adverse reactions",
+            "difference" to "versus compared differ", "advantage" to "benefits advantages", "disadvantage" to "limitations drawbacks",
+            "example" to "examples instance", "step" to "steps procedure process", "process" to "steps procedure",
+            "type" to "types classification kinds", "classification" to "types classified", "function" to "role functions",
+            "importance" to "significance role", "summary" to "overview key", "test" to "laboratory investigation diagnostic",
+            "algorithm" to "flowchart steps approach protocol recommendations recommended management box appendix pathway",
+            "flowchart" to "algorithm steps box figure", "protocol" to "algorithm recommendations steps",
+            "chart" to "figure table", "table" to "figure chart", "figure" to "diagram chart illustration",
+            "picture" to "figure diagram image illustration", "image" to "figure diagram", "diagram" to "figure illustration",
+            "guideline" to "recommendations recommended", "recommendation" to "recommended guidelines",
+            // medical words and abbreviations books use instead of the question's words
+            "diabetes" to "dm diabetic hyperglycemia glycemic hypoglycemic antidiabetic", "dm" to "diabetes diabetic", "diabetic" to "diabetes dm",
+            "hypertension" to "htn hpn blood pressure antihypertensive", "htn" to "hypertension", "hpn" to "hypertension",
+            "drug" to "drugs medication medications agents", "medication" to "drug drugs agents", "medicine" to "drug medication",
+            "regimen" to "dose dosing", "modality" to "management therapy treatment options",
+            "heart" to "cardiac", "cardiac" to "heart", "kidney" to "renal", "renal" to "kidney", "liver" to "hepatic", "hepatic" to "liver",
+            "lung" to "pulmonary", "pulmonary" to "lung", "stroke" to "cva cerebrovascular", "mi" to "myocardial infarction",
+            "hf" to "heart failure", "chf" to "heart failure", "ckd" to "chronic kidney disease", "aki" to "acute kidney injury",
+            "copd" to "chronic obstructive pulmonary", "uti" to "urinary tract infection", "tb" to "tuberculosis", "tuberculosis" to "tb ptb",
+            "fever" to "febrile pyrexia", "febrile" to "fever", "child" to "children childn pediatric infant", "children" to "child childn pediatric",
+            "pediatric" to "children child infant", "pregnancy" to "pregnant gestational obstetric", "antibiotic" to "antibiotics antimicrobial antibacterial",
+            "adverse" to "side effects toxicity", "side" to "adverse", "edema" to "oedema", "oedema" to "edema", "anemia" to "anaemia",
+            "hemorrhage" to "haemorrhage bleeding", "bleeding" to "hemorrhage haemorrhage",
+            "overweight" to "overwt obese obesity", "obese" to "overwt obesity overweight", "patient" to "pt pts", "patients" to "pt pts",
+            "weeks" to "wk wks", "week" to "wk", "years" to "yr yrs", "injection" to "inj", "tablet" to "tab", "elderly" to "geriatric older",
+        )
+
+        /** The question plus other words the books may use for the same idea. */
+        fun expand(q: String): String {
+            val extra = terms(q).flatMap { t -> (SYN[t] ?: SYN[t.removeSuffix("s")] ?: SYN[t.removeSuffix("es")] ?: "").split(' ') }
+            return (q + " " + extra.joinToString(" ")).trim()
+        }
+
+        /** Edit distance (how many letters differ). */
+        fun lev(a: String, b: String): Int {
+            var prev = IntArray(b.length + 1) { it }
+            for (i in 1..a.length) {
+                val cur = IntArray(b.length + 1); cur[0] = i
+                for (j in 1..b.length) cur[j] = minOf(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + if (a[i - 1] == b[j - 1]) 0 else 1)
+                prev = cur
+            }
+            return prev[b.length]
+        }
+
+        fun applyFixes(s: String, fixes: Map<String, String>) =
+            fixes.entries.fold(s) { acc, (bad, good) -> acc.replace(Regex("(?i)\\b${Regex.escape(bad)}\\b"), good) }
+
+        /**
+         * How well a passage fits the question itself (not the widened search words):
+         * covers most of its words, has them as a phrase, has them as a title; index and contents pages score lower.
+         */
+        class Fit(core: List<String>) {
+            private val groups = core.distinct().take(8).map { t ->
+                (listOf(t) + terms(expand(t))).distinct().map { Regex.escape(it.take(maxOf(4, it.length - 2))) }.joinToString("|")
+            }
+            private val each = groups.map { Regex("(?i)\\b(?:$it)") }
+            private val phrase = if (groups.size >= 2) Regex("(?i)\\b" + groups.joinToString("\\w*\\W+(?:\\w+\\W+)?") { "(?:$it)" }) else null
+            fun bonus(text: String): Double {
+                if (groups.isEmpty() || text.isEmpty()) return 0.0
+                val cover = each.count { it.containsMatchIn(text) }.toDouble() / each.size
+                val ph = phrase?.find(text)
+                val title = ph != null && ph.range.first < 160
+                return 0.025 * cover + (if (ph != null) 0.02 else 0.0) + (if (title) 0.012 else 0.0) - (if (indexLike(text)) 0.03 else 0.0)
+            }
+        }
+
+        /** Index, contents and reference-list pages: lots of page numbers, few sentences. */
+        fun indexLike(t: String): Boolean {
+            val nums = Regex("\\b\\d{1,4}\\b").findAll(t).count()
+            val words = Regex("\\p{L}{3,}").findAll(t).count().coerceAtLeast(1)
+            val lists = Regex("\\d+\\s*[,\u2013-]\\s*\\d+").findAll(t).count()
+            val sentences = Regex("[a-z]{3,}[.;:]\\s").findAll(t).count()
+            return (nums.toDouble() / words > 0.3 && sentences < 3) || lists >= 8 ||
+                (Regex("(?i)\\b(index|contents)\\b").containsMatchIn(t.take(80)) && nums > 10)
+        }
+
+        /**
+         * Joins two neighbouring passages. Each passage repeats the last sentence of the one before
+         * (so nothing is lost at a cut); that shared sentence is kept once.
+         */
+        fun joinOverlap(a: String, b0: String): String {
+            val b = b0.replace(LABEL, "").trim()
+            if (b.isEmpty()) return a.trim()
+            for (k in minOf(320, b.length, a.length) downTo 15) if (a.endsWith(b.substring(0, k))) return (a + b.substring(k)).trim()
+            return (a.trimEnd() + " " + b).trim()
+        }
+
+        /** Labels that are really file names from the publisher's layout ("07_MPG-PH_HowToUse_20230815_v6"). */
+        fun junkLabel(l: String) = Regex("(?i)\\.(indd|pdf|docx?|qxd|xml)\\b|_v\\d|\\d{6,}|[a-z0-9]+_[a-z0-9]+_").containsMatchIn(l) ||
+            l.none { it.isLetter() }
+
+        /** Removes a junk "[label] " from the start of a passage. */
+        fun cleanLabel(t: String): String {
+            val m = LABEL.find(t) ?: return t
+            val inner = m.value.trim().removePrefix("[").removeSuffix("]")
+            if (junkLabel(inner)) return t.substring(m.range.last + 1)
+            val tidy = labelParts(inner)
+            return if (tidy == inner) t else "[" + tidy + "] " + t.substring(m.range.last + 1)
+        }
+
+        /** Drops a label part that only repeats the one before it ("Chapter 765 – Bites › 765 - Bites" → "Chapter 765 – Bites"). */
+        fun labelParts(label: String): String {
+            fun key(p: String) = p.lowercase().replace(Regex("^\\s*(chapter|chap\\.?|section|part)\\b"), "")
+                .replace(Regex("[^a-z0-9]+"), " ").trim()
+            val out = ArrayList<String>()
+            for (p in label.split(" › ")) {
+                val k = key(p)
+                if (k.isEmpty() || out.any { key(it) == k }) continue
+                out += p.trim()
+            }
+            return out.joinToString(" › ")
+        }
+
+        /**
+         * Short forms some books use (drug references like MIMS: "childn", "overwt", "w/"), written out in answers.
+         * Only whole words; units such as "mg" are left alone.
+         */
+        private val ABBREV = listOf(
+            "childn" to "children", "overwt" to "overweight", "wt" to "weight",
+            "w/o" to "without", "w/" to "with", "pts" to "patients", "pt" to "patient", "yr" to "years", "yrs" to "years",
+            "wk" to "week", "wks" to "weeks", "mth" to "month", "mths" to "months", "hr" to "hours", "hrs" to "hours",
+            "inj" to "injection", "tab" to "tablet", "tabs" to "tablets", "cap" to "capsule", "caps" to "capsules",
+            "soln" to "solution", "susp" to "suspension", "approx" to "approximately", "admin" to "administration",
+            "hx" to "history", "tx" to "treatment", "dx" to "diagnosis", "sx" to "symptoms", "infx" to "infection",
+            "impairmt" to "impairment",
+            "max" to "maximum",
+        ).filter { it.first != it.second }
+        private val ABBREV_RE = ABBREV.map { (k, v) ->
+            Regex("(?<![\\w/])" + Regex.escape(k) + (if (k.endsWith("/")) "" else "(?![\\w/])"), RegexOption.IGNORE_CASE) to v
+        }
+
+        /** Writes out short forms and removes stuttered repeats ("10 10 yr & & adolescents" → "10 years & adolescents"). */
+        fun tidy(answer: String): String {
+            var t = Llm.unloop(answer)
+            ABBREV_RE.forEach { (re, v) -> t = t.replace(re) { m -> if (m.value.first().isUpperCase()) v.replaceFirstChar { it.uppercase() } else v } }
+            t = t.replace(Regex("(?<![\\d.])(\\d+(?:\\.\\d+)?)\\s+\\1(?![\\d.])"), "$1")
+            t = t.replace(Regex("&\\s+&"), "&")
+            return t
+        }
+
+        /** Books for children (shown as PEDIATRIC so their doses aren't mistaken for adult ones). */
+        fun pediatric(name: String) = Regex("(?i)p(a)?ediatric|\\bpedia\\b|nelson|neonat|child").containsMatchIn(name)
+
+        /** Edition number from a book's name: "22nd Ed", "3E", "3-Ed", "20th". */
+        fun edition(name: String): Int? =
+            (Regex("(?i)(\\d{1,2})\\s*[-_ ]?(?:ed|edn|edition|e)\\b").find(name) ?: Regex("(?i)\\b(\\d{1,2})(?:st|nd|rd|th)\\b").find(name))
+                ?.groupValues?.get(1)?.toIntOrNull()
+
+        private val GENERIC = setOf("textbook", "principles", "manual", "handbook", "essentials", "clinical", "guide", "edition",
+            "review", "medicine", "oxford", "practice", "fundamentals", "introduction", "basic", "current", "vol", "volume")
+        /** The book "family", so different editions of the same title can be spotted ("harrison"). */
+        fun family(name: String): String? =
+            Regex("[a-z]{4,}").findAll(name.lowercase()).map { it.value }.firstOrNull { it !in GENERIC }
+
+        /** Loose match so "dose" also highlights "doses"/"dosing". */
+        fun matches(word: String, term: String): Boolean {
+            val w = word.lowercase()
+            return if (term.length <= 4) w == term else w.startsWith(term.take(maxOf(4, term.length - 2)))
+        }
+    }
+}
