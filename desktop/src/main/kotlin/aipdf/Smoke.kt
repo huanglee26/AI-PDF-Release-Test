@@ -110,6 +110,8 @@ fun selfTest(args: List<String>) {
     val a2 = ask("What causes tides?", 60)
     check("search finds EPUB text", a2?.sources?.any { it.text.contains("Moon", true) } == true, a2?.sources?.map { it.book })
 
+    check("memory size detected", Models.ramGb > 0, "${Models.ramGb} GB")
+    check("model fit labels", Models.LIST.all { runCatching { Models.fit(it, 0) }.isSuccess }, Models.LIST.map { "${it.name}: ${Models.fit(it, 0).label}" })
     check("graphics card check runs", runCatching { LlamaAi.gpus() }.isSuccess, runCatching { LlamaAi.gpus() }.getOrNull())
 
     // ---- the AI model ----

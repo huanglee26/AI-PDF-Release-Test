@@ -43,14 +43,20 @@ class LiteAi(path: String, gpu: Boolean, cacheDir: File) : Ai {
         }
         var e: Engine? = null
         val why = ArrayList<String>()
+        val marker = File(APP_DIR, "gpu-trying")
+        if (gpu) runCatching { marker.writeText(path) }
         for ((g, v) in listOf(true to true, true to false, false to true, false to false)) {
             if (g && !gpu) continue
             e = runCatching { make(g, v) }.onFailure { why += "${if (g) "GPU" else "CPU"}${if (v) "+vision" else ""}: ${it.message ?: it.javaClass.simpleName}" }.getOrNull()
+            if (!g) marker.delete()
             if (e != null) { label = "${File(path).name} (${if (g) "GPU" else "CPU"})"; vision = v; break }
         }
         if (e == null) runCatching { File(APP_DIR, "model.log").appendText("${java.time.LocalDateTime.now()} $path\n" + why.joinToString("\n") + "\n") }
+        marker.delete()
         engine = e ?: throw IllegalStateException(
-            if (!File(path).exists()) "The model file is missing" else "The model could not be loaded (" + (why.lastOrNull() ?: "unknown") + "). Details are in model.log")
+            if (!File(path).exists()) "The model file is missing"
+            else "This PC couldn't run this model. It may be short on memory (it has ${Models.ramGb} GB) or too old for it. " +
+                "Try Gemma 4 E2B, or keep using search without AI. (" + (why.lastOrNull() ?: "unknown") + "; details in model.log)")
     }
 
     override suspend fun generate(content: String, image: String?, onText: (String) -> Unit) {
@@ -209,16 +215,36 @@ Rules:
     }
 }
 
-data class ModelInfo(val name: String, val note: String, val repo: String, val pattern: String, val sizeMb: Int, val big: Boolean)
+/** minRamGb: the least total memory (RAM) the PC needs; okRamGb: comfortable; vramGb: graphics memory for full speed (big models). */
+data class ModelInfo(val name: String, val note: String, val repo: String, val pattern: String, val sizeMb: Int, val big: Boolean,
+                     val minRamGb: Int = 8, val okRamGb: Int = 8, val vramGb: Int = 0)
+
+/** How well a model suits this PC, in plain words. */
+enum class Fit(val label: String) { GOOD("Fits this PC"), SLOW("Runs, but slowly on this PC"), NO("Not enough memory on this PC") }
 
 object Models {
     val LIST = listOf(
-        ModelInfo("Gemma 4 E4B", "Good answers, runs on most PCs", "litert-community/gemma-4-E4B-it-litert-lm", "gemma-4-E4B-it.litertlm", 3650, false),
-        ModelInfo("Gemma 4 E2B", "Fastest, for older PCs", "litert-community/gemma-4-E2B-it-litert-lm", "gemma-4-E2B-it.litertlm", 2580, false),
-        ModelInfo("Gemma 4 12B", "Better answers · needs ~10 GB graphics memory", "bartowski/gemma-4-12B-it-GGUF", "Q4_K_M.gguf", 7660, true),
-        ModelInfo("Gemma 4 26B A4B", "Much better · best with 16–24 GB graphics memory", "unsloth/gemma-4-26B-A4B-it-GGUF", "UD-Q4_K_M.gguf", 17000, true),
-        ModelInfo("Gemma 4 31B", "Best answers · needs a 24 GB graphics card", "ggml-org/gemma-4-31B-it-GGUF", "Q4_K_M.gguf", 19000, true),
+        ModelInfo("Gemma 4 E4B", "Good answers, runs on most PCs", "litert-community/gemma-4-E4B-it-litert-lm", "gemma-4-E4B-it.litertlm", 3650, false, 12, 16),
+        ModelInfo("Gemma 4 E2B", "Fastest, for older and office PCs", "litert-community/gemma-4-E2B-it-litert-lm", "gemma-4-E2B-it.litertlm", 2580, false, 8, 8),
+        ModelInfo("Gemma 4 12B", "Better answers · best with ~10 GB graphics memory", "bartowski/gemma-4-12B-it-GGUF", "Q4_K_M.gguf", 7660, true, 16, 16, 10),
+        ModelInfo("Gemma 4 26B A4B", "Much better · best with 16–24 GB graphics memory", "unsloth/gemma-4-26B-A4B-it-GGUF", "UD-Q4_K_M.gguf", 17000, true, 32, 32, 20),
+        ModelInfo("Gemma 4 31B", "Best answers · needs a 24 GB graphics card", "ggml-org/gemma-4-31B-it-GGUF", "Q4_K_M.gguf", 19000, true, 32, 48, 24),
     )
+
+    /** This PC's total memory in GB (0 if unknown). */
+    val ramGb: Int by lazy {
+        runCatching {
+            (java.lang.management.ManagementFactory.getOperatingSystemMXBean() as com.sun.management.OperatingSystemMXBean)
+                .totalMemorySize.let { ((it + (512L shl 20)) shr 30).toInt() }
+        }.getOrDefault(0)
+    }
+
+    fun fit(m: ModelInfo, vramMb: Long): Fit {
+        val ram = ramGb
+        if (ram in 1 until m.minRamGb) return Fit.NO
+        if (m.big) return if (vramMb >= m.vramGb * 1024L * 0.9) Fit.GOOD else Fit.SLOW
+        return if (ram == 0 || ram >= m.okRamGb) Fit.GOOD else Fit.SLOW
+    }
 
     private val client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).connectTimeout(Duration.ofSeconds(20)).build()
 

@@ -24,7 +24,8 @@ kotlin { jvmToolchain(25) }
 compose.desktop {
     application {
         mainClass = "aipdf.MainKt"
-        jvmArgs += listOf("-Xmx6g")
+        // memory for the app itself grows with the PC (40% of RAM), leaving the rest for the AI model
+        jvmArgs += listOf("-XX:MaxRAMPercentage=40")
         nativeDistributions {
             appResourcesRootDir.set(project.layout.projectDirectory.dir("resources"))
             targetFormats(TargetFormat.Msi)
@@ -35,7 +36,7 @@ compose.desktop {
             // the Java parts the app uses (Java 25 can't copy "all modules": its jlink tool isn't packageable)
             modules("java.desktop", "java.sql", "java.net.http", "java.prefs", "java.naming", "java.management", "java.logging",
                 "java.scripting", "java.xml", "java.instrument", "java.security.jgss", "jdk.unsupported", "jdk.charsets",
-                "jdk.localedata", "jdk.zipfs", "jdk.accessibility", "jdk.net", "jdk.crypto.cryptoki")
+                "jdk.localedata", "jdk.zipfs", "jdk.accessibility", "jdk.net", "jdk.crypto.cryptoki", "jdk.management")
             windows { menu = true; shortcut = true; dirChooser = true; upgradeUuid = "6f1d7c2e-3b7a-4f0e-9a51-2c4d8e7b9a10"; iconFile.set(project.file("icon.ico")) }
         }
     }

@@ -104,6 +104,7 @@ class AppState(private val scope: CoroutineScope) {
     var dlError by mutableStateOf<String?>(null); private set
     var downloaded by mutableStateOf(emptySet<String>()); private set
     var gpus by mutableStateOf(emptyList<Pair<String, Long>>()); private set
+    var gpuNote by mutableStateOf<String?>(null); private set
     @Volatile private var dlCancel = false
     @Volatile private var syncStop = false
     @Volatile private var picker: Process? = null
@@ -239,6 +240,12 @@ class AppState(private val scope: CoroutineScope) {
     private fun loadModel(path: String) {
         scope.launch(Dispatchers.IO) {
             modelInfo = "Loading…"
+            // the app closed while trying the graphics card last time: use the processor from now on
+            val crashed = File(APP_DIR, "gpu-trying")
+            if (crashed.exists()) {
+                crashed.delete()
+                if (useGpu) { useGpu = false; prefs.putBoolean("gpu", false); gpuNote = "The graphics card made the app close last time, so the AI now runs on the processor. You can turn the graphics card back on below." }
+            }
             runCatching { ai?.close() }; ai = null
             try {
                 val a = if (path.endsWith(".gguf", true)) LlamaAi(File(path), useGpu) { modelInfo = it } else LiteAi(path, useGpu, File(APP_DIR, "cache"))
@@ -772,9 +779,11 @@ fun SettingsScreen(s: AppState) {
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Text("AI model", style = MaterialTheme.typography.titleLarge)
         val vram = s.vramMb
-        Text(if (s.gpus.isEmpty()) "Graphics card: not detected (models will run on the processor, slower)."
-             else "Graphics card: " + s.gpus.joinToString { "${it.first} (${"%.0f".format(it.second / 1024.0)} GB)" },
+        Text((if (Models.ramGb > 0) "Memory (RAM): ${Models.ramGb} GB · " else "") +
+            (if (s.gpus.isEmpty()) "Graphics card: none found (the AI runs on the processor; fine for Gemma 4 E2B)."
+             else "Graphics card: " + s.gpus.joinToString { "${it.first} (${"%.0f".format(it.second / 1024.0)} GB)" }),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        s.gpuNote?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
             Text("Now using: ${s.modelInfo}", Modifier.padding(12.dp).fillMaxWidth())
         }
@@ -784,25 +793,27 @@ fun SettingsScreen(s: AppState) {
             TextButton({ s.cancelDownload() }) { Text("Cancel download") }
         }
         s.dlError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-        listOf(false to "Standard models (any PC)", true to "Bigger models (need a strong graphics card)").forEach { (big, title) ->
+        listOf(false to "Standard models (most PCs, no graphics card needed)", true to "Bigger models (need a strong graphics card and lots of memory)").forEach { (big, title) ->
             Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 6.dp))
             Models.LIST.filter { it.big == big }.forEach { m ->
                 val have = m.name in s.downloaded; val active = s.isActive(m)
-                val fits = !big || (vram > 0 && vram >= m.sizeMb * 1.15)
+                val fit = Models.fit(m, vram)
                 OutlinedCard(Modifier.fillMaxWidth(), colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
                     Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(m.name, fontWeight = FontWeight.Bold)
                             Text("${m.note} · %.1f GB download".format(m.sizeMb / 1000f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            if (big) Text(if (fits) "✓ Fits your graphics card" else if (vram > 0) "Larger than your graphics memory: works, but slower (part runs on the processor)"
-                                          else "No graphics card found: will be slow", style = MaterialTheme.typography.labelMedium,
-                                color = if (fits) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text((if (fit == Fit.GOOD) "✓ " else if (fit == Fit.NO) "✕ " else "") + fit.label +
+                                " · needs ${m.minRamGb} GB memory" + (if (m.big) ", ${m.vramGb} GB graphics memory for full speed" else ""),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = when (fit) { Fit.GOOD -> MaterialTheme.colorScheme.primary; Fit.NO -> MaterialTheme.colorScheme.error; else -> MaterialTheme.colorScheme.onSurfaceVariant })
                             if (have && !active) TextButton({ s.delete(m) }, contentPadding = PaddingValues(0.dp)) { Text("Delete") }
                         }
                         when {
                             active -> Text("In use", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                             have -> Button({ s.use(m) }) { Text("Use") }
+                            fit == Fit.NO -> OutlinedButton({ s.download(m) }, enabled = s.dlText == null) { Text("Download anyway") }
                             else -> Button({ s.download(m) }, enabled = s.dlText == null) { Text("Download") }
                         }
                     }
