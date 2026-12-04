@@ -363,12 +363,36 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
     } else Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            if (!full) Column(Modifier.background(MaterialTheme.colorScheme.background)) {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                    title = { Text(book.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium) },
-                    navigationIcon = { IconButton(onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
-                    actions = {
+            // landscape: one slim bar (the page needs the height); portrait: title row + page row
+            val land = cfg.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+            val pill: @Composable () -> Unit = {
+                    Surface(onClick = { if (count > 0) jumpOpen = true }, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.secondaryContainer) {
+                        Text("${if (isPdf) "p." else unit} $current / $count", Modifier.padding(12.dp, 6.dp), style = MaterialTheme.typography.labelLarge)
+                    }
+            }
+            val quick: @Composable () -> Unit = {
+                    IconButton({ searchOpen = !searchOpen }) { Icon(Icons.Outlined.Search, "Search this book") }
+                    IconButton({
+                        if (bookmarked != null) { bookmarks.remove(bookmarked); scope.launch(Dispatchers.IO) { vm.deleteBookmark(bookmarked.id) } }
+                        else scope.launch {
+                            val title = if (doc is TextDoc) doc.title(current - 1) else "$unit $current"
+                            val id = withContext(Dispatchers.IO) { vm.addBookmark(book.id, current, title) }
+                            bookmarks += Bookmark(id, book.id, current, title)
+                        }
+                    }) {
+                        if (bookmarked != null) Icon(Icons.Filled.Bookmark, "Remove bookmark", tint = MaterialTheme.colorScheme.primary)
+                        else Icon(Icons.Outlined.BookmarkBorder, "Bookmark this page")
+                    }
+                    // Read: select and copy text, tap links. Edit: pens and highlighters.
+                    if (isPdf) SingleChoiceSegmentedButtonRow(Modifier.padding(horizontal = 2.dp)) {
+                        SegmentedButton(!annotate, { annotate = false }, SegmentedButtonDefaults.itemShape(0, 2),
+                            icon = {}, contentPadding = PaddingValues(horizontal = 10.dp)) { Text("Read", maxLines = 1) }
+                        SegmentedButton(annotate, { annotate = true }, SegmentedButtonDefaults.itemShape(1, 2),
+                            icon = {}, contentPadding = PaddingValues(horizontal = 10.dp)) { Text("Edit", maxLines = 1) }
+                    }
+                    IconButton({ panelOpen = true }) { Icon(Icons.AutoMirrored.Outlined.Toc, "Contents, pages, bookmarks and notes") }
+            }
+            val menus: @Composable () -> Unit = {
                         Box {
                             IconButton({ viewOpen = true }) { Icon(Icons.Outlined.Tune, "View") }
                             DropdownMenu(viewOpen, { viewOpen = false }) {
@@ -418,33 +442,19 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
                                 }
                             }
                         }
-                    })
-                // page pill + quick actions
-                Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Surface(onClick = { if (count > 0) jumpOpen = true }, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.secondaryContainer) {
-                        Text("${if (isPdf) "p." else unit} $current / $count", Modifier.padding(12.dp, 6.dp), style = MaterialTheme.typography.labelLarge)
-                    }
+            }
+            if (!full) Column(Modifier.background(MaterialTheme.colorScheme.background)) {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                    expandedHeight = if (land) 52.dp else TopAppBarDefaults.TopAppBarExpandedHeight,
+                    title = { Text(book.name, maxLines = if (land) 1 else 2, overflow = TextOverflow.Ellipsis,
+                        style = if (land) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium) },
+                    navigationIcon = { IconButton(onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+                    actions = { if (land) { pill(); Spacer(Modifier.width(4.dp)); quick() }; menus() })
+                if (!land) Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    pill()
                     Spacer(Modifier.weight(1f))
-                    IconButton({ searchOpen = !searchOpen }) { Icon(Icons.Outlined.Search, "Search this book") }
-                    IconButton({
-                        if (bookmarked != null) { bookmarks.remove(bookmarked); scope.launch(Dispatchers.IO) { vm.deleteBookmark(bookmarked.id) } }
-                        else scope.launch {
-                            val title = if (doc is TextDoc) doc.title(current - 1) else "$unit $current"
-                            val id = withContext(Dispatchers.IO) { vm.addBookmark(book.id, current, title) }
-                            bookmarks += Bookmark(id, book.id, current, title)
-                        }
-                    }) {
-                        if (bookmarked != null) Icon(Icons.Filled.Bookmark, "Remove bookmark", tint = MaterialTheme.colorScheme.primary)
-                        else Icon(Icons.Outlined.BookmarkBorder, "Bookmark this page")
-                    }
-                    // Read: select and copy text, tap links. Edit: pens and highlighters.
-                    if (isPdf) SingleChoiceSegmentedButtonRow(Modifier.padding(horizontal = 2.dp)) {
-                        SegmentedButton(!annotate, { annotate = false }, SegmentedButtonDefaults.itemShape(0, 2),
-                            icon = {}, contentPadding = PaddingValues(horizontal = 10.dp)) { Text("Read", maxLines = 1) }
-                        SegmentedButton(annotate, { annotate = true }, SegmentedButtonDefaults.itemShape(1, 2),
-                            icon = {}, contentPadding = PaddingValues(horizontal = 10.dp)) { Text("Edit", maxLines = 1) }
-                    }
-                    IconButton({ panelOpen = true }) { Icon(Icons.AutoMirrored.Outlined.Toc, "Contents, pages, bookmarks and notes") }
+                    quick()
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
@@ -676,7 +686,7 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
                 }
                 // selected text in reading view
                 val selNow = sel
-                if (selNow != null && doc is PdfDoc) SelectionBar(Modifier.align(Alignment.BottomCenter),
+                if (selNow != null && doc is PdfDoc) SelectionBar(Modifier.align(Alignment.TopCenter).padding(top = if (full) 48.dp else 0.dp),
                     onCopy = {
                         scope.launch {
                             val t = withContext(Dispatchers.IO) { doc.chars(selNow.page)?.let { TextSel.text(it, selNow.start, selNow.end) } ?: "" }
@@ -717,7 +727,7 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
                 if (full) FilledTonalIconButton({ full = false }, Modifier.align(Alignment.TopEnd).padding(8.dp)) {
                     Icon(Icons.Outlined.FullscreenExit, "Exit full screen")
                 }
-                if (scale > 1f) FilledTonalButton({ scale = 1f; ox = 0f }, Modifier.align(Alignment.BottomEnd).padding(12.dp)) { Text(if (flip) "Fit page" else "Fit width") }
+                if (scale > 1f && sel == null) FilledTonalButton({ scale = 1f; ox = 0f }, Modifier.align(Alignment.BottomEnd).padding(12.dp)) { Text(if (flip) "Fit page" else "Fit width") }
             }
         }
     }
