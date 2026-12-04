@@ -112,6 +112,17 @@ fun selfTest(args: List<String>) {
 
     check("memory size detected", Models.ramGb > 0, "${Models.ramGb} GB")
     check("model fit labels", Models.LIST.all { runCatching { Models.fit(it, 0) }.isSuccess }, Models.LIST.map { "${it.name}: ${Models.fit(it, 0).label}" })
+    check("version compare", Updater.newer("v1.2", "1.1") && !Updater.newer("v1.1", "1.1") && Updater.newer("1.10", "1.9") && !Updater.newer("v1.0", "1.1"))
+    File(work, "update.ps1").writeText(Updater.script())   // used by the build's self-update test
+    val rel = Updater.latest()
+    println("Latest release on GitHub: ${rel?.tag ?: "(none yet or not reachable)"} · Windows zip: ${rel?.zipUrl ?: "-"}")
+    check("this copy can update itself", Updater.installDir() != null, Updater.installDir())
+    if (System.getProperty("os.name").startsWith("Windows", true)) {
+        val p = ProcessBuilder("powershell", "-NoProfile", "-Command", "\$null = [ScriptBlock]::Create(\$env:UPD); 'ok'")
+            .apply { environment()["UPD"] = Updater.script() }.redirectErrorStream(true).start()
+        val out = p.inputStream.bufferedReader().readText().trim(); p.waitFor()
+        check("update script is valid", out.endsWith("ok"), out.take(300))
+    }
     check("graphics card check runs", runCatching { LlamaAi.gpus() }.isSuccess, runCatching { LlamaAi.gpus() }.getOrNull())
 
     // ---- the AI model ----

@@ -51,6 +51,7 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import kotlinx.coroutines.*
 import java.awt.Desktop
+import java.net.URI
 import java.awt.image.BufferedImage
 import java.io.File
 import java.util.concurrent.Executors
@@ -105,6 +106,51 @@ class AppState(private val scope: CoroutineScope) {
     var downloaded by mutableStateOf(emptySet<String>()); private set
     var gpus by mutableStateOf(emptyList<Pair<String, Long>>()); private set
     var gpuNote by mutableStateOf<String?>(null); private set
+
+    // ---------- app updates (from the app's GitHub releases) ----------
+    var autoUpdate by mutableStateOf(prefs.getBoolean("autoupdate", true)); private set
+    var update by mutableStateOf<Updater.Release?>(null)
+    var updateStatus by mutableStateOf<String?>(null); private set
+    var updating by mutableStateOf(false); private set
+    fun setAutoUpdate(on: Boolean) { autoUpdate = on; prefs.putBoolean("autoupdate", on) }
+    fun checkUpdate(manual: Boolean) {
+        val now = System.currentTimeMillis()
+        if (!manual && (!autoUpdate || now - prefs.getLong("updatecheck", 0) < 20 * 3600_000L)) return
+        if (manual) updateStatus = "Checking…"
+        scope.launch(Dispatchers.IO) {
+            val r = Updater.latest()
+            prefs.putLong("updatecheck", now)
+            when {
+                r == null -> if (manual) updateStatus = "Couldn't check for updates. Are you online?"
+                Updater.newer(r.tag) && (manual || prefs.get("skipupdate", null) != r.tag) -> { update = r; updateStatus = null }
+                else -> if (manual) updateStatus = "You have the newest version ($APP_VERSION)."
+            }
+        }
+    }
+    fun skipUpdate(r: Updater.Release) { prefs.put("skipupdate", r.tag); update = null }
+    /** Downloads the new version, then closes the app; a small script swaps the files and starts it again. */
+    fun installUpdate(r: Updater.Release, exit: () -> Unit) {
+        if (updating) return
+        val dest = Updater.installDir()
+        if (dest == null || r.zipUrl == null) {
+            updateStatus = "This copy of AI-PDF can't update itself here. Opening the download page: unzip the new version over this one."
+            runCatching { Desktop.getDesktop().browse(URI(r.page)) }
+            return
+        }
+        updating = true
+        scope.launch(Dispatchers.IO) {
+            try {
+                updateStatus = "Downloading the update… 0%"
+                val zip = Updater.download(r) { updateStatus = "Downloading the update… $it%" }
+                updateStatus = "Installing: AI-PDF will close and open again in a moment…"
+                Updater.startSwap(zip, dest)
+                delay(800)
+                close(); exit()
+            } catch (e: Throwable) {
+                updateStatus = "The update didn't finish (${e.message}). Try again later."
+            } finally { updating = false }
+        }
+    }
     @Volatile private var dlCancel = false
     @Volatile private var syncStop = false
     @Volatile private var picker: Process? = null
@@ -113,6 +159,7 @@ class AppState(private val scope: CoroutineScope) {
     private var genJob: Job? = null
 
     init {
+        checkUpdate(false)
         refreshDownloaded()
         modelPath?.let { if (File(it).exists()) loadModel(it) }
         scope.launch(Dispatchers.IO) { gpus = LlamaAi.gpus() }
@@ -512,6 +559,31 @@ fun App(s: AppState) {
         CompositionLocalProvider(LocalDensity provides Density(d.density, d.fontScale * s.textScale)) {
             var tab by remember { mutableIntStateOf(0) }
             var reading by remember { mutableStateOf<ReadReq?>(null) }
+            // a newer version on the releases page (checked at most once a day; can be turned off in Settings)
+            var updateAsk by remember { mutableStateOf(true) }
+            s.update?.let { up ->
+                if (updateAsk && !s.updating) AlertDialog(onDismissRequest = { updateAsk = false },
+                    title = { Text("New version: AI-PDF ${up.tag}") },
+                    text = {
+                        Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                            Text("You have $APP_VERSION. AI-PDF downloads the update, closes, and opens again. Your books, notes and AI model stay.")
+                            if (up.notes.isNotBlank()) {
+                                Spacer(Modifier.height(8.dp)); Text("What's new", style = MaterialTheme.typography.titleSmall)
+                                Text(up.notes.replace(Regex("[*#`]"), "").take(1500), style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    },
+                    confirmButton = { TextButton({ updateAsk = false; s.installUpdate(up) { kotlin.system.exitProcess(0) } }) { Text("Update now") } },
+                    dismissButton = {
+                        Row {
+                            TextButton({ updateAsk = false; s.skipUpdate(up) }) { Text("Skip this version") }
+                            TextButton({ updateAsk = false }) { Text("Later") }
+                        }
+                    })
+            }
+            if (s.updating) s.updateStatus?.let { st ->
+                AlertDialog(onDismissRequest = {}, title = { Text("Updating AI-PDF") }, text = { Text(st) }, confirmButton = {})
+            }
             val open: (Hit, List<String>) -> Unit = { h, t -> s.books.find { it.id == h.fileId }?.let { reading = ReadReq(it, h.page, t, h.text) } }
             Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                 Row {
@@ -759,6 +831,24 @@ fun LibraryScreen(s: AppState, open: (Book) -> Unit) {
 fun SettingsScreen(s: AppState) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(28.dp).widthIn(max = 820.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Settings", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+        // plain step-by-step guide, open until the first book folder is chosen
+        var guide by remember { mutableStateOf(s.folder == null) }
+        OutlinedCard(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("How to use AI-PDF", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    TextButton({ guide = !guide }) { Text(if (guide) "Hide" else "Show") }
+                }
+                if (guide) listOf(
+                    "Put your books (PDF, EPUB, Word, TXT) in one folder. Folders inside it become shelves.",
+                    "Below, click Choose folder and pick that folder (or paste its location and click Use). Wait while it reads your books.",
+                    "Under AI model, click Download on a model marked \"Fits this PC\". Gemma 4 E2B suits office laptops.",
+                    "Click Ask on the left, type your question and press Enter. Click a source to open its page.",
+                    "Always check important facts and numbers on the source page. ⚠️ means a number wasn't found on that page.",
+                    "Something wrong, or an idea? Click Send feedback below. New versions are offered automatically.",
+                ).forEachIndexed { n, t -> Text("${n + 1}. $t", style = MaterialTheme.typography.bodyMedium) }
+            }
+        }
 
         Text("Your books", style = MaterialTheme.typography.titleLarge)
         Text(s.folder ?: "No folder chosen yet. Pick the folder with your PDF, EPUB, Word and TXT files; subfolders become categories.",
@@ -830,6 +920,24 @@ fun SettingsScreen(s: AppState) {
             Switch(s.useGpu, { s.toggleGpu() })
         }
         OutlinedButton({ s.pickModelFile() }) { Text("Use a model file I already have (.litertlm or .gguf)") }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Text("Updates and feedback", style = MaterialTheme.typography.titleLarge)
+        Text("AI-PDF $APP_VERSION", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Check for updates automatically")
+                Text("Once a day, from the app's GitHub releases page. Nothing about you or your books is sent.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Switch(s.autoUpdate, { s.setAutoUpdate(it) })
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedButton({ s.checkUpdate(true) }, enabled = !s.updating) { Text("Check now") }
+            s.update?.let { up -> Button({ s.installUpdate(up) { kotlin.system.exitProcess(0) } }, enabled = !s.updating) { Text("Install update ${up.tag}") } }
+            TextButton({ runCatching { Desktop.getDesktop().browse(URI(Updater.feedbackUrl)) } }) { Text("Send feedback") }
+        }
+        s.updateStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Text("Look", style = MaterialTheme.typography.titleLarge)

@@ -1,0 +1,79 @@
+package com.makitian.aipdf
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+
+/** Step-by-step guide in plain words, for people who don't use apps much. */
+private val GUIDE = listOf(
+    "Put your books in one folder" to listOf(
+        "Open your phone's Files app and make a folder, for example \"Books\".",
+        "Move your PDF, EPUB, Word or TXT files into it. Folders inside it become shelves, like \"Books/Medicine\"."),
+    "Show the app your folder" to listOf(
+        "Tap the ☰ menu (three lines, top left).",
+        "Tap Choose folder, open your Books folder, tap Use this folder, then Allow.",
+        "The app reads your books. Big books take a while; you can keep using your phone."),
+    "Download the AI (once)" to listOf(
+        "In the ☰ menu, tap Settings at the bottom.",
+        "Under AI model, tap Download next to Gemma 4 E2B (or E4B on a newer phone). Use Wi-Fi.",
+        "No account is needed. Without it, the app still searches your books."),
+    "Ask a question" to listOf(
+        "Go to the Ask tab at the bottom.",
+        "Type your question, or tap the 🎤 microphone and speak, then tap the send arrow.",
+        "Numbers like [1] are sources. Tap Sources under the answer, then a source, to open that exact page."),
+    "Choose how it answers" to listOf(
+        "The button above the question box picks the style: Quick, Detailed, Study notes or Explain simply.",
+        "The button at the top picks which books to search: all, one shelf, or Choose books…"),
+    "Read a book" to listOf(
+        "Open a book from the Library tab. The Read | Edit switch is at the top.",
+        "Read: press and hold a word to select it, drag the round handles, then Copy, Highlight, Note, Ask AI or Find.",
+        "Tap \"Table 5.1\", \"Fig. 2\" or a link to jump there. The Back button returns you.",
+        "Zoom: pinch, or double-tap. One hand: double-tap, then slide your finger up or down.",
+        "Edit: write and highlight with the pen tools at the bottom.",
+        "The sliders button (View) has page color, page by page, two pages, full screen and keep the screen on."),
+    "Keep and share" to listOf(
+        "Tap the bookmark under an answer to keep it in the Saved tab.",
+        "Always check important facts, doses and numbers on the source page. A ⚠️ means a number wasn't found on that page."),
+    "Something wrong, or an idea?" to listOf(
+        "In the ☰ menu, tap Send feedback. Tell what you did and what happened; a screenshot helps.",
+        "New versions are offered automatically. You can also check in Settings, under Updates."),
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun HelpScreen(onClose: () -> Unit) {
+    BackHandler(onBack = onClose)
+    Scaffold(topBar = {
+        TopAppBar(title = { Text("How to use AI-PDF") },
+            navigationIcon = { IconButton(onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } })
+    }) { pad ->
+        Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp)) {
+            GUIDE.forEachIndexed { n, (title, steps) ->
+                Row(verticalAlignment = Alignment.Top) {
+                    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primary, modifier = Modifier.size(32.dp)) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text("${n + 1}", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        steps.forEach { Text("• $it", style = MaterialTheme.typography.bodyLarge) }
+                    }
+                }
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}

@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.QuestionAnswer
 import androidx.compose.material.icons.filled.LocalLibrary
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material.icons.automirrored.outlined.CompareArrows
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -113,6 +114,7 @@ fun App(vm: MainVM) {
             val scope = rememberCoroutineScope()
             var reading by remember { mutableStateOf<ReadReq?>(null) }
             var settings by remember { mutableStateOf(false) }
+            var help by remember { mutableStateOf(false) }
             var tab by remember { mutableIntStateOf(0) }
             val view = LocalView.current
             DisposableEffect(vm.busy) { view.keepScreenOn = vm.busy; onDispose { view.keepScreenOn = false } }
@@ -124,6 +126,31 @@ fun App(vm: MainVM) {
                 if (android.os.Build.VERSION.SDK_INT >= 33 && activity != null &&
                     activity.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
                     runCatching { notifAsk.launch(android.Manifest.permission.POST_NOTIFICATIONS) }
+            }
+            // a newer version on the releases page: offer it (checked at most once a day; can be turned off in Settings)
+            LaunchedEffect(Unit) { vm.checkUpdate(false) }
+            var updateAsk by remember { mutableStateOf(true) }
+            vm.update?.let { up ->
+                if (updateAsk && !settings) AlertDialog(onDismissRequest = { updateAsk = false },
+                    title = { Text("New version: AI-PDF ${up.tag}") },
+                    text = {
+                        Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                            Text("You have ${Updater.current(LocalContext.current)}. Updating keeps your books, notes and AI model.",
+                                style = MaterialTheme.typography.bodyMedium)
+                            if (up.notes.isNotBlank()) {
+                                Spacer(Modifier.height(8.dp))
+                                Text("What's new", style = MaterialTheme.typography.titleSmall)
+                                Text(up.notes.replace(Regex("[*#`]"), "").take(1500), style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    },
+                    confirmButton = { TextButton({ updateAsk = false; vm.installUpdate(up) }) { Text("Update") } },
+                    dismissButton = {
+                        Row {
+                            TextButton({ updateAsk = false; vm.skipUpdate(up) }) { Text("Skip this version") }
+                            TextButton({ updateAsk = false }) { Text("Later") }
+                        }
+                    })
             }
             // after a crash: offer to share what happened
             var report by remember { mutableStateOf<String?>(null) }
@@ -146,13 +173,15 @@ fun App(vm: MainVM) {
 
             val r = reading
             if (r != null) Reader(vm, r, onAsk = { q -> reading = null; tab = 0; vm.ask(q) }) { reading = null }
+            else if (help) HelpScreen { help = false }
             else if (settings) SettingsScreen(vm) { settings = false }
             else {
                 // back: close the menu first, then return to Ask, then leave the app
                 BackHandler(enabled = drawer.isOpen || tab != 0) { if (drawer.isOpen) scope.launch { drawer.close() } else tab = 0 }
                 ModalNavigationDrawer(drawerState = drawer, drawerContent = {
                     ModalDrawerSheet(drawerContainerColor = MaterialTheme.colorScheme.surfaceContainer) {
-                        DrawerContent(vm, { tab = 0; scope.launch { drawer.close() } }, { settings = true; scope.launch { drawer.close() } })
+                        DrawerContent(vm, { tab = 0; scope.launch { drawer.close() } }, { settings = true; scope.launch { drawer.close() } },
+                            onHelp = { help = true; scope.launch { drawer.close() } })
                     }
                 }) {
                     Scaffold(
@@ -250,7 +279,7 @@ fun FilterPill(vm: MainVM) {
 }
 
 @Composable
-fun DrawerContent(vm: MainVM, onChat: () -> Unit, onSettings: () -> Unit) {
+fun DrawerContent(vm: MainVM, onChat: () -> Unit, onSettings: () -> Unit, onHelp: () -> Unit = {}) {
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(vm::setFolder) }
     var editing by remember { mutableStateOf(false) }
     Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -293,6 +322,20 @@ fun DrawerContent(vm: MainVM, onChat: () -> Unit, onSettings: () -> Unit) {
         Text("${vm.books.size} books · PDF, EPUB, Word, TXT", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         if (vm.dlText != null) Text(vm.dlText ?: "", style = MaterialTheme.typography.bodySmall)
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(onClick = onHelp).padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.AutoMirrored.Outlined.HelpOutline, null)
+            Spacer(Modifier.width(12.dp))
+            Text("How to use", style = MaterialTheme.typography.titleSmall)
+        }
+        val fctx = LocalContext.current
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { Updater.openFeedback(fctx) }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Outlined.Feedback, null)
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Text("Send feedback", style = MaterialTheme.typography.titleSmall)
+                Text("Report a problem or suggest an idea", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(onClick = onSettings).padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Outlined.Settings, null)
             Spacer(Modifier.width(12.dp))

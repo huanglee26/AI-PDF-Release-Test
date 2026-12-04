@@ -1,24 +1,148 @@
 # AI-PDF
 
-Your personal, offline study assistant. Put your books in one folder (textbooks, readings, manuals, notes) and ask questions. Answers come only from your own files, with the page they came from. Everything runs on your phone, with no internet needed after setup.
+**An offline AI reader for your own books and documents.** Put your books in one folder (textbooks, guidelines, manuals, notes), then ask questions in plain English. Answers come only from your own files and show the page they came from. Everything runs on your own phone or PC, so no internet is needed after setup.
 
-**Works with:** PDF (including scanned PDFs), EPUB and TXT.
+**Reads:** PDF (including scanned PDFs), EPUB, Word (.docx) and TXT
+**Runs on:** Android phones and tablets, Windows PCs (including office laptops without a graphics card)
 
-## Getting started
-1. Install the APK from the latest release.
-2. Open the menu ☰ and tap **Choose folder**. Pick the folder with your books. Subfolders become categories (e.g. *Biology*, *History*, *Law*).
-   The first scan of very large or scanned books takes a while, so keep the app open.
-3. In the menu, under **Download a model**, tap **Download** on Gemma 4 E2B or E4B. No account needed.
-   Without a model the app still works as a smart search tool.
-4. Ask a question in the **Ask** tab. Tap a source to open the exact page with the matching words highlighted.
+> Always check important facts, doses and numbers against the source page. The app shows you the page so you can.
 
-## Features
-- **Ask:** answers with sources; follow-up questions; search by meaning, not just exact words; voice questions 🎤
-- **Compare books:** see what each of your books says about the same topic, side by side
-- **Library:** your books as a cover grid, with a built-in reader (page jump, search inside a book, zoom, night mode, resume where you left off)
-- **Saved:** keep good answers, share them, or export them all as a notes file
-- **Chats:** past conversations are kept in the menu
+---
 
-Always check important facts against the source page.
+## Download
 
-Made by MakiTiAn.
+Go to the **Releases** page (on the right side of this page, or under **Code → Releases**) and open the newest version.
+
+- **Android:** download `AI-PDF-v….apk`
+- **Windows:** download `AI-PDF-Windows.zip`
+
+---
+
+## Will it run on my device?
+
+The app always works for **searching** your books. The **AI answers** need a model, a file you download once inside the app. Pick the model that fits your device.
+
+### Windows PCs
+
+| Model | Download | Memory (RAM) needed | Graphics card | Good for |
+|---|---|---|---|---|
+| **Gemma 4 E2B** | 2.6 GB | 8 GB or more | Not needed | Office laptops, older PCs. **Start here.** |
+| **Gemma 4 E4B** | 3.7 GB | 12 GB (16 GB is better) | Not needed | Most home and work PCs. Better answers. |
+| Gemma 4 12B | 7.7 GB | 16 GB | About 10 GB of graphics memory for full speed | Gaming PCs. Slow without a graphics card. |
+| Gemma 4 26B A4B | 17 GB | 32 GB | 16–24 GB of graphics memory | Workstations |
+| Gemma 4 31B | 19 GB | 32 GB (48 GB is better) | 24 GB of graphics memory | High-end workstations |
+
+- Windows 10 or 11, 64-bit. You also need free disk space for the model (see "Download"), plus about 1 GB.
+- **No graphics card?** That's fine for Gemma 4 E2B and E4B. They run on the processor. Tested on a 4-core PC without a graphics card: Gemma 4 E2B answered a short question in about 10 seconds.
+- **Too little memory:** The app checks your PC and marks each model as *Fits this PC*, *Runs, but slowly* or *Not enough memory*. A PC with less than 8 GB of memory can still search your books, but can't run the AI.
+- **Very old PCs** (roughly older than 2013) may not be able to run the AI at all. The app then says so plainly and keeps working as a search tool.
+
+### Android phones and tablets
+
+| Model | Download | Phone memory (RAM) | Good for |
+|---|---|---|---|
+| **Gemma 4 E2B** | 2.6 GB | 6 GB or more (8 GB is better) | Most phones. Faster. |
+| **Gemma 4 E4B** | 3.7 GB | 8 GB or more (12 GB is better) | Newer phones. Better answers. |
+
+- Android 8.0 or newer, on a 64-bit phone (almost every phone from 2017 onward).
+- Phone memory is shown in your phone's **Settings → About phone**.
+
+*The memory figures are guides. Memory is the main limit, and other open apps also use it.*
+
+---
+
+## How to use it (step by step)
+
+### On an Android phone
+
+**1. Install the app**
+1. On your phone, open the newest release (see **Download**) and tap the `.apk` file to download it.
+2. Open the downloaded file. If your phone asks to *allow apps from this source*, tap **Settings**, turn it on, then go back and tap **Install**.
+3. Tap **Open**.
+
+**2. Put your books in one folder**
+- Use your phone's **Files** app to make a folder, for example `Books`, and move your PDF, EPUB, Word or TXT files into it.
+- Folders inside it become shelves, for example `Books/Medicine` and `Books/Law`.
+
+**3. Show the app your folder**
+1. In AI-PDF, tap the **☰ menu** (three lines, top left).
+2. Tap **Choose folder**, open your `Books` folder, and tap **Use this folder**, then **Allow**.
+3. The app starts reading your books. Big books can take a while. You can keep using your phone, and the progress shows in your notifications.
+
+**4. Download the AI (once)**
+1. In the **☰ menu**, tap **Settings** (at the bottom).
+2. Under **AI model**, tap **Download** next to **Gemma 4 E2B** (or E4B on a newer phone). Use Wi-Fi, since it's a big file.
+3. When it finishes, the AI is ready. No account or sign-in is needed.
+
+**5. Ask a question**
+1. Go to the **Ask** tab (bottom left).
+2. Type your question, or tap the 🎤 microphone and speak. Then tap the **send** arrow.
+3. The answer shows numbers like **[1]**. Each number is a source. Tap **Sources** under the answer, then tap one to open that exact page.
+
+**New to the app?** In the **☰ menu**, tap **How to use** for these same steps inside the app.
+
+**Helpful options**
+- **Answer style** (button above the question box): *Quick*, *Detailed*, *Study notes* or *Explain simply*.
+- **Which books** (button at the top of the Ask screen): *All books*, one shelf, or **Choose books…** to search only the books you pick.
+- **Saved** tab: tap the bookmark under an answer to keep it.
+
+### Reading a book
+
+Open a book from the **Library** tab. At the top there's a **Read | Edit** switch.
+
+**Read** (for reading and copying)
+- **Select text:** press and hold a word until it's marked, then drag the round handles to select more. A bar appears with **Copy**, **Highlight**, **Note**, **Ask AI** and **Find**.
+- **Jump to a table or figure:** tap words like *"Table 765.3"* or *"Fig. 2"* in the text, or a link in the book. A **Back** button takes you back.
+- **Zoom:** pinch with two fingers, or **double-tap** to zoom in and out. With one hand, double-tap and then slide your finger up or down. When zoomed in, slide with one finger to move around.
+
+**Edit** (for writing on the page)
+- Use the pen, highlighter, eraser and box-select tools at the bottom. The S Pen draws; your finger scrolls. Turn on **Draw with finger** in the **⋮** menu to draw with your finger instead.
+
+**View** (the sliders button at the top)
+- Page color: Day, Gray paper or Night.
+- **Page by page:** swipe sideways like a book, instead of scrolling down.
+- **Two pages side by side**, when the phone is turned sideways or on a tablet.
+- **Full screen** and **Keep the screen on**.
+
+### On a Windows PC
+
+**1. Install**
+1. Download `AI-PDF-Windows.zip` from the newest release.
+2. Right-click the file and choose **Extract All…**, then click **Extract**.
+3. Open the new **AI-PDF** folder and double-click **AI-PDF.exe**.
+   If Windows shows *"Windows protected your PC"*, click **More info**, then **Run anyway**. This appears because the app is new and not from the Microsoft Store.
+4. Tip: right-click **AI-PDF.exe** and choose **Send to → Desktop (create shortcut)** so it's easy to find next time.
+
+**2. Choose your book folder**
+1. Click **Settings** (the gear on the left).
+2. Click **Choose folder** and pick the folder with your books. You can also paste the folder's location into the box and click **Use**.
+3. Wait while it reads your books. **Stop** pauses reading, and **Sync** continues later.
+
+**3. Download the AI (once)**
+1. Still in **Settings**, look under **AI model**. Each model says whether it **Fits this PC**.
+2. Click **Download** on a model that fits. **Gemma 4 E2B** is the safest choice for office laptops.
+3. When it says **Now using: …**, the AI is ready.
+
+**4. Ask**
+- Click **Ask** on the left, type your question, and press **Enter**. Click a source to open the page.
+
+---
+
+## If something goes wrong
+
+| Problem | What to do |
+|---|---|
+| A book can't be found by search | Open it, tap **⋮ → Read this book again**. Scanned books take longer. |
+| "Not enough memory" on Windows | Use **Gemma 4 E2B**, or keep using search without the AI. |
+| The AI won't load on Windows | In Settings, turn off **Use graphics card**, then try again. |
+| Answers are slow | Choose the *Quick* answer style, or the E2B model. |
+| A number is marked with ⚠️ | That number wasn't found on the cited page. Open the page and check it. |
+| The app closed unexpectedly | Open it again. It offers to share a report, which helps fix the problem. |
+
+---
+
+## What's coming
+
+See [ROADMAP.md](ROADMAP.md).
+
+Made by **MakiTiAn**.

@@ -233,6 +233,23 @@ fun SettingsScreen(vm: MainVM, onClose: () -> Unit) {
                     }
                 }
             }
+            HorizontalDivider()
+            Text("Updates", style = MaterialTheme.typography.titleLarge)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Check for updates automatically")
+                    Text("Once a day, from the app's GitHub releases page. Nothing about you or your books is sent.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(vm.autoUpdate, { vm.setAutoUpdate(it) })
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton({ vm.checkUpdate(true) }) { Text("Check now") }
+                TextButton({ Updater.openFeedback(ctx) }) { Text("Send feedback") }
+                vm.update?.let { up -> Button({ vm.installUpdate(up) }) { Text("Install update ${up.tag}") } }
+            }
+            vm.updateStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            HorizontalDivider()
             Row(verticalAlignment = Alignment.CenterVertically) {
                 androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.logo_mark), null,
                     Modifier.size(36.dp).clickable(interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },

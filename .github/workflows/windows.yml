@@ -83,6 +83,18 @@ jobs:
       - name: Zip it
         shell: pwsh
         run: Compress-Archive -Path desktop/build/compose/binaries/main/app/AI-PDF -DestinationPath AI-PDF-Windows.zip
+      - name: Self-update test (an older copy is updated from the new zip)
+        shell: pwsh
+        run: |
+          $old = Join-Path $env:RUNNER_TEMP "oldapp"
+          Copy-Item desktop/build/compose/binaries/main/app/AI-PDF $old -Recurse
+          Remove-Item (Join-Path $old "app") -Recurse -Force
+          Copy-Item AI-PDF-Windows.zip (Join-Path $env:RUNNER_TEMP "upd.zip")
+          powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $env:RUNNER_TEMP "selftest/update.ps1") -AppPid 999999 -Zip (Join-Path $env:RUNNER_TEMP "upd.zip") -Dest $old -Exe (Join-Path $old "AI-PDF.exe")
+          Get-Content (Join-Path $env:RUNNER_TEMP "update.log")
+          Start-Sleep 5; Get-Process AI-PDF -ErrorAction SilentlyContinue | Stop-Process -Force
+          if (-not (Test-Path (Join-Path $old "app"))) { Write-Host "The update did not put the new files in place"; exit 1 }
+          Write-Host "Self-update works"
       - uses: actions/upload-artifact@v6
         with: { name: AI-PDF-Windows, path: AI-PDF-Windows.zip }
       - name: Attach to release

@@ -40,6 +40,43 @@ class Msg(val user: Boolean, text: String, val compare: Boolean = false) {
 
 class MainVM(private val app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("settings", 0)
+
+    // ---------- app updates (from the app's GitHub releases) ----------
+    var autoUpdate by mutableStateOf(prefs.getBoolean("autoupdate", true)); private set
+    var update by mutableStateOf<Updater.Release?>(null)
+    var updateStatus by mutableStateOf<String?>(null); private set
+    private var updateFile: File? = null
+    fun setAutoUpdate(on: Boolean) { autoUpdate = on; prefs.edit().putBoolean("autoupdate", on).apply() }
+    /** On start (at most once a day, if allowed) or when "Check now" is tapped. */
+    fun checkUpdate(manual: Boolean) = viewModelScope.launch {
+        val now = System.currentTimeMillis()
+        if (!manual && (!autoUpdate || now - prefs.getLong("updatecheck", 0) < 20 * 3600_000L)) return@launch
+        if (manual) updateStatus = "Checking…"
+        val r = withContext(Dispatchers.IO) { Updater.latest() }
+        prefs.edit().putLong("updatecheck", now).apply()
+        val cur = Updater.current(app)
+        when {
+            r == null -> if (manual) updateStatus = "Couldn't check for updates. Are you online?"
+            Updater.newer(r.tag, cur) && (manual || prefs.getString("skipupdate", null) != r.tag) -> { update = r; updateStatus = null }
+            else -> if (manual) updateStatus = "You have the newest version ($cur)."
+        }
+    }
+    fun skipUpdate(r: Updater.Release) { prefs.edit().putString("skipupdate", r.tag).apply(); update = null }
+    fun installUpdate(r: Updater.Release) = viewModelScope.launch {
+        if (r.apkUrl == null) {
+            runCatching { app.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(r.page)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            return@launch
+        }
+        val have = updateFile?.takeIf { it.exists() && it.name.contains(r.tag) }
+        val f = have ?: run {
+            updateStatus = "Downloading the update… 0%"
+            Updater.download(app, r) { updateStatus = "Downloading the update… $it%" }
+        }
+        if (f == null) { updateStatus = "The download didn't finish. Check your internet and try again."; return@launch }
+        updateFile = f
+        updateStatus = if (Updater.install(app, f)) "Follow Android's steps to finish the update. Your books and notes stay."
+            else "Allow AI-PDF to install apps on the screen that opened, then tap Install update again."
+    }
     // declared before init {}: init already loads the model
     private var loadJob: Job? = null
     private var idleJob: Job? = null
