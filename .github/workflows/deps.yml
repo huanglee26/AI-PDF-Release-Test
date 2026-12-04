@@ -18,5 +18,9 @@ jobs:
           g androidx/compose/material/material-icons-extended
           m org/jetbrains/kotlin/kotlin-gradle-plugin
           m com/tom-roush/pdfbox-android
+          m org/jetbrains/compose/compose-gradle-plugin
+          m org/jetbrains/compose/material3/material3-desktop
+          m org/jetbrains/compose/material/material-icons-extended-desktop
+          g com/google/ai/edge/litertlm/litertlm-jvm
           curl -fsSL https://services.gradle.org/versions/current | grep -o '"version" *: *"[^"]*"'
           ls $ANDROID_HOME/platforms; ls $ANDROID_HOME/build-tools
