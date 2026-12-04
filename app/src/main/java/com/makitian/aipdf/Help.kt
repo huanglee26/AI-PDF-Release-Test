@@ -41,6 +41,16 @@ private val GUIDE = listOf(
         "Zoom: pinch, or double-tap. One hand: double-tap, then slide your finger up or down.",
         "Edit: write and highlight with the pen tools at the bottom.",
         "The sliders button (View) has page color, page by page, two pages, full screen and keep the screen on."),
+    "Study with quizzes and flashcards" to listOf(
+        "In a book, tap ⋮ → Study this chapter, or open Contents and press and hold a chapter.",
+        "Choose Quiz or Flashcards, the kind of question, the level and how many. The AI writes them from those pages only.",
+        "Or type in Ask: \"quiz me on asthma\" or \"make 10 flashcards on heart failure\".",
+        "Find them in Saved → Study. Flashcards come back when they're due, so you review what you're about to forget."),
+    "Get better answers" to listOf(
+        "Name the topic and who it's for: \"First-line treatment of human bite in adults\".",
+        "One question at a time, and say what you want back: \"dose in mg/kg\", \"list the criteria\", \"compare in a table\".",
+        "Use the book's words (\"STEMI\" finds more than \"heart attack\"), and pick the books with Choose books.",
+        "Tap 💡 Tips above the question box for more."),
     "Keep and share" to listOf(
         "Tap the bookmark under an answer to keep it in the Saved tab.",
         "Always check important facts, doses and numbers on the source page. A ⚠️ means a number wasn't found on that page."),

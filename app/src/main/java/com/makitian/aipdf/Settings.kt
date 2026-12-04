@@ -80,6 +80,14 @@ fun SettingsScreen(vm: MainVM, onClose: () -> Unit) {
             }
 
             HorizontalDivider()
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Suggest clearer questions")
+                    Text("When a question is only a word or two, offer clearer versions first (you can still ask as typed).",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(vm.suggestClearer, { vm.changeSuggestClearer(it) })
+            }
             Text("Reading", style = MaterialTheme.typography.titleLarge)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Text size: ${(vm.textScale * 100).toInt()}%", Modifier.weight(1f))

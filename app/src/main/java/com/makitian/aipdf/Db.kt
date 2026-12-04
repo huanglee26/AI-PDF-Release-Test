@@ -21,13 +21,13 @@ data class Chapter(val id: Long, val fileId: Long, val page: Int, val title: Str
 data class SavedItem(val id: Long, val question: String, val answer: String, val sources: List<Hit>, val created: Long, val figure: Int = -1)
 
 /** Library index: one row per PDF, a full-text (FTS4) table of page chunks, and meaning vectors per chunk. */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 12) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 13) {
     // the background reader writes from its own process while the app reads
     init { setWriteAheadLoggingEnabled(true) }
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE files(id INTEGER PRIMARY KEY, uri TEXT UNIQUE, name TEXT, category TEXT, modified INTEGER, size INTEGER, pages INTEGER DEFAULT 0, done INTEGER DEFAULT 0)")
         db.execSQL("CREATE VIRTUAL TABLE chunks USING fts4(text, file_id, page, notindexed=file_id, notindexed=page, tokenize=porter)")
-        onUpgrade(db, 1, 12)
+        onUpgrade(db, 1, 13)
     }
     override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) {
         if (o < 2) db.execSQL("CREATE TABLE IF NOT EXISTS vecs(id INTEGER PRIMARY KEY, file_id INTEGER, v BLOB)")
@@ -74,7 +74,47 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 12) {
             db.execSQL("DELETE FROM vecs WHERE file_id IN (SELECT id FROM files WHERE pages=-1)")
             db.execSQL("UPDATE files SET done=0, pages=0, progress=0, modified=0, error=NULL WHERE pages=-1")
         }
+        if (o < 13) {
+            // Study: quizzes and flashcard decks made from your books, with spaced-review timing
+            db.execSQL("CREATE TABLE IF NOT EXISTS decks(id INTEGER PRIMARY KEY, name TEXT, kind TEXT, file_id INTEGER, from_page INTEGER, to_page INTEGER, created INTEGER)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS study(id INTEGER PRIMARY KEY, deck_id INTEGER, type TEXT, front TEXT, choices TEXT, answer TEXT, why TEXT, " +
+                "file_id INTEGER, page INTEGER, due INTEGER DEFAULT 0, ivl REAL DEFAULT 0, ease REAL DEFAULT 2.5, reps INTEGER DEFAULT 0)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS study_deck ON study(deck_id)")
+        }
     }
+
+    // ---------- Study (quizzes and flashcards) ----------
+    fun decks(now: Long = System.currentTimeMillis()): List<Deck> = readableDatabase.rawQuery(
+        "SELECT d.id, d.name, d.kind, d.file_id, d.from_page, d.to_page, d.created, " +
+            "(SELECT count(*) FROM study s WHERE s.deck_id=d.id), (SELECT count(*) FROM study s WHERE s.deck_id=d.id AND s.due<=?) " +
+            "FROM decks d ORDER BY d.created DESC", arrayOf(now.toString())).use { c ->
+        buildList { while (c.moveToNext()) add(Deck(c.getLong(0), c.getString(1) ?: "", c.getString(2) ?: "quiz", c.getLong(3), c.getInt(4), c.getInt(5), c.getLong(6), c.getInt(7), c.getInt(8))) }
+    }
+    fun addDeck(name: String, kind: String, fileId: Long, from: Int, to: Int): Long = writableDatabase.insert("decks", null, ContentValues().apply {
+        put("name", name); put("kind", kind); put("file_id", fileId); put("from_page", from); put("to_page", to); put("created", System.currentTimeMillis())
+    })
+    fun deleteDeck(id: Long) {
+        writableDatabase.delete("study", "deck_id=?", arrayOf(id.toString()))
+        writableDatabase.delete("decks", "id=?", arrayOf(id.toString()))
+    }
+    fun studyItems(deckId: Long): List<StudyItem> = readableDatabase.rawQuery(
+        "SELECT id, deck_id, type, front, choices, answer, why, file_id, page, due, ivl, ease, reps FROM study WHERE deck_id=? ORDER BY id", arrayOf(deckId.toString())).use { c ->
+        buildList {
+            while (c.moveToNext()) add(StudyItem(c.getLong(0), c.getLong(1), c.getString(2) ?: "card", c.getString(3) ?: "",
+                (c.getString(4) ?: "").split('\n').filter { it.isNotBlank() }, c.getString(5) ?: "", c.getString(6) ?: "",
+                c.getLong(7), c.getInt(8), c.getLong(9), c.getDouble(10), c.getDouble(11), c.getInt(12)))
+        }
+    }
+    fun saveItem(it: StudyItem): Long {
+        val v = ContentValues().apply {
+            put("deck_id", it.deckId); put("type", it.type); put("front", it.front); put("choices", it.choices.joinToString("\n"))
+            put("answer", it.answer); put("why", it.why); put("file_id", it.fileId); put("page", it.page)
+            put("due", it.due); put("ivl", it.ivl); put("ease", it.ease); put("reps", it.reps)
+        }
+        return if (it.id == 0L) writableDatabase.insert("study", null, v)
+        else { writableDatabase.update("study", v, "id=?", arrayOf(it.id.toString())); it.id }
+    }
+    fun deleteItem(id: Long) = writableDatabase.delete("study", "id=?", arrayOf(id.toString()))
 
     fun books(): List<Book> =
         readableDatabase.rawQuery("SELECT id,uri,name,category,pages,done,kind,progress,error,poffset FROM files ORDER BY name COLLATE NOCASE", null).use { c ->

@@ -476,7 +476,100 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
 
     // ---------- chat history ----------
 
-    private fun refreshLists() { chats = db.chats(); saved = db.saved() }
+    private fun refreshLists() { chats = db.chats(); saved = db.saved(); decks = db.decks() }
+
+    // ---------- Study: quizzes and flashcards made by the AI from your books ----------
+    var decks by mutableStateOf(emptyList<Deck>()); private set
+    var studyStatus by mutableStateOf<String?>(null); private set
+    /** The deck being made right now (its questions appear while it's written). */
+    var studyMaking by mutableStateOf<Long?>(null); private set
+    /** Bumped whenever questions or cards are added or changed, so open screens reload. */
+    var studyTick by mutableIntStateOf(0); private set
+    /** The deck shown full screen (quiz or flashcards), or null. */
+    var studyOpen by mutableStateOf<Long?>(null)
+    var suggestClearer by mutableStateOf(prefs.getBoolean("suggestclearer", true)); private set
+    fun changeSuggestClearer(on: Boolean) { suggestClearer = on; prefs.edit().putBoolean("suggestclearer", on).apply() }
+    fun refreshDecks() = viewModelScope.launch(Dispatchers.IO) { decks = db.decks() }
+    fun studyItems(deckId: Long) = db.studyItems(deckId)
+    fun saveStudyItem(it: StudyItem) = viewModelScope.launch(Dispatchers.IO) { db.saveItem(it); decks = db.decks(); studyTick++ }
+    fun deleteStudyItem(id: Long) = viewModelScope.launch(Dispatchers.IO) { db.deleteItem(id); decks = db.decks(); studyTick++ }
+    fun deleteDeck(id: Long) = viewModelScope.launch(Dispatchers.IO) { db.deleteDeck(id); decks = db.decks() }
+    fun clearStudyStatus() { studyStatus = null }
+    fun exportDeck(d: Deck, out: Uri, pdf: Boolean) = viewModelScope.launch(Dispatchers.IO) {
+        val ok = runCatching {
+            val items = db.studyItems(d.id)
+            if (pdf) StudyMaker.pdf(app, out, d.name, items)
+            else app.contentResolver.openOutputStream(out)!!.use { it.write(StudyMaker.anki(items).toByteArray()) }
+        }.isSuccess
+        withContext(Dispatchers.Main) { Toast.makeText(app, if (ok) "Saved" else "Couldn't save the file", Toast.LENGTH_SHORT).show() }
+    }
+
+    /**
+     * The AI writes questions or cards part by part (a chapter is spread over the requested number), and only the
+     * ones whose answer is found in that part's text are kept. The deck opens as soon as it starts.
+     */
+    fun makeStudy(r: StudyReq, onReply: ((String) -> Unit)? = null) {
+        if (generating) return
+        generating = true
+        CrashLog.crumb("making ${r.kind}: ${r.title}")
+        genJob = viewModelScope.launch(Dispatchers.IO) {
+            var deckId = 0L; var made = 0
+            val noun = if (r.kind == "cards") "cards" else "questions"
+            try {
+                loadJob?.let { if (it.isActive) { studyStatus = "Getting the AI model ready…"; it.join() } }
+                if (!llm.ready) { studyStatus = "Load an AI model first: Settings → AI model."; onReply?.invoke(studyStatus!!); return@launch }
+                studyStatus = "Reading the pages…"
+                val pages: List<Triple<Long, Int, String>> = if (r.topic != null) {
+                    db.search(Db.expand(r.topic), emb.embed(r.topic), category, 12, core = Db.terms(r.topic), only = chosenBooks.ifEmpty { null })
+                        .map { Triple(it.fileId, it.page, it.text) }
+                } else (r.from..r.to).map { p -> Triple(r.fileId, p, db.pageText(r.fileId, p)) }
+                val parts = StudyMaker.parts(pages)
+                if (parts.isEmpty()) {
+                    studyStatus = if (r.topic != null) "Nothing about \"${r.topic}\" was found in your books." else "These pages haven't been read into the app yet."
+                    onReply?.invoke(studyStatus!!); return@launch
+                }
+                val use = StudyMaker.spread(parts, r.count)
+                val per = kotlin.math.ceil(r.count / use.size.toDouble()).toInt().coerceIn(1, 5)
+                deckId = db.addDeck(r.title, r.kind, pages.first().first, r.from, r.to)
+                studyMaking = deckId; decks = db.decks()
+                onReply?.invoke("Making ${r.count} $noun on **${r.topic ?: r.title}** from your books. They open as they're written; you'll also find them in **Saved → Study**.")
+                studyOpen = deckId
+                val fronts = ArrayList<String>()
+                for ((k, part) in use.withIndex()) {
+                    if (made >= r.count) break
+                    val want = minOf(per, r.count - made)
+                    var got = 0
+                    for (attempt in 0..1) {
+                        if (got >= want) break
+                        studyStatus = "Writing $noun… $made of ${r.count} (part ${k + 1} of ${use.size})"
+                        var out = ""
+                        llm.generate(StudyMaker.prompt(r, want - got, part.text, fronts), temp = if (attempt == 0) 0.35 else 0.55,
+                            maxChars = (want - got) * 700 + 300) { out = it }
+                        StudyMaker.parse(r, out).filter { StudyMaker.supported(it, part.text) }
+                            .filter { c -> fronts.none { f -> StudyMaker.similar(f, c.front) } }.take(want - got).forEach { c ->
+                                val (f, p) = StudyMaker.pageOf(c, part)
+                                db.saveItem(c.copy(deckId = deckId, fileId = f, page = p))
+                                fronts += c.front; got++; made++
+                                studyTick++
+                            }
+                    }
+                }
+                if (made == 0) {
+                    db.deleteDeck(deckId); studyOpen = null
+                    studyStatus = "The AI couldn't write $noun it could check against these pages. Try other pages, or the E4B model."
+                } else studyStatus = if (made < r.count) "Made $made of ${r.count} $noun (the rest couldn't be checked against the book)." else null
+            } catch (e: CancellationException) {
+                studyStatus = if (made > 0) "Stopped: $made $noun kept." else null
+                if (made == 0 && deckId != 0L) { db.deleteDeck(deckId); studyOpen = null }
+            } catch (e: Throwable) {
+                studyStatus = "Stopped: ${e.message}"
+            } finally {
+                decks = runCatching { db.decks() }.getOrDefault(decks)
+                studyMaking = null; generating = false; studyTick++
+                CrashLog.crumb(null)
+            }
+        }
+    }
 
     fun newChat() { if (!generating) { msgs.clear(); chatId = null } }
 
@@ -551,6 +644,18 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
         // previous exchange, for follow-up questions like "what about in children?"
         val prevQ = msgs.lastOrNull { it.user }?.text
         val prevA = msgs.lastOrNull { !it.user }?.text?.takeIf { llm.ready && it.isNotBlank() }
+        if (!compare && (st == "quiz" || st == "cards" || StudyMaker.isRequest(question))) {
+            val base = StudyMaker.fromQuestion(question)
+            val r = when (st) {
+                "cards" -> base.copy(kind = "cards", title = base.title.replaceFirst("Quiz: ", "Flashcards: "))
+                "quiz" -> base.copy(kind = "quiz", title = base.title.replaceFirst("Flashcards: ", "Quiz: "))
+                else -> base
+            }
+            msgs += Msg(true, question)
+            val reply = Msg(false, "").also { it.status = "Finding pages about ${r.topic}…"; msgs += it }
+            makeStudy(r) { t -> reply.status = ""; reply.text = t }
+            return
+        }
         msgs += Msg(true, question)
         val reply = Msg(false, "", compare).also { it.done = false; it.status = "Searching your library…"; msgs += it }
         generating = true
@@ -670,6 +775,19 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                         }
                         // the model skipped the plan format: show everything except a stray NOTES block
                         if (reply.text.isBlank()) reply.text = raw.substringAfter("ANSWER:").replace(Regex("(?s)^\\s*NOTES:.*?\\n\\n"), "").trim()
+                        // "not found" although passages were found: one more careful look, since books often use other words
+                        val missed = Regex("(?i)^\\s*(not found|the (provided )?sources do not|the sources don't|none of the sources)").containsMatchIn(reply.text)
+                        if (missed && !compare && hits.isNotEmpty()) {
+                            val first = reply.text
+                            reply.status = "Looking again more carefully…"
+                            reply.text = ""
+                            llm.generate(prompt + "\n\nLook again carefully. The sources may use different words for the same thing " +
+                                "(synonyms, abbreviations, drug or brand names). If any source answers the question or part of it, answer that part with citations. " +
+                                "Only if truly nothing is relevant, start with \"Not found\".", if (seeFig) figFile.path else null, maxChars = budget, onText = show)
+                            if (reply.text.isBlank()) reply.text = raw.substringAfter("ANSWER:").trim()
+                            if (reply.text.isBlank()) reply.text = first
+                            reply.status = ""
+                        }
                         // check pass: re-read the draft against the sources (all styles except Quick)
                         if (st != "quick" && !reply.text.trim().startsWith("Not found", true)) {
                             reply.status = "Double-checking against your books…"

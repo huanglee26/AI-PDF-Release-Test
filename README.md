@@ -104,6 +104,23 @@ Open a book from the **Library** tab. At the top there's a **Read | Edit** switc
 - **Two pages side by side**, when the phone is turned sideways or on a tablet.
 - **Full screen** and **Keep the screen on**.
 
+### Study with quizzes and flashcards (Android)
+
+- **From a chapter:** open a book, tap **⋮ → Study this chapter**, or open **Contents** (the list button) and **press and hold** a chapter.
+- Choose **Quiz** or **Flashcards**, the kind of question (multiple choice, true/false, cases), the level and how many. The AI writes them **from those pages only** and keeps only what it can check against them. Each one links to its page.
+- **From a topic:** type in Ask, for example *"quiz me on asthma"* or *"make 10 flashcards on heart failure"*, or pick **Quiz** or **Flashcards** as the answer style.
+- Find them under **Saved → Study**. Flashcards use spaced review: tap **Again**, **Hard**, **Good** or **Easy**, and each card comes back just before you'd forget it.
+- Edit or delete any question or card, add your own, and export a deck **for Anki** or **as a PDF** to print.
+
+### Tips for better answers
+
+- **Name the topic and who it's for:** "First-line treatment of human bite in adults", not "bite treatment".
+- **One question at a time**, and say what you want back: "dose in mg/kg", "list the criteria", "compare A and B in a table".
+- **Use the book's words:** "STEMI" or "acute coronary syndrome" finds more than "heart attack".
+- **Pick the books** with **Choose books** to answer from one trusted guideline.
+- **Pick the style:** Quick for one fact, Detailed to understand, Quiz or Flashcards to study.
+- The app shows these under **💡 Tips** above the question box. It also offers clearer versions of one-word questions (you can turn that off in Settings).
+
 ### On a Windows PC
 
 **1. Install**

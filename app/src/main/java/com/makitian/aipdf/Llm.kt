@@ -138,7 +138,11 @@ Rules:
             "notes" -> "STYLE: Study notes, under 450 words. Start with a one-line summary, then ### headings with at most 10 bullet points in total; bold the key terms; end with ### Key takeaways (2 to 3 bullets). Never repeat a point."
             "simple" -> "STYLE: Explain simply, as to a first-year student, under 220 words. Main idea first, short sentences, and explain any technical term in plain words. Never repeat a point."
             else -> "STYLE: Start with a one-sentence direct answer. Then explain the key points as a list of at most 6 bullet points, each a full sentence, under 320 words in total. Never repeat a point. Only if part of the question is not covered, say so in one short line at the end."
-        }
+        } + " " + SHAPE
+
+        /** Match the answer's shape to what was asked. */
+        private const val SHAPE = "FORMAT: If the question asks for criteria, steps, causes or a list, use a numbered list. " +
+            "If it asks to compare, use a small table. For a dose, give the amount, unit, route and how often exactly as the source writes them."
 
         /** Rough length limit (characters) per answer style, a little above the words asked for. */
         fun budget(style: String) = when (style) { "quick" -> 1000; "simple" -> 1700; "notes" -> 3400; else -> 2500 }

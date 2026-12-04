@@ -166,6 +166,9 @@ fun App(vm: MainVM) {
             }
 
             val r = reading
+            vm.studyOpen?.let { id ->
+                StudyScreen(vm, id, onPage = { f, p, t -> vm.books.find { it.id == f }?.let { b -> vm.studyOpen = null; reading = ReadReq(b, p, t, null) } }) { vm.studyOpen = null }
+            }
             if (r != null) Reader(vm, r, onAsk = { q -> reading = null; tab = 0; vm.ask(q) }) { reading = null }
             else if (help) HelpScreen { help = false }
             else if (settings) SettingsScreen(vm) { settings = false }
@@ -554,7 +557,8 @@ fun ActionButton(icon: ImageVector, label: String, onClick: () -> Unit) {
     }
 }
 
-private val STYLES = listOf("quick" to "Quick", "detailed" to "Detailed", "notes" to "Study notes", "simple" to "Explain simply")
+private val STYLES = listOf("quick" to "Quick", "detailed" to "Detailed", "notes" to "Study notes", "simple" to "Explain simply",
+    "quiz" to "Quiz", "cards" to "Flashcards")
 
 /** One card: answer-style pill on top, then the input with a mic inside and the send/stop button. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -562,6 +566,17 @@ private val STYLES = listOf("quick" to "Quick", "detailed" to "Detailed", "notes
 fun Composer(vm: MainVM) {
     var q by remember { mutableStateOf("") }
     var modeMenu by remember { mutableStateOf(false) }
+    var tips by remember { mutableStateOf(false) }
+    var nudge by remember { mutableStateOf<List<String>?>(null) }
+    if (tips) TipsDialog { tips = false }
+    // a very short, broad question: offer clearer versions first (never blocks: "Ask anyway")
+    fun send() {
+        val t = q.trim()
+        val short = Db.terms(t).size <= 2 && t.length < 30 && vm.msgs.isEmpty() && !vm.compareMode &&
+            vm.style != "quiz" && vm.style != "cards" && !StudyMaker.isRequest(t)
+        if (vm.suggestClearer && short && nudge == null) { nudge = clearerQuestions(t); return }
+        nudge = null; vm.ask(t); q = ""
+    }
     val ctx = LocalContext.current
     val speech = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let { q = it }
@@ -572,7 +587,15 @@ fun Composer(vm: MainVM) {
         colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
         Column(Modifier.padding(start = 10.dp, end = 6.dp, top = if (compact) 2.dp else 6.dp, bottom = if (compact) 2.dp else 4.dp)) {
-            if (!compact) Box {
+            nudge?.let { opts ->
+                Text("A clearer question gets a better answer:", Modifier.padding(start = 6.dp, top = 4.dp), style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    opts.forEach { o -> SuggestionChip({ nudge = null; vm.ask(o); q = "" }, { Text(o, maxLines = 1) }) }
+                    AssistChip({ nudge = null; vm.ask(q.trim()); q = "" }, { Text("Ask anyway") })
+                }
+            }
+            if (!compact) Row(verticalAlignment = Alignment.CenterVertically) { Box {
                 Surface(onClick = { modeMenu = true }, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.secondaryContainer) {
                     Row(Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(if (vm.compareMode) Icons.AutoMirrored.Outlined.CompareArrows else Icons.Outlined.AutoAwesome, null, Modifier.size(14.dp),
@@ -591,6 +614,11 @@ fun Composer(vm: MainVM) {
                     DropdownMenuItem({ Text("Compare books") }, { vm.compareMode = !vm.compareMode; modeMenu = false },
                         leadingIcon = { Icon(Icons.AutoMirrored.Outlined.CompareArrows, null) },
                         trailingIcon = { if (vm.compareMode) Icon(Icons.Outlined.Check, null) })
+                }
+            }
+                Spacer(Modifier.width(6.dp))
+                Surface(onClick = { tips = true }, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+                    Text("💡 Tips", Modifier.padding(10.dp, 4.dp), style = MaterialTheme.typography.labelMedium)
                 }
             }
             Row(Modifier.heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -616,7 +644,7 @@ fun Composer(vm: MainVM) {
                         }) { Icon(Icons.Outlined.Mic, "Speak your question", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
                     })
                 if (vm.generating) FilledTonalIconButton({ vm.stop() }, Modifier.size(48.dp)) { Icon(Icons.Outlined.StopCircle, "Stop") }
-                else FilledIconButton({ vm.ask(q); q = "" }, Modifier.size(48.dp), enabled = q.isNotBlank()) { Icon(Icons.AutoMirrored.Filled.Send, "Send") }
+                else FilledIconButton({ send() }, Modifier.size(48.dp), enabled = q.isNotBlank()) { Icon(Icons.AutoMirrored.Filled.Send, "Send") }
             }
         }
     }
@@ -625,6 +653,19 @@ fun Composer(vm: MainVM) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SavedScreen(vm: MainVM, modifier: Modifier, onSource: (Hit, List<String>) -> Unit) {
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    Column(modifier.fillMaxSize()) {
+        TabRow(tab) {
+            Tab(tab == 0, { tab = 0 }, text = { Text("Answers") })
+            Tab(tab == 1, { tab = 1 }, text = { Text(if (vm.decks.any { !it.isQuiz && it.due > 0 }) "Study · ${vm.decks.filter { !it.isQuiz }.sumOf { it.due }} due" else "Study") })
+        }
+        if (tab == 0) SavedAnswers(vm, Modifier.weight(1f), onSource) else StudyList(vm, Modifier.weight(1f))
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SavedAnswers(vm: MainVM, modifier: Modifier, onSource: (Hit, List<String>) -> Unit) {
     val ctx = LocalContext.current
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { it?.let(vm::exportSaved) }
     Column(modifier.fillMaxSize()) {

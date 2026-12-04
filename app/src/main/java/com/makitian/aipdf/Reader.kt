@@ -20,6 +20,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.awaitEachGesture
 import kotlin.math.exp
 import kotlin.math.abs
@@ -46,6 +48,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -251,6 +254,8 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
     var viewOpen by remember { mutableStateOf(false) }
     var sel by remember { mutableStateOf<Sel?>(null) }
     var backTo by remember { mutableStateOf<Int?>(null) }
+    // Study: make a quiz or flashcards from (from page, to page, title)
+    var studyAsk by remember { mutableStateOf<Triple<Int, Int, String>?>(null) }
     val cfg = LocalConfiguration.current
     val wide = cfg.screenWidthDp >= 600 || cfg.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
     val spread = isPdf && spreadOn && wide
@@ -330,6 +335,24 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
         if (target != null) { backTo = here; go(target) }
         else android.widget.Toast.makeText(ctx, "Couldn't find ${ref.first} elsewhere in this book", android.widget.Toast.LENGTH_SHORT).show()
     }
+    /** The chapter or section around the current page, from the book's contents (or your own chapters). */
+    fun studyHere() = scope.launch {
+        val here = current
+        val marks = withContext(Dispatchers.IO) {
+            val mine = vm.chapters(book.id).map { it.page to it.title }
+            val toc = when (doc) {
+                is PdfDoc -> (runCatching { if (Pdfium.ok) Pdfium.Doc(ctx, Uri.parse(book.uri)).use { it.outline() } else null }.getOrNull()
+                    ?: runCatching { PdfTools.outline(ctx, Uri.parse(book.uri)) }.getOrDefault(emptyList())).map { it.first to it.second }
+                is TextDoc -> List(doc.count) { (it + 1) to doc.title(it) }
+            }
+            (mine + toc).sortedBy { it.first }
+        }
+        val start = marks.lastOrNull { it.first <= here }
+        val a = start?.first ?: here
+        val next = marks.firstOrNull { it.first > a }?.first
+        val b = ((next ?: (a + 10)) - 1).coerceAtLeast(a).coerceAtMost(minOf(a + 59, count))
+        studyAsk = Triple(a, b, start?.second?.take(80) ?: "${book.name.take(40)}, ${if (isPdf) "p." else unit} $a–$b")
+    }
     fun followLink(l: Pdfium.Link) {
         val p = l.page
         if (p != null) { backTo = current; go(p + 1); return }
@@ -357,6 +380,7 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
 
     if (panelOpen) {
         ReaderPanel(vm, book, doc, annots, bookmarks, current, onGo = { go(it); panelOpen = false }, onClose = { panelOpen = false },
+            onStudy = { a, b, t -> panelOpen = false; studyAsk = Triple(a, b, t) },
             onDeleteAnnot = { remove(listOf(it.id)) },
             onDeleteBookmark = { b -> bookmarks.remove(b); scope.launch(Dispatchers.IO) { vm.deleteBookmark(b.id) } },
             onNote = { noteFor = it })
@@ -424,6 +448,8 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
                         Box {
                             IconButton({ menuOpen = true }) { Icon(Icons.Default.MoreVert, "More") }
                             DropdownMenu(menuOpen, { menuOpen = false }) {
+                                DropdownMenuItem({ Text("Study this chapter (quiz or flashcards)") }, { menuOpen = false; studyHere() },
+                                    leadingIcon = { Icon(Icons.Outlined.School, null) })
                                 DropdownMenuItem({ Text("What the app read on this page") }, {
                                     menuOpen = false; scope.launch { readText = withContext(Dispatchers.IO) { vm.pageText(book, current) } }
                                 }, leadingIcon = { Icon(Icons.Outlined.FindInPage, null) })
@@ -745,6 +771,7 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
             confirmButton = { TextButton({ readText = null }) { Text("Close") } })
     }
     if (jumpOpen && count > 0) JumpDialog(count, unit, { jumpOpen = false }) { go(it) }
+    studyAsk?.let { (a, b, t) -> MakeStudyDialog(vm, book, a, b, t) { studyAsk = null } }
     if (exportOpen) ExportDialog(vm, book, count, current, { exportOpen = false }) { pages, withNotes ->
         exportOpen = false
         saveJob.value = pages to withNotes
@@ -1057,7 +1084,7 @@ private fun AnnotationDock(vm: MainVM, tool: Tool, onTool: (Tool) -> Unit, color
 @Composable
 private fun ReaderPanel(vm: MainVM, book: Book, doc: Doc, annots: List<Annot>, bookmarks: List<Bookmark>, current: Int,
                         onGo: (Int) -> Unit, onClose: () -> Unit, onDeleteAnnot: (Annot) -> Unit,
-                        onDeleteBookmark: (Bookmark) -> Unit, onNote: (Annot) -> Unit) {
+                        onDeleteBookmark: (Bookmark) -> Unit, onNote: (Annot) -> Unit, onStudy: (Int, Int, String) -> Unit = { _, _, _ -> }) {
     BackHandler(onBack = onClose)
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1113,8 +1140,9 @@ private fun ReaderPanel(vm: MainVM, book: Book, doc: Doc, annots: List<Annot>, b
                                     TextButton({ editing = !editing }) { Text(if (editing) "Done" else "Edit") }
                                 }
                             }
-                            items(chapters) { c ->
+                            itemsIndexed(chapters) { k, c ->
                                 ContentRow(c.title, c.page, 0, unit, { onGo(c.page) },
+                                    onLong = { onStudy(c.page, ((chapters.getOrNull(k + 1)?.page ?: (c.page + 10)) - 1).coerceIn(c.page, minOf(c.page + 59, doc.count)), c.title) },
                                     trailing = if (editing) ({
                                         IconButton({ chapters.remove(c); scope.launch(Dispatchers.IO) { vm.deleteChapter(c.id) } }) {
                                             Icon(Icons.Outlined.Delete, "Delete chapter", tint = MaterialTheme.colorScheme.error)
@@ -1129,7 +1157,16 @@ private fun ReaderPanel(vm: MainVM, book: Book, doc: Doc, annots: List<Annot>, b
                                 Text(if (doc is PdfDoc) "Book's contents" else "Sections", Modifier.padding(16.dp, 12.dp, 16.dp, 4.dp),
                                     style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            items(o) { (p, t, depth) -> ContentRow(t, p, depth, unit, { onGo(p) }) }
+                            item {
+                                Text("Tip: press and hold a chapter to make a quiz or flashcards from it.", Modifier.padding(16.dp, 0.dp, 16.dp, 6.dp),
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            itemsIndexed(o) { k, (p, t, depth) ->
+                                ContentRow(t, p, depth, unit, { onGo(p) }, onLong = {
+                                    val next = o.drop(k + 1).firstOrNull { it.third <= depth && it.first > p }?.first
+                                    onStudy(p, ((next ?: (p + 10)) - 1).coerceIn(p, minOf(p + 59, doc.count)), t)
+                                })
+                            }
                         } else if (chapters.isEmpty()) item {
                             EmptyState(Icons.AutoMirrored.Outlined.Toc, "No contents list in this PDF",
                                 "Tap Auto-create to build chapters (the AI model makes them more accurate), or add your own with Add chapter.")
@@ -1214,8 +1251,9 @@ private fun ReaderPanel(vm: MainVM, book: Book, doc: Doc, annots: List<Annot>, b
 
 /** A contents line: indented by level, page pill on the right. */
 @Composable
-private fun ContentRow(title: String, page: Int, depth: Int, unit: String, onClick: () -> Unit, trailing: (@Composable () -> Unit)? = null) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = (16 + depth * 18).dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+private fun ContentRow(title: String, page: Int, depth: Int, unit: String, onClick: () -> Unit, trailing: (@Composable () -> Unit)? = null,
+                       onLong: (() -> Unit)? = null) {
+    Row(Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLong).padding(start = (16 + depth * 18).dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
             style = if (depth == 0) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodyMedium,

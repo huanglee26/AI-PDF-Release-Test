@@ -2,7 +2,7 @@
 
 Each step is built, tested on a real phone and PC, and released before the next one starts.
 
-## v1.1 — Reader upgrade (this release)
+## v1.1 — Reader upgrade
 - **Read | Edit** switch in the reader
 - Select text on PDF pages: Copy, Highlight, Note, Ask AI, Find in book
 - Tap links, and references like "Table 765.3" or "Fig. 2", to jump there, with a Back button
@@ -13,7 +13,14 @@ Each step is built, tested on a real phone and PC, and released before the next 
 - Windows: works on PCs without a graphics card, shows which models fit the PC, and says so plainly when a model can't run
 - Step-by-step guide and per-model requirements in the README
 
-## v1.2 — Pen toolbar
+## v1.2 — Study (this release)
+- **Quiz** (multiple choice, true/false, case-based; basic, medium or board-exam level) and **Flashcards** made by the AI from a chapter, a page range or a topic
+- Only questions and cards whose answer is found on their page are kept; each links to its page
+- Score, retry wrong ones; flashcards with spaced review (Again / Hard / Good / Easy)
+- Edit, delete, add your own; export for Anki or as a printable PDF
+- 💡 Tips for better questions, clearer-question suggestions, better answer formats, and a second careful look before saying "not found"
+
+## v1.3 — Pen toolbar
 A clean toolbar with similar tools grouped. Tap a tool to use it; tap it again for its options.
 
 | Button | What's inside |
@@ -31,14 +38,14 @@ Toolbar settings:
 - Choose which tools show and in what order
 - Collapse it to one pen button, or hide it
 
-## v1.3 — Notebooks
+## v1.4 — Notebooks
 - Separate notebooks for each topic, each with pages. Paper can be lined, grid or blank.
 - Typing and handwriting on the same page
 - Opens under the book, or beside it in landscape; drag to resize, or switch to full screen
 - One notebook can link to many books: **Add to note** from an AI answer or a highlight brings in the source, like "Nelson p. 4502". Tap it to jump back to that page.
 - Export a notebook as a PDF
 
-## v1.4 — Algorithm maker
+## v1.5 — Algorithm maker
 - Flowchart shapes: start/end, step, decision diamond and note, with arrows labelled Yes and No
 - Drag to move, tap to edit, **Tidy** to arrange everything neatly
 - **AI draft:** turn a passage, an AI answer or your outline into a flowchart, then edit it
@@ -46,9 +53,9 @@ Toolbar settings:
 - Rough hand-drawn boxes and arrows snap into neat shapes
 - Export as an image or PDF, or put it into a notebook page
 
-## v1.5 — AI on your notes
+## v1.6 — AI on your notes
 - Ask questions that use your notebooks plus your books
-- Make a quiz from a notebook
+- Make a quiz or flashcards from a notebook
 
 ## Windows catch-up
 After each Android step is stable, the Windows app gets the same features. The Windows app already lags Android on these: choosing books, the number checks, AI freedom, text selection.
