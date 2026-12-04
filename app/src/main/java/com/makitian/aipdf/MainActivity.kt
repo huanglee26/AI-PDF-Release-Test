@@ -362,7 +362,7 @@ fun FigureCard(h: Hit, onOpenPage: () -> Unit) {
     if (zoom) Dialog({ zoom = false }, DialogProperties(usePlatformDefaultWidth = false)) {
         var scale by remember { mutableFloatStateOf(1f) }
         var off by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
-        val tf = rememberTransformableState { z, pan, _ -> scale = (scale * z).coerceIn(1f, 6f); off += pan }
+        val tf = rememberTransformableState { _, z, pan, _ -> scale = (scale * z).coerceIn(1f, 6f); off += pan }
         Surface(Modifier.fillMaxSize(), color = Color.Black) {
             Box(Modifier.fillMaxSize().transformable(tf), contentAlignment = Alignment.Center) {
                 Image(b.asImageBitmap(), null, Modifier.fillMaxWidth().graphicsLayer(scaleX = scale, scaleY = scale, translationX = off.x, translationY = off.y),

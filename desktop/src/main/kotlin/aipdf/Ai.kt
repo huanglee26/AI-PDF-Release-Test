@@ -5,7 +5,7 @@ import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
-import com.google.ai.edge.litertlm.Message
+import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.SamplerConfig
 import kotlinx.coroutines.delay
 import org.json.JSONArray
@@ -56,7 +56,7 @@ class LiteAi(path: String, gpu: Boolean, cacheDir: File) : Ai {
     override suspend fun generate(content: String, image: String?, onText: (String) -> Unit) {
         val sb = StringBuilder()
         engine.createConversation(ConversationConfig(samplerConfig = SamplerConfig(topK = 20, topP = 0.9, temperature = 0.2))).use { conv ->
-            val flow = if (image != null && vision) conv.sendMessageAsync(Message.of(Content.ImageFile(image), Content.Text(content)))
+            val flow = if (image != null && vision) conv.sendMessageAsync(Contents.of(Content.ImageFile(image), Content.Text(content)))
                        else conv.sendMessageAsync(content)
             flow.collect { m ->
                 val s = m.toString()

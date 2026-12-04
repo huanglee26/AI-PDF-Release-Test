@@ -13,7 +13,7 @@ dependencies {
     implementation("org.jetbrains.compose.material:material-icons-extended:1.7.3")
     implementation("org.json:json:20240303")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.10.2")
-    implementation("com.google.ai.edge.litertlm:litertlm-jvm:0.18.0")
+    implementation("com.google.ai.edge.litertlm:litertlm-jvm:0.20.1")
     implementation("org.apache.pdfbox:pdfbox:3.0.3")
     implementation("org.xerial:sqlite-jdbc:3.46.1.3")
     implementation("org.jsoup:jsoup:1.18.1")

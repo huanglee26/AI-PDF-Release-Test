@@ -15,7 +15,7 @@ jobs:
       - uses: actions/setup-java@v5
         with: { distribution: temurin, java-version: 21 }
       - uses: gradle/actions/setup-gradle@v5
-        with: { gradle-version: "8.14.3" }
+        with: { gradle-version: "9.9.3" }
       - name: Bundle the big-model engine (llama.cpp, Vulkan GPU build)
         shell: bash
         env: { GH_TOKEN: "${{ github.token }}" }
