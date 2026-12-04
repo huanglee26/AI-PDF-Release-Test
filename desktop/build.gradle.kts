@@ -19,7 +19,7 @@ dependencies {
     implementation("org.jsoup:jsoup:1.18.1")
 }
 
-kotlin { jvmToolchain(21) }
+kotlin { jvmToolchain(25) }
 
 compose.desktop {
     application {
