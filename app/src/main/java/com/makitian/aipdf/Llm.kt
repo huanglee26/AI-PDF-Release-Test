@@ -3,7 +3,7 @@ package com.makitian.aipdf
 import android.content.Context
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Content
-import com.google.ai.edge.litertlm.Message
+import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.Engine
@@ -53,9 +53,7 @@ class Llm(private val ctx: Context) {
         var looped = false
         lm?.let { engine ->
             engine.createConversation(ConversationConfig(samplerConfig = SamplerConfig(topK = 20, topP = 0.9, temperature = temp ?: temperature))).use { conv ->
-                // Message.of is marked old in 0.18; its replacement arrives with the newer LiteRT-LM (build tools upgrade)
-                @Suppress("DEPRECATION")
-                val flow = if (image != null && vision) conv.sendMessageAsync(Message.of(Content.ImageFile(image), Content.Text(content)))
+                val flow = if (image != null && vision) conv.sendMessageAsync(Contents.of(Content.ImageFile(image), Content.Text(content)))
                            else conv.sendMessageAsync(content)
                 try {
                     flow.collect { m ->

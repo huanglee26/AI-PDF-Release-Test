@@ -11,10 +11,10 @@ jobs:
   build:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
         with: { distribution: temurin, java-version: 21 }
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v5
         with: { gradle-version: "8.14.3" }
       - name: Bundle the big-model engine (llama.cpp, Vulkan GPU build)
         shell: bash
@@ -37,7 +37,7 @@ jobs:
         run: gradle createDistributable --no-daemon --stacktrace
       # ---------- check the built app really works on Windows ----------
       - name: Cache the test model
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with: { path: testmodel, key: gemma-4-E2B-it-litertlm-v1 }
       - name: Get the test model (Gemma 4 E2B)
         shell: bash
@@ -71,13 +71,13 @@ jobs:
           [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
           $bmp.Save("window.png")
           if ($p.HasExited) { Write-Host "The app closed by itself (exit $($p.ExitCode))"; exit 1 } else { Write-Host "The app is running"; Stop-Process -Id $p.Id -Force }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with: { name: window-picture, path: window.png, if-no-files-found: ignore }
       - name: Zip it
         shell: pwsh
         run: Compress-Archive -Path desktop/build/compose/binaries/main/app/AI-PDF -DestinationPath AI-PDF-Windows.zip
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with: { name: AI-PDF-Windows, path: AI-PDF-Windows.zip }
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/')

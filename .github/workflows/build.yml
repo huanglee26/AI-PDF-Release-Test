@@ -14,7 +14,7 @@ jobs:
       - uses: actions/setup-java@v5
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v5
-        with: { gradle-version: "8.14.3" }
+        with: { gradle-version: "9.9.3" }
       - name: Bundle the offline meaning-search model
         run: mkdir -p app/src/main/assets && curl -fsSL -o app/src/main/assets/embedder.tflite https://storage.googleapis.com/mediapipe-models/text_embedder/universal_sentence_encoder/float32/latest/universal_sentence_encoder.tflite
       - name: PDFium (Google's PDF engine) for text, bookmarks and page copying
