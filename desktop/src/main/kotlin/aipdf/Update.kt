@@ -19,9 +19,9 @@ const val APP_VERSION = "1.1"
 object Updater {
     const val REPO = "huanglee26/AI-PDF-Release-Test"
     const val PAGE = "https://github.com/$REPO/releases/latest"
-    /** The feedback form (Google Forms). Until it's set, feedback goes to the project's GitHub issues page. */
-    const val FEEDBACK_FORM = "https://docs.google.com/forms/d/e/1FAIpQLSeqkC4sb0wyZAkNi0Oo3BhsizEELIqCAm_yjfWHLI5KZp2Y4w/viewform"
-    val feedbackUrl get() = FEEDBACK_FORM.ifBlank { "https://github.com/$REPO/issues/new" }
+    /** The AI-PDF feedback form (Google Forms); the device and app version are filled in for the person. */
+    const val FEEDBACK_FORM = "https://docs.google.com/forms/d/e/1FAIpQLSdJnarJwqMfAKc4zhHpwU4zHAise159c4BLt56oqfTD4KiBWw/viewform"
+    val feedbackUrl get() = "$FEEDBACK_FORM?usp=pp_url&entry.883836155=Windows+PC&entry.1315589326=$APP_VERSION"
     private val http = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).connectTimeout(Duration.ofSeconds(15)).build()
 
     data class Release(val tag: String, val notes: String, val zipUrl: String?, val page: String)

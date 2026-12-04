@@ -19,11 +19,15 @@ import java.net.URL
 object Updater {
     const val REPO = "huanglee26/AI-PDF-Release-Test"
     const val PAGE = "https://github.com/$REPO/releases/latest"
-    /** The feedback form (Google Forms). Until it's set, feedback goes to the project's GitHub issues page. */
-    const val FEEDBACK_FORM = "https://docs.google.com/forms/d/e/1FAIpQLSeqkC4sb0wyZAkNi0Oo3BhsizEELIqCAm_yjfWHLI5KZp2Y4w/viewform"
-    val feedbackUrl get() = FEEDBACK_FORM.ifBlank { "https://github.com/$REPO/issues/new" }
+    /** The AI-PDF feedback form (Google Forms); the device and app version are filled in for the person. */
+    const val FEEDBACK_FORM = "https://docs.google.com/forms/d/e/1FAIpQLSdJnarJwqMfAKc4zhHpwU4zHAise159c4BLt56oqfTD4KiBWw/viewform"
+    fun feedbackUrl(ctx: Context): String {
+        val tablet = ctx.resources.configuration.smallestScreenWidthDp >= 600
+        return FEEDBACK_FORM + "?usp=pp_url&entry.883836155=" + Uri.encode(if (tablet) "Android tablet" else "Android phone") +
+            "&entry.1315589326=" + Uri.encode(current(ctx))
+    }
     fun openFeedback(ctx: Context) = runCatching {
-        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(feedbackUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(feedbackUrl(ctx))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     data class Release(val tag: String, val name: String, val notes: String, val apkUrl: String?, val page: String)

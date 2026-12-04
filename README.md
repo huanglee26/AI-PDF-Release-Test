@@ -143,7 +143,7 @@ Open a book from the **Library** tab. At the top there's a **Read | Edit** switc
 
 ## Feedback
 
-Found a problem, or have an idea? In the app, tap **☰ menu → Send feedback** (on Windows: **Settings → Send feedback**), or use [this form](https://docs.google.com/forms/d/e/1FAIpQLSeqkC4sb0wyZAkNi0Oo3BhsizEELIqCAm_yjfWHLI5KZp2Y4w/viewform).
+Found a problem, or have an idea? In the app, tap **☰ menu → Send feedback** (on Windows: **Settings → Send feedback**), or use [this form](https://docs.google.com/forms/d/e/1FAIpQLSdJnarJwqMfAKc4zhHpwU4zHAise159c4BLt56oqfTD4KiBWw/viewform).
 
 ## What's coming
 
