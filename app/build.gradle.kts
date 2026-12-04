@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "com.makitian.aipdf"
-    compileSdk = 37
+    compileSdk { version = release(37) { minorApiLevel = 2 } }
     defaultConfig {
         applicationId = "com.makitian.aipdf"
         minSdk = 26
