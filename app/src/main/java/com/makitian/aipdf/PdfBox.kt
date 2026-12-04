@@ -33,8 +33,13 @@ object PdfBox {
     private var key: String? = null
     private var cur: Opened? = null
 
+    /** Above this size PDFBox isn't used in the app itself: it holds the book's structure in the app's memory. */
+    private const val MAX_SHARED = 120L shl 20
+
     /** One shared, read-only document for the reader (highlights, selections, contents). */
     fun <T> shared(ctx: Context, uri: Uri, block: (PDDocument) -> T): T = synchronized(lock) {
+        val size = runCatching { ctx.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } }.getOrNull() ?: -1L
+        check(size <= MAX_SHARED) { "This book is too big for this step" }
         if (key != uri.toString() || cur == null) { cur?.close(); cur = null; cur = open(ctx, uri); key = uri.toString() }
         block(cur!!.doc)
     }

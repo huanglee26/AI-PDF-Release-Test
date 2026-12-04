@@ -108,7 +108,11 @@ object PdfTools {
     }.getOrDefault("")
 
     /** The PDF's own table of contents (bookmarks inside the file), if it has one. */
-    fun outline(ctx: Context, uri: Uri): List<Triple<Int, String, Int>> = runCatching {
+    fun outline(ctx: Context, uri: Uri): List<Triple<Int, String, Int>> =
+        // PDFium first: it reads the contents in its own memory (PDFBox ran big books like Harrison's out of memory)
+        (if (Pdfium.ok) runCatching { Pdfium.Doc(ctx, uri).use { it.outline() } }.getOrNull() else null) ?: outlineBox(ctx, uri)
+
+    private fun outlineBox(ctx: Context, uri: Uri): List<Triple<Int, String, Int>> = runCatching {
         PdfBox.shared(ctx, uri) { doc ->
             val out = ArrayList<Triple<Int, String, Int>>()
             fun walk(node: PDOutlineNode, depth: Int) {

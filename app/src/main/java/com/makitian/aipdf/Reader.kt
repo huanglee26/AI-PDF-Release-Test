@@ -341,8 +341,7 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
         val marks = withContext(Dispatchers.IO) {
             val mine = vm.chapters(book.id).map { it.page to it.title }
             val toc = when (doc) {
-                is PdfDoc -> (runCatching { if (Pdfium.ok) Pdfium.Doc(ctx, Uri.parse(book.uri)).use { it.outline() } else null }.getOrNull()
-                    ?: runCatching { PdfTools.outline(ctx, Uri.parse(book.uri)) }.getOrDefault(emptyList())).map { it.first to it.second }
+                is PdfDoc -> PdfTools.outline(ctx, Uri.parse(book.uri)).map { it.first to it.second }
                 is TextDoc -> List(doc.count) { (it + 1) to doc.title(it) }
             }
             (mine + toc).sortedBy { it.first }
