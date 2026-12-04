@@ -236,8 +236,8 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
     }
     fun lastPage(id: Long) = prefs.getInt("page_$id", 1)
     fun saveLastPage(id: Long, p: Int) = prefs.edit().putInt("page_$id", p).apply()
-    fun findInBook(id: Long, q: String, phrase: Boolean = false, whole: Boolean = false) =
-        runCatching { db.findInBook(id, q, phrase, whole) }.getOrDefault(emptyList()).also { if (q.isNotBlank()) rememberSearch(q) }
+    fun findInBook(id: Long, q: String, phrase: Boolean = false, whole: Boolean = false, record: Boolean = true) =
+        runCatching { db.findInBook(id, q, phrase, whole) }.getOrDefault(emptyList()).also { if (record && q.isNotBlank()) rememberSearch(q) }
 
     /** Recent searches inside books (this session and the last few). */
     var recentSearches by mutableStateOf(prefs.getString("recent_find", "")!!.split("\n").filter { it.isNotBlank() }); private set
@@ -598,11 +598,22 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                         reply.status = if (!compare && Llm.plans(st)) "Thinking…" else ""
                         var raw = ""
                         if (seeFig) reply.status = "Reading the figure…"
+                        // numbers are checked against the books line by line while the answer is written,
+                        // so a slipped digit is fixed on screen within a line instead of at the very end
+                        val lineFix = HashMap<String, String>()
+                        fun live(t: String): String {
+                            val cut = t.lastIndexOf('\n')
+                            if (cut < 0) return t
+                            val done = t.substring(0, cut).lines().joinToString("\n") { l ->
+                                if (l.none { it.isDigit() }) l else lineFix.getOrPut(l) { runCatching { guard(l, hits).substringBefore("\n\n_⚠️") }.getOrDefault(l) }
+                            }
+                            return done + t.substring(cut)
+                        }
                         val show: (String) -> Unit = { t ->
                             raw = t
                             val i = t.indexOf("ANSWER:")
-                            if (!compare && Llm.plans(st)) { if (i >= 0) { reply.status = ""; reply.text = t.substring(i + 7).trimStart() } }
-                            else reply.text = t
+                            if (!compare && Llm.plans(st)) { if (i >= 0) { reply.status = ""; reply.text = live(t.substring(i + 7).trimStart()) } }
+                            else reply.text = live(t)
                         }
                         val budget = Llm.budget(st) + if (Llm.plans(st)) 800 else 0
                         val looped = llm.generate(prompt, if (seeFig) figFile.path else null, maxChars = budget, onText = show)

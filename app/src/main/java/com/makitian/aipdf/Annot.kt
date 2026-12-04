@@ -24,7 +24,8 @@ import com.tom_roush.pdfbox.text.TextPosition
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Annotation types: "ink" (pen/highlighter stroke), "rect" (highlighted text area on a PDF page), "texthl" (highlight in EPUB/Word/TXT). */
+/** Annotation types: "ink" (pen/highlighter stroke), "rect" (highlighted text area on a PDF page), "hl" (highlighted text
+ * selected in reading view: one box per line), "texthl" (highlight in EPUB/Word/TXT). */
 object Ink {
     val COLORS = listOf(0xFF1E1E1E.toInt(), 0xFFD32F2F.toInt(), 0xFF1565C0.toInt(), 0xFF2E7D32.toInt(), 0xFFFFD600.toInt(), 0xFFFF6D00.toInt())
     const val HIGHLIGHT = 0xFFFFD600.toInt()
@@ -42,6 +43,13 @@ object Ink {
 
     fun rect(s: String): RectF? = runCatching { JSONArray(s).let { RectF(it.getDouble(0).toFloat(), it.getDouble(1).toFloat(), it.getDouble(2).toFloat(), it.getDouble(3).toFloat()) } }.getOrNull()
     fun rectJson(r: RectF) = JSONArray().put(r.left.toDouble()).put(r.top.toDouble()).put(r.right.toDouble()).put(r.bottom.toDouble()).toString()
+
+    fun rects(s: String): List<RectF> = runCatching {
+        val a = JSONArray(s); List(a.length() / 4) { k -> RectF(a.getDouble(k * 4).toFloat(), a.getDouble(k * 4 + 1).toFloat(), a.getDouble(k * 4 + 2).toFloat(), a.getDouble(k * 4 + 3).toFloat()) }
+    }.getOrDefault(emptyList())
+    fun rectsJson(l: List<RectF>) = JSONArray().apply { l.forEach { put(it.left.toDouble()); put(it.top.toDouble()); put(it.right.toDouble()); put(it.bottom.toDouble()) } }.toString()
+    /** The boxes of a text highlight ("rect" or "hl"), for tapping and drawing. */
+    fun boxes(a: Annot): List<RectF> = when (a.type) { "rect" -> listOfNotNull(rect(a.data)); "hl" -> rects(a.data); else -> emptyList() }
 
     fun range(s: String): IntRange? = runCatching { JSONArray(s).let { it.getInt(0) until it.getInt(1) } }.getOrNull()
     fun rangeJson(start: Int, end: Int) = JSONArray().put(start).put(end).toString()
@@ -61,10 +69,13 @@ object Ink {
         annots.forEach { a ->
             when (a.type) {
                 "ink" -> decode(a.data)?.let { stroke(it, a.color) }
-                "rect" -> rect(a.data)?.let { r ->
-                    drawRect(Color(a.color).copy(alpha = 0.35f), Offset(r.left * size.width, r.top * size.height),
-                        Size(r.width() * size.width, r.height() * size.height))
-                    if (a.note.isNotBlank()) drawCircle(Color(0xFFFF6D00), 9f * density, Offset(r.right * size.width, r.top * size.height))
+                "rect", "hl" -> {
+                    val bs = boxes(a)
+                    bs.forEach { r ->
+                        drawRect(Color(a.color).copy(alpha = 0.35f), Offset(r.left * size.width, r.top * size.height),
+                            Size(r.width() * size.width, r.height() * size.height))
+                    }
+                    bs.firstOrNull()?.let { r -> if (a.note.isNotBlank()) drawCircle(Color(0xFFFF6D00), 9f * density, Offset(r.right * size.width, r.top * size.height)) }
                 }
             }
         }
@@ -74,7 +85,7 @@ object Ink {
     /** True if the eraser path touches this annotation. */
     fun hit(a: Annot, eraser: List<Offset>, radius: Float): Boolean = when (a.type) {
         "ink" -> decode(a.data)?.pts?.any { p -> eraser.any { e -> (p - e).getDistance() < radius } } == true
-        "rect" -> rect(a.data)?.let { r -> eraser.any { r.contains(it.x, it.y) } } == true
+        "rect", "hl" -> boxes(a).any { r -> eraser.any { r.contains(it.x, it.y) } }
         else -> false
     }
 }
@@ -173,13 +184,14 @@ object PdfTools {
                                     cs.stroke()
                                     cs.restoreGraphicsState()
                                 }
-                                "rect" -> Ink.rect(a.data)?.let { r ->
+                                "rect", "hl" -> Ink.boxes(a).takeIf { it.isNotEmpty() }?.let { bs ->
                                     cs.saveGraphicsState()
                                     cs.setGraphicsStateParameters(PDExtendedGraphicsState().apply { nonStrokingAlphaConstant = 0.35f })
                                     cs.setNonStrokingColor(rgb[0], rgb[1], rgb[2])
-                                    cs.addRect(x(r.left), y(r.bottom), r.width() * box.width, r.height() * box.height)
+                                    bs.forEach { r -> cs.addRect(x(r.left), y(r.bottom), r.width() * box.width, r.height() * box.height) }
                                     cs.fill()
                                     cs.restoreGraphicsState()
+                                    val r = bs.first()
                                     if (a.note.isNotBlank()) pg.annotations.add(PDAnnotationText().apply {
                                         contents = a.note
                                         rectangle = PDRectangle(x(r.right), y(r.top) - 20f, 20f, 20f)

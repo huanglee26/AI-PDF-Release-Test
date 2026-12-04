@@ -52,7 +52,8 @@ class Llm(private val ctx: Context) {
         val sb = StringBuilder()
         var looped = false
         lm?.let { engine ->
-            engine.createConversation(ConversationConfig(samplerConfig = SamplerConfig(topK = 20, topP = 0.9, temperature = temp ?: temperature))).use { conv ->
+            // a short list of next-word choices: far fewer slipped digits ("4000" for "400"); the loop guard handles repeats
+            engine.createConversation(ConversationConfig(samplerConfig = SamplerConfig(topK = 5, topP = 0.8, temperature = temp ?: temperature))).use { conv ->
                 val flow = if (image != null && vision) conv.sendMessageAsync(Contents.of(Content.ImageFile(image), Content.Text(content)))
                            else conv.sendMessageAsync(content)
                 try {

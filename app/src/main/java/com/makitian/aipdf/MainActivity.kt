@@ -145,7 +145,7 @@ fun App(vm: MainVM) {
             }
 
             val r = reading
-            if (r != null) Reader(vm, r) { reading = null }
+            if (r != null) Reader(vm, r, onAsk = { q -> reading = null; tab = 0; vm.ask(q) }) { reading = null }
             else if (settings) SettingsScreen(vm) { settings = false }
             else {
                 // back: close the menu first, then return to Ask, then leave the app

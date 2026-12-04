@@ -19,6 +19,18 @@ object Pdfium {
     @JvmStatic private external fun nText(doc: Long, index: Int): String?
     @JvmStatic private external fun nOutline(doc: Long): String?
     @JvmStatic private external fun nExport(doc: Long, range: String?, outFd: Int): Boolean
+    @JvmStatic private external fun nChars(doc: Long, index: Int): FloatArray?
+    @JvmStatic private external fun nLinks(doc: Long, index: Int): String?
+
+    /** A page's characters in reading order with their boxes (relative 0..1, top-left origin; -1 = no box). */
+    class PageChars(val text: String, val boxes: FloatArray) {
+        val size get() = text.length
+        fun has(i: Int) = i in 0 until size && boxes[i * 4] >= 0f
+        fun left(i: Int) = boxes[i * 4]; fun top(i: Int) = boxes[i * 4 + 1]
+        fun right(i: Int) = boxes[i * 4 + 2]; fun bottom(i: Int) = boxes[i * 4 + 3]
+    }
+    /** A link on the page: to another page (from 0) or to a web address. */
+    class Link(val rect: android.graphics.RectF, val page: Int?, val uri: String?)
 
     class Doc(ctx: Context, uri: Uri) : AutoCloseable {
         private val h: Long
@@ -42,6 +54,27 @@ object Pdfium {
             val page = p[1].toIntOrNull() ?: return@mapNotNull null
             val title = p[2].trim()
             if (page < 0 || title.isEmpty()) null else Triple(page + 1, title, p[0].toIntOrNull() ?: 0)
+        }
+
+        fun chars(index: Int): PageChars {
+            val v = nChars(h, index) ?: FloatArray(0)
+            val n = v.size / 5
+            val sb = StringBuilder(n); val boxes = FloatArray(n * 4)
+            for (i in 0 until n) {
+                val code = v[i * 5].toInt()
+                sb.append(if (code in 1..0xFFFF) code.toChar() else ' ')
+                System.arraycopy(v, i * 5 + 1, boxes, i * 4, 4)
+            }
+            return PageChars(sb.toString(), boxes)
+        }
+
+        fun links(index: Int): List<Link> = (nLinks(h, index) ?: "").lines().mapNotNull { l ->
+            val p = l.split('\t', limit = 3)
+            if (p.size < 3) return@mapNotNull null
+            val n = p[0].trim().split(' ').mapNotNull { it.toFloatOrNull() }
+            if (n.size < 4) return@mapNotNull null
+            val r = android.graphics.RectF(n[0], n[1], n[2], n[3])
+            if (p[1] == "P") p[2].trim().toIntOrNull()?.let { Link(r, it, null) } else Link(r, null, p[2].trim())
         }
 
         /** Copies pages (from 1; null = all) into a new PDF on the given file descriptor. */

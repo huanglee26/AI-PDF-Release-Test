@@ -223,3 +223,93 @@ JNIEXPORT jboolean JNICALL Java_com_makitian_aipdf_Pdfium_nExport(JNIEnv* env, j
     if (r) (*env)->ReleaseStringUTFChars(env, range, r);
     return (ok && !w.err) ? JNI_TRUE : JNI_FALSE;
 }
+
+// ---- reading view: every character with its box, and the page's links ----
+
+// Relative page position (0..1, top-left origin, as the page is shown) of a point in PDF page space.
+static void to_rel(FPDF_PAGE page, double x, double y, float* rx, float* ry) {
+    int dx = 0, dy = 0;
+    FPDF_PageToDevice(page, 0, 0, 10000, 10000, 0, x, y, &dx, &dy);
+    *rx = dx / 10000.0f; *ry = dy / 10000.0f;
+}
+
+// For each character: its Unicode value, then left, top, right, bottom (relative). No box: -1s.
+JNIEXPORT jfloatArray JNICALL Java_com_makitian_aipdf_Pdfium_nChars(JNIEnv* env, jclass cls, jlong h, jint index) {
+    Doc* d = (Doc*)(intptr_t)h;
+    if (!d) return NULL;
+    jfloatArray out = NULL;
+    pthread_mutex_lock(&lock);
+    FPDF_PAGE page = FPDF_LoadPage(d->doc, index);
+    if (page) {
+        FPDF_TEXTPAGE tp = FPDFText_LoadPage(page);
+        if (tp) {
+            int n = FPDFText_CountChars(tp);
+            if (n < 0) n = 0;
+            float* v = (float*)malloc((size_t)(n * 5 + 1) * sizeof(float));
+            if (v) {
+                for (int i = 0; i < n; i++) {
+                    float* c = v + i * 5;
+                    c[0] = (float)FPDFText_GetUnicode(tp, i);
+                    double l, r, bo, t;
+                    if (FPDFText_GetCharBox(tp, i, &l, &r, &bo, &t) && r > l) {
+                        float x1, y1, x2, y2;
+                        to_rel(page, l, t, &x1, &y1); to_rel(page, r, bo, &x2, &y2);
+                        c[1] = x1 < x2 ? x1 : x2; c[2] = y1 < y2 ? y1 : y2;
+                        c[3] = x1 < x2 ? x2 : x1; c[4] = y1 < y2 ? y2 : y1;
+                    } else { c[1] = c[2] = c[3] = c[4] = -1; }
+                }
+                out = (*env)->NewFloatArray(env, n * 5);
+                if (out) (*env)->SetFloatArrayRegion(env, out, 0, n * 5, v);
+                free(v);
+            }
+            FPDFText_ClosePage(tp);
+        }
+        FPDF_ClosePage(page);
+    }
+    pthread_mutex_unlock(&lock);
+    return out;
+}
+
+// Links on a page, one per line: "left top right bottom<TAB>P<TAB>page index" or "...<TAB>U<TAB>web address".
+JNIEXPORT jstring JNICALL Java_com_makitian_aipdf_Pdfium_nLinks(JNIEnv* env, jclass cls, jlong h, jint index) {
+    Doc* d = (Doc*)(intptr_t)h;
+    if (!d) return NULL;
+    Buf b = {0};
+    pthread_mutex_lock(&lock);
+    FPDF_PAGE page = FPDF_LoadPage(d->doc, index);
+    if (page) {
+        int pos = 0; FPDF_LINK link; int count = 0;
+        while (count < 2000 && FPDFLink_Enumerate(page, &pos, &link)) {
+            count++;
+            FS_RECTF rc;
+            if (!FPDFLink_GetAnnotRect(link, &rc)) continue;
+            int target = -1; char uri[1024]; uri[0] = 0;
+            FPDF_DEST dest = FPDFLink_GetDest(d->doc, link);
+            if (dest) target = FPDFDest_GetDestPageIndex(d->doc, dest);
+            else {
+                FPDF_ACTION a = FPDFLink_GetAction(link);
+                if (a) {
+                    unsigned long t = FPDFAction_GetType(a);
+                    if (t == PDFACTION_GOTO) { FPDF_DEST ad = FPDFAction_GetDest(d->doc, a); if (ad) target = FPDFDest_GetDestPageIndex(d->doc, ad); }
+                    else if (t == PDFACTION_URI) {
+                        unsigned long len = FPDFAction_GetURIPath(d->doc, a, uri, sizeof(uri));
+                        if (len == 0 || len > sizeof(uri)) uri[0] = 0;
+                    }
+                }
+            }
+            if (target < 0 && !uri[0]) continue;
+            float x1, y1, x2, y2;
+            to_rel(page, rc.left, rc.top, &x1, &y1); to_rel(page, rc.right, rc.bottom, &x2, &y2);
+            char line[1200];
+            if (target >= 0) snprintf(line, sizeof(line), "%f %f %f %f\tP\t%d\n", x1 < x2 ? x1 : x2, y1 < y2 ? y1 : y2, x1 < x2 ? x2 : x1, y1 < y2 ? y2 : y1, target);
+            else {
+                for (char* q = uri; *q; q++) if (*q == '\t' || *q == '\n' || *q == '\r') *q = ' ';
+                snprintf(line, sizeof(line), "%f %f %f %f\tU\t%s\n", x1 < x2 ? x1 : x2, y1 < y2 ? y1 : y2, x1 < x2 ? x2 : x1, y1 < y2 ? y2 : y1, uri);
+            }
+            buf_ascii(&b, line);
+        }
+        FPDF_ClosePage(page);
+    }
+    pthread_mutex_unlock(&lock);
+    return buf_string(env, &b);
+}
