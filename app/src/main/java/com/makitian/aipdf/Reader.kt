@@ -21,6 +21,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
+import kotlin.math.exp
+import kotlin.math.abs
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
@@ -438,19 +441,57 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onClose: () -> Unit) 
                 }
             }
             val drawing = annotate && isPdf
+            // while drawing or selecting with a finger, one finger belongs to the pen, not to zoom/pan
+            val penFinger by rememberUpdatedState(drawing && (vm.fingerDraw || tool == Tool.SELECT))
+            var lastTap by remember { mutableStateOf(0L to Offset.Zero) }
             Box(Modifier.weight(1f).fillMaxWidth().clipToBounds().pointerInput(Unit) {
-                // two fingers: zoom and pan
+                // two fingers: zoom and pan. One hand: double-tap to zoom in/out, double-tap and slide up/down
+                // to zoom gradually, and one finger slides a zoomed page sideways (up/down still scrolls)
+                fun maxX() = (scale - 1f) * size.width / 2f
                 awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val second = down.uptimeMillis - lastTap.first < viewConfiguration.doubleTapTimeoutMillis &&
+                        (down.position - lastTap.second).getDistance() < 60.dp.toPx() && !penFinger
+                    var moved = false; var multi = false; var quick = false; var upAt = down.uptimeMillis
                     do {
                         val ev = awaitPointerEvent(PointerEventPass.Initial)
-                        if (ev.changes.count { it.pressed } >= 2) {
+                        val pressed = ev.changes.count { it.pressed }
+                        if (pressed >= 2) {
+                            multi = true
                             scale = (scale * ev.calculateZoom()).coerceIn(1f, 4f)
-                            val maxX = (scale - 1f) * size.width / 2f
-                            ox = (ox + ev.calculatePan().x).coerceIn(-maxX, maxX)
+                            ox = (ox + ev.calculatePan().x).coerceIn(-maxX(), maxX())
                             ev.changes.forEach { it.consume() }
+                        } else if (pressed == 1 && !multi && !penFinger) {
+                            val c = ev.changes.first { it.pressed }
+                            val d = c.position - down.position
+                            if (d.getDistance() > viewConfiguration.touchSlop) moved = true
+                            if (second && (quick || (moved && abs(d.y) > abs(d.x)))) {
+                                quick = true
+                                scale = (scale * exp((c.position.y - c.previousPosition.y) / 250f)).coerceIn(1f, 4f)
+                                ox = ox.coerceIn(-maxX(), maxX())
+                                ev.changes.forEach { it.consume() }
+                            } else if (scale > 1f) {
+                                // sideways only; not consumed, so the list still scrolls up and down
+                                ox = (ox + c.position.x - c.previousPosition.x).coerceIn(-maxX(), maxX())
+                            }
                         }
+                        ev.changes.firstOrNull()?.let { upAt = it.uptimeMillis }
                     } while (ev.changes.any { it.pressed })
+                    when {
+                        moved || multi || quick -> lastTap = 0L to Offset.Zero
+                        second -> {
+                            lastTap = 0L to Offset.Zero
+                            if (scale > 1.1f) { scale = 1f; ox = 0f }
+                            else {
+                                // zoom in around the tapped spot
+                                val s = 2.5f; scale = s
+                                ox = ((size.width / 2f - down.position.x) * (s - 1f)).coerceIn(-maxX(), maxX())
+                                val dy = (down.position.y - size.height / 2f) * (s - 1f) / s
+                                scope.launch { list.scrollBy(dy) }
+                            }
+                        }
+                        else -> lastTap = upAt to down.position
+                    }
                     if (scale < 1.05f) { scale = 1f; ox = 0f }
                 }
             }) {
