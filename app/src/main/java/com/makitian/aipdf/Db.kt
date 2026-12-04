@@ -178,7 +178,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 13) {
         .use { c -> buildList { while (c.moveToNext()) add(c.getLong(0)) } }
 
     // ---------- backup / restore of your own work (notes, highlights, bookmarks, chapters, chats, saved) ----------
-    private val BACKUP_TABLES = listOf("annots", "bookmarks", "chapters", "chats", "msgs", "saved")
+    private val BACKUP_TABLES = listOf("annots", "bookmarks", "chapters", "chats", "msgs", "saved", "decks", "study")
 
     private fun dump(sql: String): org.json.JSONArray = org.json.JSONArray().also { arr ->
         readableDatabase.rawQuery(sql, null).use { c ->
@@ -244,6 +244,16 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 13) {
             } }
             o.optJSONArray("saved")?.let { a -> for (i in 0 until a.length()) { val r = a.getJSONObject(i)
                 insert("saved", r) { it.put("sources", remapHits(r.optString("sources"))) }
+            } }
+            // quizzes and flashcards, with their review progress (books matched like above)
+            val deckMap = HashMap<Long, Long>(); val freshDecks = HashSet<Long>()
+            o.optJSONArray("decks")?.let { a -> for (i in 0 until a.length()) { val r = a.getJSONObject(i)
+                val id = insert("decks", r) { cv -> fileMap[r.optLong("file_id")]?.let { cv.put("file_id", it) } } ?: continue
+                if (id > 0) { deckMap[r.getLong("id")] = id; freshDecks += id }
+            } }
+            o.optJSONArray("study")?.let { a -> for (i in 0 until a.length()) { val r = a.getJSONObject(i)
+                val did = deckMap[r.optLong("deck_id")] ?: continue
+                if (did in freshDecks) insert("study", r) { cv -> cv.put("deck_id", did); fileMap[r.optLong("file_id")]?.let { cv.put("file_id", it) } }
             } }
             w.setTransactionSuccessful()
         } finally { w.endTransaction() }
