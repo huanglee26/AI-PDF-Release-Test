@@ -624,7 +624,7 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
                     val pageAnnots = annots.filter { it.page == page }
                     when (doc) {
                         is PdfDoc -> PdfPage(doc, i, m, mode, book, pageAnnots, drawing, tool, color, vm.fingerDraw,
-                            read = !annotate, fit = fit, part = if (spread) 0.5f else 1f, sel = sel, onSel = { sel = it }, onLink = { followLink(it) }, onRef = { followRef(it) },
+                            read = !annotate, fit = fit, part = if (spread) 0.5f else 1f, zoom = scale, sel = sel, onSel = { sel = it }, onLink = { followLink(it) }, onRef = { followRef(it) },
                             onStroke = { st -> add(Annot(0, book.id, page, "ink", Ink.encode(st.tool, st.width, st.pts), "", "", color)) },
                             onErase = { pts -> remove(pageAnnots.filter { Ink.hit(it, pts, 0.025f) }.map { it.id }) },
                             onSelect = { r ->
@@ -757,7 +757,7 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
 private fun PdfPage(
     doc: PdfDoc, i: Int, terms: List<String>?, mode: String, book: Book, pageAnnots: List<Annot>,
     drawing: Boolean, tool: Tool, color: Int, finger: Boolean,
-    read: Boolean, fit: Boolean, part: Float = 1f, sel: Sel?, onSel: (Sel?) -> Unit, onLink: (Pdfium.Link) -> Unit, onRef: (Pair<String, List<String>>) -> Unit,
+    read: Boolean, fit: Boolean, part: Float = 1f, zoom: Float = 1f, sel: Sel?, onSel: (Sel?) -> Unit, onLink: (Pdfium.Link) -> Unit, onRef: (Pair<String, List<String>>) -> Unit,
     onStroke: (Ink.Stroke) -> Unit, onErase: (List<Offset>) -> Unit, onSelect: (RectF) -> Unit, onTapNote: (Annot) -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -862,31 +862,42 @@ private fun PdfPage(
             fun at(k: Int, first: Boolean) = if (!cc.has(k)) null else Offset(if (first) cc.left(k) else cc.right(k), cc.bottom(k))
             val forward = sel.a <= sel.b
             val s0: Sel = sel
-            at(s0.a, forward)?.let { p -> SelHandle(p, box) { x, y -> TextSel.hit(cc, x, y)?.let { onSel(s0.copy(a = it)) } } }
-            at(s0.b, !forward)?.let { p -> SelHandle(p, box) { x, y -> TextSel.hit(cc, x, y)?.let { onSel(s0.copy(b = it)) } } }
+            at(s0.a, forward)?.let { p -> SelHandle(p, box, zoom) { x, y -> TextSel.hit(cc, x, y)?.let { onSel(s0.copy(a = it)) } } }
+            at(s0.b, !forward)?.let { p -> SelHandle(p, box, zoom) { x, y -> TextSel.hit(cc, x, y)?.let { onSel(s0.copy(b = it)) } } }
         }
     }
 }
 
-/** A round handle under one end of a text selection; drag it to change the selection. */
+/**
+ * A small round handle under one end of a text selection; drag it to change the selection.
+ * The pages are zoomed as a whole, so the handle is shrunk by the zoom to stay the same size on screen.
+ */
 @Composable
-private fun SelHandle(at: Offset, box: IntSize, onMove: (Float, Float) -> Unit) {
-    val r = with(LocalDensity.current) { 11.dp.toPx() }
-    val lift = with(LocalDensity.current) { 8.dp.toPx() }
+private fun SelHandle(at: Offset, box: IntSize, zoom: Float, onMove: (Float, Float) -> Unit) {
+    val z = zoom.coerceAtLeast(1f)
+    val touch = 36.dp / z           // the area that catches the finger
+    val dot = 14.dp / z             // what you see
+    val half = with(LocalDensity.current) { touch.toPx() / 2f }
+    val lift = with(LocalDensity.current) { 10.dp.toPx() / z }
     val pos = remember { mutableStateOf(Offset.Zero) }
     val start by rememberUpdatedState(Offset(at.x * box.width, at.y * box.height))
     val size by rememberUpdatedState(box)
     val move by rememberUpdatedState(onMove)
-    Box(Modifier.offset { IntOffset((at.x * box.width - r).roundToInt(), (at.y * box.height).roundToInt()) }
-        .size(22.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary)
+    val liftNow by rememberUpdatedState(lift)
+    Box(Modifier.offset { IntOffset((at.x * box.width - half).roundToInt(), (at.y * box.height).roundToInt()) }
+        .size(touch)
         .pointerInput(Unit) {
             detectDragGestures(onDragStart = { pos.value = start }) { ch, d ->
                 ch.consume()
                 pos.value += d
                 val sz = size
-                if (sz.width > 0 && sz.height > 0) move(pos.value.x / sz.width, (pos.value.y - lift) / sz.height)
+                if (sz.width > 0 && sz.height > 0) move(pos.value.x / sz.width, (pos.value.y - liftNow) / sz.height)
             }
-        })
+        }) {
+        // a thin stem up to the text, then the dot
+        Box(Modifier.align(Alignment.TopCenter).width(2.dp / z).height(dot / 2).background(MaterialTheme.colorScheme.primary))
+        Box(Modifier.align(Alignment.TopCenter).padding(top = dot / 3).size(dot).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
+    }
 }
 
 /** What to do with selected text: copy, highlight, add a note, ask the AI, or find it in the book. */
