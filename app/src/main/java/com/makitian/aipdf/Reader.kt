@@ -125,12 +125,16 @@ class PdfDoc(ctx: Context, private val uri: Uri) : Doc {
         if (!pdfiumTried) { pdfiumTried = true; pdfium = if (Pdfium.ok) runCatching { Pdfium.Doc(app, uri) }.getOrNull() else null }
         return pdfium
     }
-    @Synchronized fun chars(i: Int): Pdfium.PageChars? = if (closed) null else chars.get(i)
-        ?: runCatching { pdfium()?.chars(i) }.getOrNull()?.also { chars.put(i, it) }
-    @Synchronized fun links(i: Int): List<Pdfium.Link> = if (closed) emptyList() else links.get(i)
-        ?: (runCatching { pdfium()?.links(i) }.getOrNull() ?: emptyList()).also { links.put(i, it) }
+    // its own lock: reading letters and links never makes page drawing wait (PDFium has its own lock inside)
+    private val textLock = Any()
+    fun chars(i: Int): Pdfium.PageChars? = synchronized(textLock) {
+        if (closed) null else chars.get(i) ?: runCatching { pdfium()?.chars(i) }.getOrNull()?.also { chars.put(i, it) }
+    }
+    fun links(i: Int): List<Pdfium.Link> = synchronized(textLock) {
+        if (closed) emptyList() else links.get(i) ?: (runCatching { pdfium()?.links(i) }.getOrNull() ?: emptyList()).also { links.put(i, it) }
+    }
     private val r = PdfRenderer(fd)
-    private var closed = false
+    @Volatile private var closed = false
     private val sizes = HashMap<Int, Float>()
     override val count = r.pageCount
 
@@ -165,7 +169,10 @@ class PdfDoc(ctx: Context, private val uri: Uri) : Doc {
         return runCatching { NativeText.textIn(r, i, rel) }.getOrNull()
     }
 
-    @Synchronized override fun close() { if (!closed) { closed = true; r.close(); fd.close(); runCatching { pdfium?.close() } } }
+    override fun close() {
+        synchronized(this) { if (closed) return; closed = true; r.close(); fd.close() }
+        synchronized(textLock) { runCatching { pdfium?.close() } }
+    }
 }
 
 class TextDoc(val sections: List<CharSequence>) : Doc {
@@ -210,7 +217,7 @@ fun Reader(vm: MainVM, req: ReadReq, onAsk: (String) -> Unit = {}, onClose: () -
     val res by produceState<Result<Doc>?>(null, req.book.id) {
         val r = withContext(Dispatchers.IO) { runCatching { openDoc(ctx, req.book) } }
         value = r
-        awaitDispose { r.getOrNull()?.close() }
+        awaitDispose { r.getOrNull()?.let { d -> Thread { runCatching { d.close() } }.start() } }
     }
     val doc = res?.getOrNull()
     if (doc == null) {
@@ -617,7 +624,7 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
                     val pageAnnots = annots.filter { it.page == page }
                     when (doc) {
                         is PdfDoc -> PdfPage(doc, i, m, mode, book, pageAnnots, drawing, tool, color, vm.fingerDraw,
-                            read = !annotate, fit = fit, sel = sel, onSel = { sel = it }, onLink = { followLink(it) }, onRef = { followRef(it) },
+                            read = !annotate, fit = fit, part = if (spread) 0.5f else 1f, sel = sel, onSel = { sel = it }, onLink = { followLink(it) }, onRef = { followRef(it) },
                             onStroke = { st -> add(Annot(0, book.id, page, "ink", Ink.encode(st.tool, st.width, st.pts), "", "", color)) },
                             onErase = { pts -> remove(pageAnnots.filter { Ink.hit(it, pts, 0.025f) }.map { it.id }) },
                             onSelect = { r ->
@@ -645,7 +652,7 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
                     }
                 }
                 val zoomed = Modifier.fillMaxSize().graphicsLayer(scaleX = scale, scaleY = scale, translationX = ox)
-                if (flip) HorizontalPager(pager, zoomed, beyondViewportPageCount = 1,
+                if (flip) HorizontalPager(pager, zoomed, beyondViewportPageCount = if (spread) 0 else 1,
                     userScrollEnabled = scale <= 1f && !(drawing && (vm.fingerDraw || tool == Tool.SELECT))) { k ->
                     // a whole page fits the screen; text books scroll within their section
                     if (isPdf) Box(Modifier.fillMaxSize().padding(4.dp), contentAlignment = Alignment.Center) { slotView(k, true) }
@@ -750,11 +757,12 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
 private fun PdfPage(
     doc: PdfDoc, i: Int, terms: List<String>?, mode: String, book: Book, pageAnnots: List<Annot>,
     drawing: Boolean, tool: Tool, color: Int, finger: Boolean,
-    read: Boolean, fit: Boolean, sel: Sel?, onSel: (Sel?) -> Unit, onLink: (Pdfium.Link) -> Unit, onRef: (Pair<String, List<String>>) -> Unit,
+    read: Boolean, fit: Boolean, part: Float = 1f, sel: Sel?, onSel: (Sel?) -> Unit, onLink: (Pdfium.Link) -> Unit, onRef: (Pair<String, List<String>>) -> Unit,
     onStroke: (Ink.Stroke) -> Unit, onErase: (List<Offset>) -> Unit, onSelect: (RectF) -> Unit, onTapNote: (Annot) -> Unit,
 ) {
     val ctx = LocalContext.current
-    val w = with(LocalDensity.current) { (LocalConfiguration.current.screenWidthDp.dp.toPx() * 1.3f).toInt().coerceIn(600, 1800) }
+    // drawn a little sharper than the screen; half as wide when two pages share the screen
+    val w = with(LocalDensity.current) { (LocalConfiguration.current.screenWidthDp.dp.toPx() * 1.3f * part).toInt().coerceIn(500, 1800) }
     val aspect by produceState(1.414f, i) { value = withContext(Dispatchers.IO) { doc.aspect(i) } }
     val bmp by produceState<Bitmap?>(doc.cached(i, w), i, terms) {
         // a quick low-detail page first while scrolling fast, then the sharp one
