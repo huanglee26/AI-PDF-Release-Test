@@ -129,14 +129,13 @@ fun App(vm: MainVM) {
             }
             // a newer version on the releases page: offer it (checked at most once a day; can be turned off in Settings)
             LaunchedEffect(Unit) { vm.checkUpdate(false) }
-            var updateAsk by remember { mutableStateOf(true) }
             vm.update?.let { up ->
-                if (updateAsk && !settings) AlertDialog(onDismissRequest = { updateAsk = false },
+                if (vm.updatePopup && !settings) AlertDialog(onDismissRequest = { vm.updatePopup = false },
                     title = { Text("New version: AI-PDF ${up.tag}") },
                     text = {
                         Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
-                            Text("You have ${Updater.current(LocalContext.current)}. Updating keeps your books, notes and AI model.",
-                                style = MaterialTheme.typography.bodyMedium)
+                            Text("You have ${Updater.current(LocalContext.current)}. Updating keeps your books, notes and AI model. " +
+                                "If you choose Not now, you can update later in Settings → Updates.", style = MaterialTheme.typography.bodyMedium)
                             if (up.notes.isNotBlank()) {
                                 Spacer(Modifier.height(8.dp))
                                 Text("What's new", style = MaterialTheme.typography.titleSmall)
@@ -144,13 +143,8 @@ fun App(vm: MainVM) {
                             }
                         }
                     },
-                    confirmButton = { TextButton({ updateAsk = false; vm.installUpdate(up) }) { Text("Update") } },
-                    dismissButton = {
-                        Row {
-                            TextButton({ updateAsk = false; vm.skipUpdate(up) }) { Text("Skip this version") }
-                            TextButton({ updateAsk = false }) { Text("Later") }
-                        }
-                    })
+                    confirmButton = { TextButton({ vm.updatePopup = false; vm.installUpdate(up) }) { Text("Download") } },
+                    dismissButton = { TextButton({ vm.updatePopup = false }) { Text("Not now") } })
             }
             // after a crash: offer to share what happened
             var report by remember { mutableStateOf<String?>(null) }

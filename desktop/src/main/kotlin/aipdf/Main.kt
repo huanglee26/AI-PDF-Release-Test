@@ -112,7 +112,7 @@ class AppState(private val scope: CoroutineScope) {
     var update by mutableStateOf<Updater.Release?>(null)
     var updateStatus by mutableStateOf<String?>(null); private set
     var updating by mutableStateOf(false); private set
-    fun setAutoUpdate(on: Boolean) { autoUpdate = on; prefs.putBoolean("autoupdate", on) }
+    fun changeAutoUpdate(on: Boolean) { autoUpdate = on; prefs.putBoolean("autoupdate", on) }
     fun checkUpdate(manual: Boolean) {
         val now = System.currentTimeMillis()
         if (!manual && (!autoUpdate || now - prefs.getLong("updatecheck", 0) < 20 * 3600_000L)) return
@@ -122,12 +122,16 @@ class AppState(private val scope: CoroutineScope) {
             prefs.putLong("updatecheck", now)
             when {
                 r == null -> if (manual) updateStatus = "Couldn't check for updates. Are you online?"
-                Updater.newer(r.tag) && (manual || prefs.get("skipupdate", null) != r.tag) -> { update = r; updateStatus = null }
+                Updater.newer(r.tag) -> {
+                    update = r; updateStatus = null
+                    // ask once per version; after that it waits quietly in Settings
+                    if (!manual && prefs.get("updateasked", null) != r.tag) { updatePopup = true; prefs.put("updateasked", r.tag) }
+                }
                 else -> if (manual) updateStatus = "You have the newest version ($APP_VERSION)."
             }
         }
     }
-    fun skipUpdate(r: Updater.Release) { prefs.put("skipupdate", r.tag); update = null }
+    var updatePopup by mutableStateOf(false)
     /** Downloads the new version, then closes the app; a small script swaps the files and starts it again. */
     fun installUpdate(r: Updater.Release, exit: () -> Unit) {
         if (updating) return
@@ -560,26 +564,21 @@ fun App(s: AppState) {
             var tab by remember { mutableIntStateOf(0) }
             var reading by remember { mutableStateOf<ReadReq?>(null) }
             // a newer version on the releases page (checked at most once a day; can be turned off in Settings)
-            var updateAsk by remember { mutableStateOf(true) }
             s.update?.let { up ->
-                if (updateAsk && !s.updating) AlertDialog(onDismissRequest = { updateAsk = false },
+                if (s.updatePopup && !s.updating) AlertDialog(onDismissRequest = { s.updatePopup = false },
                     title = { Text("New version: AI-PDF ${up.tag}") },
                     text = {
                         Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
-                            Text("You have $APP_VERSION. AI-PDF downloads the update, closes, and opens again. Your books, notes and AI model stay.")
+                            Text("You have $APP_VERSION. AI-PDF downloads the update, closes, and opens again. Your books, notes and AI model stay. " +
+                                "If you choose Not now, you can update later in Settings.")
                             if (up.notes.isNotBlank()) {
                                 Spacer(Modifier.height(8.dp)); Text("What's new", style = MaterialTheme.typography.titleSmall)
                                 Text(up.notes.replace(Regex("[*#`]"), "").take(1500), style = MaterialTheme.typography.bodySmall)
                             }
                         }
                     },
-                    confirmButton = { TextButton({ updateAsk = false; s.installUpdate(up) { kotlin.system.exitProcess(0) } }) { Text("Update now") } },
-                    dismissButton = {
-                        Row {
-                            TextButton({ updateAsk = false; s.skipUpdate(up) }) { Text("Skip this version") }
-                            TextButton({ updateAsk = false }) { Text("Later") }
-                        }
-                    })
+                    confirmButton = { TextButton({ s.updatePopup = false; s.installUpdate(up) { kotlin.system.exitProcess(0) } }) { Text("Download and update") } },
+                    dismissButton = { TextButton({ s.updatePopup = false }) { Text("Not now") } })
             }
             if (s.updating) s.updateStatus?.let { st ->
                 AlertDialog(onDismissRequest = {}, title = { Text("Updating AI-PDF") }, text = { Text(st) }, confirmButton = {})
@@ -930,7 +929,7 @@ fun SettingsScreen(s: AppState) {
                 Text("Once a day, from the app's GitHub releases page. Nothing about you or your books is sent.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Switch(s.autoUpdate, { s.setAutoUpdate(it) })
+            Switch(s.autoUpdate, { s.changeAutoUpdate(it) })
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedButton({ s.checkUpdate(true) }, enabled = !s.updating) { Text("Check now") }

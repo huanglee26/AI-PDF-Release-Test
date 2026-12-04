@@ -241,7 +241,7 @@ fun SettingsScreen(vm: MainVM, onClose: () -> Unit) {
                     Text("Once a day, from the app's GitHub releases page. Nothing about you or your books is sent.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Switch(vm.autoUpdate, { vm.setAutoUpdate(it) })
+                Switch(vm.autoUpdate, { vm.changeAutoUpdate(it) })
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedButton({ vm.checkUpdate(true) }) { Text("Check now") }

@@ -46,7 +46,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
     var update by mutableStateOf<Updater.Release?>(null)
     var updateStatus by mutableStateOf<String?>(null); private set
     private var updateFile: File? = null
-    fun setAutoUpdate(on: Boolean) { autoUpdate = on; prefs.edit().putBoolean("autoupdate", on).apply() }
+    fun changeAutoUpdate(on: Boolean) { autoUpdate = on; prefs.edit().putBoolean("autoupdate", on).apply() }
     /** On start (at most once a day, if allowed) or when "Check now" is tapped. */
     fun checkUpdate(manual: Boolean) = viewModelScope.launch {
         val now = System.currentTimeMillis()
@@ -57,11 +57,15 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
         val cur = Updater.current(app)
         when {
             r == null -> if (manual) updateStatus = "Couldn't check for updates. Are you online?"
-            Updater.newer(r.tag, cur) && (manual || prefs.getString("skipupdate", null) != r.tag) -> { update = r; updateStatus = null }
+            Updater.newer(r.tag, cur) -> {
+                update = r; updateStatus = null
+                // ask once per version; after that it waits quietly in Settings → Updates
+                if (!manual && prefs.getString("updateasked", null) != r.tag) { updatePopup = true; prefs.edit().putString("updateasked", r.tag).apply() }
+            }
             else -> if (manual) updateStatus = "You have the newest version ($cur)."
         }
     }
-    fun skipUpdate(r: Updater.Release) { prefs.edit().putString("skipupdate", r.tag).apply(); update = null }
+    var updatePopup by mutableStateOf(false)
     fun installUpdate(r: Updater.Release) = viewModelScope.launch {
         if (r.apkUrl == null) {
             runCatching { app.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(r.page)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
