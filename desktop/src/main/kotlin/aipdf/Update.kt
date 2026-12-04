@@ -20,7 +20,7 @@ object Updater {
     const val REPO = "huanglee26/AI-PDF-Release-Test"
     const val PAGE = "https://github.com/$REPO/releases/latest"
     /** The feedback form (Google Forms). Until it's set, feedback goes to the project's GitHub issues page. */
-    const val FEEDBACK_FORM = ""
+    const val FEEDBACK_FORM = "https://docs.google.com/forms/d/e/1FAIpQLSeqkC4sb0wyZAkNi0Oo3BhsizEELIqCAm_yjfWHLI5KZp2Y4w/viewform"
     val feedbackUrl get() = FEEDBACK_FORM.ifBlank { "https://github.com/$REPO/issues/new" }
     private val http = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).connectTimeout(Duration.ofSeconds(15)).build()
 
