@@ -112,6 +112,7 @@ fun StudyList(vm: MainVM, modifier: Modifier = Modifier) {
 }
 
 /** Choose what to make from a chapter or page range: quiz or flashcards, kind of question, level and how many. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MakeStudyDialog(vm: MainVM, book: Book, from: Int, to: Int, title: String, onDismiss: () -> Unit) {
     var kind by remember { mutableStateOf("quiz") }
@@ -139,13 +140,13 @@ fun MakeStudyDialog(vm: MainVM, book: Book, from: Int, to: Int, title: String, o
                 }
                 if (kind == "quiz") {
                     Text("Kind of question", style = MaterialTheme.typography.labelLarge)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("mcq" to "Multiple choice", "tf" to "True / false", "case" to "Cases").forEach { (k, l) ->
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("mcq" to "Multiple choice", "tf" to "True / false", "case" to "Case-based").forEach { (k, l) ->
                             FilterChip(type == k, { type = k }, { Text(l, maxLines = 1) })
                         }
                     }
                     Text("Level", style = MaterialTheme.typography.labelLarge)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("easy" to "Basic", "medium" to "Medium", "hard" to "Board exam").forEach { (k, l) ->
                             FilterChip(level == k, { level = k }, { Text(l, maxLines = 1) })
                         }

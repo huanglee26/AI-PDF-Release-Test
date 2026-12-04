@@ -410,11 +410,13 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
                     // Read: select and copy text, tap links. Edit: pens and highlighters.
                     if (isPdf) SingleChoiceSegmentedButtonRow(Modifier.padding(horizontal = 2.dp)) {
                         SegmentedButton(!annotate, { annotate = false }, SegmentedButtonDefaults.itemShape(0, 2),
-                            icon = {}, contentPadding = PaddingValues(horizontal = 10.dp)) { Text("Read", maxLines = 1) }
+                            icon = {}, contentPadding = PaddingValues(horizontal = 12.dp)) { Text("Read", maxLines = 1, style = MaterialTheme.typography.labelLarge) }
                         SegmentedButton(annotate, { annotate = true }, SegmentedButtonDefaults.itemShape(1, 2),
-                            icon = {}, contentPadding = PaddingValues(horizontal = 10.dp)) { Text("Edit", maxLines = 1) }
+                            icon = {}, contentPadding = PaddingValues(horizontal = 12.dp)) { Text("Edit", maxLines = 1, style = MaterialTheme.typography.labelLarge) }
                     }
-                    IconButton({ panelOpen = true }) { Icon(Icons.AutoMirrored.Outlined.Toc, "Contents, pages, bookmarks and notes") }
+            }
+            val toc: @Composable () -> Unit = {
+                IconButton({ panelOpen = true }) { Icon(Icons.AutoMirrored.Outlined.Toc, "Contents, pages, bookmarks and notes") }
             }
             val menus: @Composable () -> Unit = {
                         Box {
@@ -476,7 +478,7 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
                     title = { Text(book.name, maxLines = if (land) 1 else 2, overflow = TextOverflow.Ellipsis,
                         style = if (land) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium) },
                     navigationIcon = { IconButton(onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
-                    actions = { if (land) { pill(); Spacer(Modifier.width(4.dp)); quick() }; menus() })
+                    actions = { if (land) { pill(); Spacer(Modifier.width(4.dp)); quick() }; toc(); menus() })
                 if (!land) Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     pill()
                     Spacer(Modifier.weight(1f))
