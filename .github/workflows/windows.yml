@@ -35,6 +35,45 @@ jobs:
       - name: Build the Windows app
         working-directory: desktop
         run: gradle createDistributable --no-daemon --stacktrace
+      # ---------- check the built app really works on Windows ----------
+      - name: Cache the test model
+        uses: actions/cache@v4
+        with: { path: testmodel, key: gemma-4-E2B-it-litertlm-v1 }
+      - name: Get the test model (Gemma 4 E2B)
+        shell: bash
+        run: |
+          mkdir -p testmodel
+          [ -s testmodel/gemma-4-E2B-it.litertlm ] || curl -L --fail --retry 3 -s -o testmodel/gemma-4-E2B-it.litertlm \
+            "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm?download=true"
+          ls -la testmodel
+      - name: Self-test (library, search, reader, folder picker script, AI answer)
+        shell: pwsh
+        run: |
+          $exe = Resolve-Path "desktop/build/compose/binaries/main/app/AI-PDF/AI-PDF.exe"
+          $work = Join-Path $env:RUNNER_TEMP "selftest"
+          $model = Resolve-Path "testmodel/gemma-4-E2B-it.litertlm"
+          $p = Start-Process -FilePath $exe -ArgumentList "--self-test", "`"$work`"", "`"$model`"" -PassThru
+          if (-not $p.WaitForExit(1800000)) { Stop-Process -Id $p.Id -Force; Write-Host "Self-test timed out" }
+          Get-Content (Join-Path $work "selftest.log") -ErrorAction SilentlyContinue
+          Get-Content (Join-Path $env:LOCALAPPDATA "AI-PDF/model.log") -ErrorAction SilentlyContinue
+          Write-Host "Exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { exit 1 }
+      - name: Open the window for 40 seconds and take a picture
+        if: always()
+        shell: pwsh
+        run: |
+          $exe = Resolve-Path "desktop/build/compose/binaries/main/app/AI-PDF/AI-PDF.exe"
+          $p = Start-Process -FilePath $exe -PassThru
+          Start-Sleep 40
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $bmp.Save("window.png")
+          if ($p.HasExited) { Write-Host "The app closed by itself (exit $($p.ExitCode))"; exit 1 } else { Write-Host "The app is running"; Stop-Process -Id $p.Id -Force }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: window-picture, path: window.png, if-no-files-found: ignore }
       - name: Zip it
         shell: pwsh
         run: Compress-Archive -Path desktop/build/compose/binaries/main/app/AI-PDF -DestinationPath AI-PDF-Windows.zip

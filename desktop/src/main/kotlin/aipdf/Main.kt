@@ -127,6 +127,21 @@ class AppState(private val scope: CoroutineScope) {
     fun setAnswerStyle(v: String) { style = v; prefs.put("style", v) }
     fun scaleText(d: Float) { textScale = (textScale + d).coerceIn(0.8f, 1.6f); prefs.putFloat("scale", textScale) }
 
+    companion object {
+        /** PowerShell for Windows' own folder picker, opened in front of the app. */
+        fun pickerScript(from: String): String {
+            val start = from.replace("'", "''")
+            return "Add-Type -AssemblyName System.Windows.Forms, System.Drawing; " +
+            "\$d = New-Object System.Windows.Forms.FolderBrowserDialog; \$d.Description = 'Choose your book folder'; " +
+            "\$d.ShowNewFolderButton = \$false; if ('$start') { \$d.SelectedPath = '$start' }; " +
+            // a tiny always-on-top window off screen owns the picker, so it opens in front of the app
+            "\$w = New-Object System.Windows.Forms.Form; \$w.TopMost = \$true; \$w.ShowInTaskbar = \$false; " +
+            "\$w.StartPosition = 'Manual'; \$w.Location = New-Object System.Drawing.Point(-3000,-3000); \$w.Size = New-Object System.Drawing.Size(1,1); " +
+            "\$w.Show(); \$w.Activate(); \$r = \$d.ShowDialog(\$w); \$w.Close(); " +
+            "if (\$r -eq 'OK') { [Console]::OutputEncoding = [Text.Encoding]::UTF8; \$d.SelectedPath }"
+        }
+    }
+
     /**
      * Windows' own folder picker (the Java one can freeze for minutes on OneDrive folders).
      * Works while books are being read: reading stops and starts again on the new folder.
@@ -137,15 +152,7 @@ class AppState(private val scope: CoroutineScope) {
         scope.launch(Dispatchers.IO) {
             val win = System.getProperty("os.name").startsWith("Windows", true)
             val picked: String? = if (win) runCatching {
-                val start = (folder ?: "").replace("'", "''")
-                val ps = "Add-Type -AssemblyName System.Windows.Forms; " +
-                    "\$d = New-Object System.Windows.Forms.FolderBrowserDialog; \$d.Description = 'Choose your book folder'; " +
-                    "\$d.ShowNewFolderButton = \$false; if ('$start') { \$d.SelectedPath = '$start' }; " +
-                    // a tiny always-on-top window off screen owns the picker, so it opens in front of the app
-                    "\$w = New-Object System.Windows.Forms.Form; \$w.TopMost = \$true; \$w.ShowInTaskbar = \$false; " +
-                    "\$w.StartPosition = 'Manual'; \$w.Location = New-Object System.Drawing.Point(-3000,-3000); \$w.Size = New-Object System.Drawing.Size(1,1); " +
-                    "\$w.Show(); \$w.Activate(); \$r = \$d.ShowDialog(\$w); \$w.Close(); " +
-                    "if (\$r -eq 'OK') { [Console]::OutputEncoding = [Text.Encoding]::UTF8; \$d.SelectedPath }"
+                val ps = pickerScript(folder ?: "")
                 val p = ProcessBuilder("powershell", "-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", ps).redirectErrorStream(false).start()
                 picker = p
                 val out = p.inputStream.bufferedReader(Charsets.UTF_8).readText().trim()
@@ -474,7 +481,12 @@ private val LOGO: BitmapPainter? by lazy {
     runCatching { AppState::class.java.getResourceAsStream("/logo.png")!!.use { BitmapPainter(ImageIO.read(it).toComposeImageBitmap()) } }.getOrNull()
 }
 
-fun main() {
+fun main(args: Array<String>) {
+    // AI-PDF.exe --self-test <work folder> [model]: used by the Windows build to check the installed app works
+    if (args.firstOrNull() == "--self-test") {
+        try { selfTest(args.drop(1)) } catch (e: Throwable) { e.printStackTrace(); System.out.flush(); kotlin.system.exitProcess(2) }
+        return
+    }
     runCatching { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()) }
     // made before the window: state changed while the window is first drawn could otherwise be lost (Stop stuck on)
     val state = AppState(CoroutineScope(SupervisorJob() + Dispatchers.Default))
