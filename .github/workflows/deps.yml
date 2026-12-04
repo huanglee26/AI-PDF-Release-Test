@@ -3,6 +3,7 @@ on: workflow_dispatch
 jobs:
   v:
     runs-on: ubuntu-latest
+    env: { GH_TOKEN: "${{ github.token }}" }
     steps:
       - run: |
           g() { curl -fsSL "https://dl.google.com/android/maven2/$1/maven-metadata.xml" | grep -oE '<version>[^<]+</version>' | sed 's/<[^>]*>//g' | grep -viE 'alpha|beta|rc|dev' | tail -3 | tr '\n' ' '; echo " <- $1"; }
@@ -24,3 +25,4 @@ jobs:
           g com/google/ai/edge/litertlm/litertlm-jvm
           curl -fsSL https://services.gradle.org/versions/current | grep -o '"version" *: *"[^"]*"'
           ls $ANDROID_HOME/platforms; ls $ANDROID_HOME/build-tools
+          gh release list -R bblanchon/pdfium-binaries -L 3 || true
