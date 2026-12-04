@@ -487,6 +487,12 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
     var studyTick by mutableIntStateOf(0); private set
     /** The deck shown full screen (quiz or flashcards), or null. */
     var studyOpen by mutableStateOf<Long?>(null)
+    /** A source page opened from a quiz: going back returns to that quiz, at the same question. */
+    var studyReturn: Long? = null
+    /** Where you are in each open quiz or flashcard session (kept while you look at a source page). */
+    val quizStates = HashMap<Long, QuizState>()
+    val cardSessions = HashMap<Long, CardSession>()
+    fun closeStudy(id: Long) { studyOpen = null; quizStates.remove(id); cardSessions.remove(id) }
     var suggestClearer by mutableStateOf(prefs.getBoolean("suggestclearer", true)); private set
     fun changeSuggestClearer(on: Boolean) { suggestClearer = on; prefs.edit().putBoolean("suggestclearer", on).apply() }
     fun refreshDecks() = viewModelScope.launch(Dispatchers.IO) { decks = db.decks() }

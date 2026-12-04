@@ -30,6 +30,21 @@ import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+/** Where you are in a quiz: question number, your answers, and (when retrying) which questions. */
+class QuizState {
+    var idx by mutableIntStateOf(0)
+    val picks = mutableStateMapOf<Long, String>()
+    var round by mutableStateOf<List<Long>?>(null)
+}
+
+/** A flashcard session: cards still to go (Again puts one back at the end) and whether the answer is showing. */
+class CardSession {
+    val queue = mutableStateListOf<Long>()
+    var started by mutableStateOf(false)
+    var reviewAll by mutableStateOf(false)
+    var flipped by mutableStateOf(false)
+}
+
 /** "Study" list in the Saved tab: decks with how many are due, plus what's being made right now. */
 @Composable
 fun StudyList(vm: MainVM, modifier: Modifier = Modifier) {
@@ -190,7 +205,7 @@ fun StudyScreen(vm: MainVM, deckId: Long, onPage: (Long, Int, List<String>) -> U
                             else Text(vm.studyStatus ?: "Nothing here yet.", textAlign = TextAlign.Center)
                         }
                         deck.isQuiz -> QuizView(vm, items, deckId, onPage) { editing = it }
-                        else -> CardsView(vm, items, onPage) { editing = it }
+                        else -> CardsView(vm, items, deckId, onPage) { editing = it }
                     }
                 }
             }
@@ -208,9 +223,11 @@ private fun SourceChip(vm: MainVM, it: StudyItem, onPage: (Long, Int, List<Strin
 
 @Composable
 private fun QuizView(vm: MainVM, all: List<StudyItem>, deckId: Long, onPage: (Long, Int, List<String>) -> Unit, onEdit: (StudyItem) -> Unit) {
-    var round by remember(deckId) { mutableStateOf<List<Long>?>(null) }      // ids in this round (null = all)
-    var idx by remember(deckId) { mutableIntStateOf(0) }
-    val picks = remember(deckId) { mutableStateMapOf<Long, String>() }
+    // kept in the app (not this screen), so looking at a source page and coming back keeps your place
+    val st = remember(deckId) { vm.quizStates.getOrPut(deckId) { QuizState() } }
+    var idx by st::idx
+    var round by st::round
+    val picks = st.picks
     val list = round?.let { r -> all.filter { it.id in r } } ?: all
     if (idx >= list.size) {
         // results
@@ -270,12 +287,13 @@ private fun QuizView(vm: MainVM, all: List<StudyItem>, deckId: Long, onPage: (Lo
 }
 
 @Composable
-private fun CardsView(vm: MainVM, all: List<StudyItem>, onPage: (Long, Int, List<String>) -> Unit, onEdit: (StudyItem) -> Unit) {
+private fun CardsView(vm: MainVM, all: List<StudyItem>, deckId: Long, onPage: (Long, Int, List<String>) -> Unit, onEdit: (StudyItem) -> Unit) {
     val now = remember { System.currentTimeMillis() }
-    var reviewAll by remember { mutableStateOf(false) }
-    // this session's queue: due cards first; "Again" puts a card back at the end
-    val queue = remember { mutableStateListOf<Long>() }
-    var started by remember { mutableStateOf(false) }
+    // this session's queue: due cards first; "Again" puts a card back at the end (kept while you look at a source page)
+    val ss = remember(deckId) { vm.cardSessions.getOrPut(deckId) { CardSession() } }
+    var reviewAll by ss::reviewAll
+    val queue = ss.queue
+    var started by ss::started
     LaunchedEffect(all.size, reviewAll) {
         if (!started || queue.isEmpty()) {
             queue.clear()
@@ -283,7 +301,7 @@ private fun CardsView(vm: MainVM, all: List<StudyItem>, onPage: (Long, Int, List
             started = all.isNotEmpty()
         }
     }
-    var flipped by remember { mutableStateOf(false) }
+    var flipped by ss::flipped
     val card = queue.firstOrNull()?.let { id -> all.firstOrNull { it.id == id } }
     if (card == null) {
         Column(Modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {

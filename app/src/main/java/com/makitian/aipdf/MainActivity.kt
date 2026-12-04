@@ -167,9 +167,15 @@ fun App(vm: MainVM) {
 
             val r = reading
             vm.studyOpen?.let { id ->
-                StudyScreen(vm, id, onPage = { f, p, t -> vm.books.find { it.id == f }?.let { b -> vm.studyOpen = null; reading = ReadReq(b, p, t, null) } }) { vm.studyOpen = null }
+                StudyScreen(vm, id, onPage = { f, p, t ->
+                    vm.books.find { it.id == f }?.let { b -> vm.studyReturn = id; vm.studyOpen = null; reading = ReadReq(b, p, t, null) }
+                }) { vm.closeStudy(id) }
             }
-            if (r != null) Reader(vm, r, onAsk = { q -> reading = null; tab = 0; vm.ask(q) }) { reading = null }
+            // back from a page opened from a quiz returns to the quiz, at the same question
+            if (r != null) Reader(vm, r, onAsk = { q -> reading = null; vm.studyReturn = null; tab = 0; vm.ask(q) }) {
+                reading = null
+                vm.studyReturn?.let { vm.studyReturn = null; vm.studyOpen = it }
+            }
             else if (help) HelpScreen { help = false }
             else if (settings) SettingsScreen(vm) { settings = false }
             else {
