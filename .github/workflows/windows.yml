@@ -8,7 +8,22 @@ on:
 permissions:
   contents: write
 jobs:
+  # On a release tag, build Windows only if the Windows app's version matches the tag
+  # (an Android-only release such as v1.2.1 skips Windows).
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      go: ${{ steps.v.outputs.go }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: v
+        run: |
+          if [[ "$GITHUB_REF" != refs/tags/* ]]; then echo "go=true" >> $GITHUB_OUTPUT; exit 0; fi
+          ver=$(grep -oP 'APP_VERSION = "\K[^"]+' desktop/src/main/kotlin/aipdf/Update.kt)
+          if [ "${GITHUB_REF_NAME#v}" = "$ver" ]; then echo "go=true" >> $GITHUB_OUTPUT; else echo "go=false" >> $GITHUB_OUTPUT; echo "Windows app is $ver, tag is $GITHUB_REF_NAME: skipping Windows"; fi
   build:
+    needs: check
+    if: needs.check.outputs.go == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
