@@ -519,7 +519,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
         generating = true
         CrashLog.crumb("making ${r.kind}: ${r.title}")
         genJob = viewModelScope.launch(Dispatchers.IO) {
-            var deckId = 0L; var made = 0
+            var deckId = 0L; var made = 0; var written = 0
             val noun = if (r.kind == "cards") "cards" else "questions"
             try {
                 loadJob?.let { if (it.isActive) { studyStatus = "Getting the AI model ready…"; it.join() } }
@@ -551,7 +551,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                         var out = ""
                         llm.generate(StudyMaker.prompt(r, want - got, part.text, fronts), temp = if (attempt == 0) 0.35 else 0.55,
                             maxChars = (want - got) * 700 + 300) { out = it }
-                        StudyMaker.parse(r, out).filter { StudyMaker.supported(it, part.text) }
+                        StudyMaker.parse(r, out).also { written += it.size }.filter { StudyMaker.supported(it, part.text) }
                             .filter { c -> fronts.none { f -> StudyMaker.similar(f, c.front) } }.take(want - got).forEach { c ->
                                 val (f, p) = StudyMaker.pageOf(c, part)
                                 db.saveItem(c.copy(deckId = deckId, fileId = f, page = p))
@@ -562,7 +562,8 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                 }
                 if (made == 0) {
                     db.deleteDeck(deckId); studyOpen = null
-                    studyStatus = "The AI couldn't write $noun it could check against these pages. Try other pages, or the E4B model."
+                    studyStatus = if (written == 0) "The AI's replies weren't in the form the app reads, so no $noun were made. Try again, or the E4B model."
+                        else "The AI wrote $written $noun, but none could be matched to the words on these pages, so none were kept. Try other pages, or the E4B model."
                 } else studyStatus = if (made < r.count) "Made $made of ${r.count} $noun (the rest couldn't be checked against the book)." else null
             } catch (e: CancellationException) {
                 studyStatus = if (made > 0) "Stopped: $made $noun kept." else null

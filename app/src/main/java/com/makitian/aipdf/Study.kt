@@ -89,55 +89,104 @@ object StudyMaker {
         append("\nTEXT:\n").append(text)
     }
 
-    /** Items written by the model (still to be checked). */
+    /**
+     * Items written by the model (still to be checked). Small models drift from the format
+     * ("**Question 1:**", "1. Q:", "(A)", "Correct answer: B) …", "Explanation:"), so the reply is tidied first.
+     */
     fun parse(r: StudyReq, out: String): List<StudyItem> {
-        val blocks = out.replace("\r", "").split(Regex("\\n\\s*-{3,}\\s*\\n|\\n\\s*\\n(?=\\s*(Q|S|FRONT)\\s*[:.)])"))
-        fun field(b: String, name: String) = Regex("(?im)^\\s*\\**$name\\**\\s*[:.)]\\s*(.+)$").find(b)?.groupValues?.get(1)?.trim()?.trim('*')?.trim()
+        val tidy = out.replace("\r", "").lines().joinToString("\n") { l ->
+            l.replace(Regex("\\*\\*|__|`"), "")
+                .replace(Regex("^\\s*(?:#+\\s*)?(?:\\d+[.)]\\s+)(?=(?:Q|S|FRONT|Question|Statement)\\b)", RegexOption.IGNORE_CASE), "")
+                .replace(Regex("^(\\s*)(?:Question|Q)\\s*\\d*\\s*[:.)]", RegexOption.IGNORE_CASE), "$1Q:")
+                .replace(Regex("^(\\s*)Statement\\s*\\d*\\s*[:.)]", RegexOption.IGNORE_CASE), "$1S:")
+                .replace(Regex("^(\\s*)(?:Correct answer|Right answer|Answer)\\s*(?:is)?\\s*[:.)-]", RegexOption.IGNORE_CASE), "$1ANSWER:")
+                .replace(Regex("^(\\s*)(?:Explanation|Rationale|Reason|Why)\\s*[:.)-]", RegexOption.IGNORE_CASE), "$1WHY:")
+                .replace(Regex("^(\\s*)(?:Front|Term)\\s*[:.)-]", RegexOption.IGNORE_CASE), "$1FRONT:")
+                .replace(Regex("^(\\s*)(?:Back|Definition)\\s*[:.)-]", RegexOption.IGNORE_CASE), "$1BACK:")
+        }
+        val blocks = tidy.split(Regex("\\n\\s*-{3,}\\s*\\n|\\n(?=\\s*(?:Q|S|FRONT)\\s*:)"))
+        // the value after "NAME:", or on the next line if the model put it there
+        fun field(b: String, name: String): String? {
+            val m = Regex("(?im)^\\s*$name\\s*:[ \\t]*(.*)$").find(b) ?: return null
+            val v = m.groupValues[1].trim().ifEmpty { b.substring(m.range.last + 1).lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: "" }
+            return v.trim('*', ' ').ifEmpty { null }
+        }
         return blocks.mapNotNull { b ->
             when {
                 r.kind == "cards" -> {
-                    val f = field(b, "FRONT") ?: return@mapNotNull null; val back = field(b, "BACK") ?: return@mapNotNull null
+                    val f = field(b, "FRONT") ?: field(b, "Q") ?: return@mapNotNull null
+                    val back = field(b, "BACK") ?: field(b, "ANSWER") ?: return@mapNotNull null
                     StudyItem(0, 0, "card", f, emptyList(), back, "", 0, 0)
                 }
                 r.type == "tf" -> {
-                    val st = field(b, "S") ?: field(b, "STATEMENT") ?: return@mapNotNull null
+                    val st = field(b, "S") ?: field(b, "Q") ?: return@mapNotNull null
                     val a = field(b, "ANSWER")?.lowercase() ?: return@mapNotNull null
                     val v = when { a.startsWith("t") -> "True"; a.startsWith("f") -> "False"; else -> return@mapNotNull null }
                     StudyItem(0, 0, "tf", st, emptyList(), v, field(b, "WHY") ?: "", 0, 0)
                 }
                 else -> {
                     val q = field(b, "Q") ?: return@mapNotNull null
-                    val ch = listOf("A", "B", "C", "D").map { l -> Regex("(?im)^\\s*\\(?$l[).:]\\s*(.+)$").find(b)?.groupValues?.get(1)?.trim() ?: return@mapNotNull null }
+                    val ch = listOf("A", "B", "C", "D").map { l ->
+                        Regex("(?im)^\\s*(?:[-•*]\\s*)?\\(?$l\\s*[).:\\]-]\\s*(.+)$").find(b)?.groupValues?.get(1)?.trim() ?: return@mapNotNull null
+                    }
                     if (ch.map { it.lowercase() }.distinct().size < 4 || ch.any { Regex("(?i)all of the above|none of the above").containsMatchIn(it) }) return@mapNotNull null
-                    val a = field(b, "ANSWER")?.uppercase()?.firstOrNull { it in "ABCD" } ?: return@mapNotNull null
+                    val ans = field(b, "ANSWER") ?: return@mapNotNull null
+                    // the choice's own words ("B) Orthostatic hypotension"), else the letter ("B", "(B)", "Option B")
+                    val na = norm(ans)
+                    val a = ch.withIndex().filter { (_, c) -> norm(c).let { it.length >= 3 && na.contains(it) } }.maxByOrNull { it.value.length }?.let { 'A' + it.index }
+                        ?: Regex("(?i)^\\W*(?:option\\s+|choice\\s+)?([ABCD])(?![a-z])").find(ans)?.groupValues?.get(1)?.uppercase()?.first()
+                        ?: return@mapNotNull null
                     StudyItem(0, 0, "mcq", q, ch, (a - 'A').toString(), field(b, "WHY") ?: "", 0, 0)
                 }
             }
         }
     }
 
-    private fun words(s: String) = Regex("[a-z0-9]+(?:[./][0-9]+)?").findAll(s.lowercase()).map { it.value }
-        .filter { it.length >= 4 || it.any(Char::isDigit) }.filter { it !in STOP }.toList()
-    private val STOP = setOf("which", "what", "with", "that", "this", "from", "most", "following", "true", "false", "following", "about",
-        "their", "there", "these", "those", "have", "been", "were", "when", "does", "into", "than", "they", "will", "should", "would")
+    /**
+     * Text made comparable: PDF ligatures (ﬁ → fi), odd dashes, quotes, dots and spaces evened out,
+     * words split across lines joined, thousands commas dropped.
+     */
+    fun norm(s: String): String = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFKC).lowercase()
+        .replace(Regex("[\u2010-\u2015\u2212]"), "-").replace(Regex("[\u2018\u2019\u201C\u201D`´]"), "'")
+        .replace('\u00B7', '.').replace('\u00D7', 'x').replace('\u00B5', 'μ')
+        .replace(Regex("(\\p{L})-\\s*\\n\\s*(\\p{L})"), "$1$2")
+        .replace(Regex("(\\d),(\\d{3})(?!\\d)"), "$1$2")
+        .replace(Regex("\\s+"), " ")
 
-    /** Is the item's answer really in the text? Numbers must match exactly; most of the answer's words must appear. */
+    private fun words(s: String) = Regex("[a-z0-9]+(?:[./][0-9]+)?").findAll(norm(s)).map { it.value }
+        .filter { it.length >= 4 || it.any(Char::isDigit) }.filter { it !in STOP }.toList()
+    private val STOP = setOf("which", "what", "with", "that", "this", "from", "most", "following", "true", "false", "about",
+        "their", "there", "these", "those", "have", "been", "were", "when", "does", "into", "than", "they", "will", "should", "would",
+        "because", "text", "states", "stated", "correct", "answer", "patient", "option")
+
+    /** A word is in the text if it, or its stem (syncopal ~ syncope, causes ~ cause), is. */
+    private fun has(t: String, w: String) = t.contains(w) || (w.length >= 6 && !w.any(Char::isDigit) && t.contains(w.take(w.length - 2).take(7)))
+
+    /** Why the last items were thrown out (for the message when nothing is kept). */
+    @Volatile var lastReject = ""
+
+    /**
+     * Is the item's answer really in the text? Numbers in the answer and explanation must be in the text exactly;
+     * most of their words must appear. (The question itself isn't checked for numbers: a case invents an age,
+     * and a false statement changes a detail on purpose.)
+     */
     fun supported(it: StudyItem, text: String): Boolean {
-        val t = text.lowercase()
+        val t = norm(text)
         val key = when (it.type) { "tf" -> it.why.ifBlank { if (it.answer == "True") it.front else "" }; else -> it.answerText + " " + it.why }
-        if (key.isBlank()) return false
-        val nums = Regex("\\d+(?:[.,/]\\d+)*").findAll(it.answerText + " " + it.why + " " + it.front).map { m -> m.value }.toList()
-        if (nums.any { n -> !t.contains(n) }) return false
+        if (key.isBlank()) { lastReject = "no explanation"; return false }
+        val numText = when (it.type) { "tf" -> it.why.ifBlank { if (it.answer == "True") it.front else "" }; else -> it.answerText + " " + it.why }
+        val nums = Regex("\\d+(?:[.,/]\\d+)*").findAll(norm(numText)).map { m -> m.value }.toList()
+        nums.firstOrNull { n -> !t.contains(n) }?.let { lastReject = "number $it not in the text"; return false }
         val w = words(key).distinct()
-        if (w.isEmpty()) return it.answerText.length <= 40 && t.contains(it.answerText.lowercase().trim())
-        val hit = w.count { t.contains(it) }
-        return hit >= max(1, ceil(w.size * 0.6).toInt())
+        if (w.isEmpty()) return (it.answerText.length <= 40 && t.contains(norm(it.answerText).trim())).also { ok -> if (!ok) lastReject = "answer not in the text" }
+        val hit = w.count { has(t, it) }
+        return (hit >= max(1, ceil(w.size * 0.6).toInt())).also { ok -> if (!ok) lastReject = "only $hit of ${w.size} words in the text" }
     }
 
     /** The page (book, page) the item comes from: the one sharing most words with its answer. */
     fun pageOf(it: StudyItem, part: Part): Pair<Long, Int> {
         val w = words(it.answerText + " " + it.why + " " + it.front)
-        val best = part.pages.maxByOrNull { (_, _, t) -> val l = t.lowercase(); w.count { l.contains(it) } } ?: part.pages.first()
+        val best = part.pages.maxByOrNull { (_, _, t) -> val l = norm(t); w.count { has(l, it) } } ?: part.pages.first()
         return best.first to best.second
     }
 

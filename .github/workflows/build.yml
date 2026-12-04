@@ -27,7 +27,7 @@ jobs:
           fi
           echo "NDK_VER=$(ls $ANDROID_HOME/ndk | sort -V | tail -1)" >> $GITHUB_ENV
           echo "CMAKE_VER=$(ls $ANDROID_HOME/cmake | sort -V | tail -1)" >> $GITHUB_ENV
-      - run: gradle assembleDebug --no-daemon --stacktrace -PndkVer=$NDK_VER -PcmakeVer=$CMAKE_VER
+      - run: gradle assembleDebug testDebugUnitTest --no-daemon --stacktrace -PndkVer=$NDK_VER -PcmakeVer=$CMAKE_VER
       - uses: actions/upload-artifact@v6
         with:
           name: AI-PDF-apk
