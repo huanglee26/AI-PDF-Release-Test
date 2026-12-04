@@ -13,12 +13,18 @@ Each step is built, tested on a real phone and PC, and released before the next 
 - Windows: works on PCs without a graphics card, shows which models fit the PC, and says so plainly when a model can't run
 - Step-by-step guide and per-model requirements in the README
 
-## v1.2 — Study (this release)
+## v1.2 — Study
 - **Quiz** (multiple choice, true/false, case-based; basic, medium or board-exam level) and **Flashcards** made by the AI from a chapter, a page range or a topic
 - Only questions and cards whose answer is found on their page are kept; each links to its page
 - Score, retry wrong ones; flashcards with spaced review (Again / Hard / Good / Easy)
 - Edit, delete, add your own; export for Anki or as a printable PDF
 - 💡 Tips for better questions, clearer-question suggestions, better answer formats, and a second careful look before saying "not found"
+
+## v1.2.1 — Steadier PDFs (this release)
+- Big books no longer run the app out of memory: contents, chapter titles, selected text, search highlights and "save a copy with my notes" all use PDFium, the engine built into the app
+- PDFBox stays only as a backup for smaller books
+- The PDFium version is fixed, so an outside update can't change the app unexpectedly
+- Fixes: Back from a quiz's source page returns to the quiz; Contents button in portrait; "Case-based" label
 
 ## v1.3 — Pen toolbar
 A clean toolbar with similar tools grouped. Tap a tool to use it; tap it again for its options.

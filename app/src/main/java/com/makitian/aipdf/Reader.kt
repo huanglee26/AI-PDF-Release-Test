@@ -166,10 +166,28 @@ class PdfDoc(ctx: Context, private val uri: Uri) : Doc {
         return runCatching { NativeText.highlight(r, i, terms, src) }.getOrNull()
     }
 
-    /** Text inside a rectangle (relative 0..1 coordinates), Android 15+; null if unsupported. */
-    @Synchronized fun textIn(i: Int, rel: android.graphics.RectF): String? {
-        if (closed || android.os.Build.VERSION.SDK_INT < 35) return null
-        return runCatching { NativeText.textIn(r, i, rel) }.getOrNull()
+    /** Text inside a rectangle (relative 0..1 coordinates): Android's engine (15+), else PDFium's letters. */
+    fun textIn(i: Int, rel: android.graphics.RectF): String? {
+        if (closed) return null
+        if (android.os.Build.VERSION.SDK_INT >= 35) synchronized(this) { runCatching { NativeText.textIn(r, i, rel) }.getOrNull() }?.let { return it }
+        val c = chars(i) ?: return null
+        val idx = (0 until c.size).filter { k -> c.has(k) && rel.contains((c.left(k) + c.right(k)) / 2, (c.top(k) + c.bottom(k)) / 2) }
+        return if (idx.isEmpty()) null else TextSel.text(c, idx.first(), idx.last())
+    }
+
+    /** Search words marked with PDFium's letter positions (phones before Android 15). */
+    fun highlightPdfium(i: Int, terms: List<String>, src: Bitmap): Bitmap? {
+        val c = chars(i) ?: return null
+        val out = src.copy(Bitmap.Config.ARGB_8888, true) ?: return null
+        val cv = android.graphics.Canvas(out)
+        val paint = android.graphics.Paint().apply { color = 0x66FFAB40 }
+        Regex("[A-Za-z0-9]+").findAll(c.text).forEach { m ->
+            if (terms.none { Db.matches(m.value, it) }) return@forEach
+            TextSel.lines(c, m.range.first, m.range.last).forEach { r ->
+                cv.drawRect(r.left * out.width, r.top * out.height, r.right * out.width, r.bottom * out.height, paint)
+            }
+        }
+        return out
     }
 
     override fun close() {
@@ -808,7 +826,7 @@ private fun PdfPage(
         val plain = withContext(Dispatchers.IO) { doc.render(i, w) }
         value = plain
         if (plain != null && !terms.isNullOrEmpty())
-            withContext(Dispatchers.IO) { doc.highlight(i, terms, plain) ?: highlightPage(ctx, Uri.parse(book.uri), i + 1, terms, plain) }?.let { value = it }
+            withContext(Dispatchers.IO) { doc.highlight(i, terms, plain) ?: doc.highlightPdfium(i, terms, plain) ?: highlightPage(ctx, Uri.parse(book.uri), i + 1, terms, plain) }?.let { value = it }
     }
     var live by remember { mutableStateOf<Ink.Stroke?>(null) }
     var area by remember { mutableStateOf<RectF?>(null) }

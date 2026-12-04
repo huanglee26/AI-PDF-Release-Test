@@ -102,29 +102,28 @@ class ExportService : Service() {
     }
 
     /**
-     * Copies the pages with PDFium (fast, native, copes with damaged files), then adds your notes to the
-     * small new file with PDFBox. Returns false if PDFium isn't available, so PDFBox does the whole export.
+     * Copies the pages and draws your notes in, all with PDFium (native, fast, copes with damaged and huge books).
+     * Returns false if PDFium isn't available or fails, so PDFBox does the export instead.
      */
     private fun exportWithPdfium(src: Uri, dest: Uri, pages: List<Int>?, annots: List<Annot>, phase: (String) -> Unit): Boolean {
         if (!Pdfium.ok) return false
         val tmp = java.io.File(cacheDir, "export.pdf").apply { delete() }
         val order = pages?.distinct()?.sorted()
         phase(if (order != null) "Copying ${order.size} pages…" else "Copying the book…")
-        val copied = runCatching {
+        val made = runCatching {
             Pdfium.Doc(this, src).use { d ->
                 android.os.ParcelFileDescriptor.open(tmp, android.os.ParcelFileDescriptor.MODE_WRITE_ONLY or
-                    android.os.ParcelFileDescriptor.MODE_CREATE or android.os.ParcelFileDescriptor.MODE_TRUNCATE).use { d.export(order, it.fd) }
+                    android.os.ParcelFileDescriptor.MODE_CREATE or android.os.ParcelFileDescriptor.MODE_TRUNCATE).use {
+                    if (annots.none { a -> a.type != "texthl" }) d.export(order, it.fd) else d.exportWithNotes(order, annots, it.fd, phase)
+                }
             }
         }.getOrDefault(false)
-        if (!copied || tmp.length() == 0L) { tmp.delete(); return false }
         try {
-            val kept = if (order == null) annots else annots.filter { it.page in order }.map { it.copy(page = order.indexOf(it.page) + 1) }
-            if (kept.isEmpty()) {
-                phase("Saving…")
-                contentResolver.openOutputStream(dest)!!.use { o -> tmp.inputStream().use { it.copyTo(o, 1 shl 16) } }
-            } else PdfTools.export(this, Uri.fromFile(tmp), dest, null, kept, phase)
+            if (!made || tmp.length() == 0L) return false
+            phase("Saving…")
+            contentResolver.openOutputStream(dest)!!.use { o -> tmp.inputStream().use { it.copyTo(o, 1 shl 16) } }
+            return true
         } finally { tmp.delete() }
-        return true
     }
 
     private fun notification(title: String, text: String, ongoing: Boolean, done: Uri? = null): Notification {

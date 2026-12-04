@@ -128,7 +128,23 @@ object PdfTools {
     }.getOrDefault(emptyList())
 
     /** Lines printed noticeably larger than the body text: likely chapter / section titles. */
-    fun headingCandidates(ctx: Context, uri: Uri, progress: (String) -> Unit): List<Triple<Int, String, Float>> = PdfBox.shared(ctx, uri) { doc ->
+    fun headingCandidates(ctx: Context, uri: Uri, progress: (String) -> Unit): List<Triple<Int, String, Float>> =
+        (if (Pdfium.ok) runCatching { headingsPdfium(ctx, uri, progress) }.getOrNull() else null) ?: headingsBox(ctx, uri, progress)
+
+    /** Same as below with PDFium: works on books of any size. */
+    private fun headingsPdfium(ctx: Context, uri: Uri, progress: (String) -> Unit): List<Triple<Int, String, Float>> = Pdfium.Doc(ctx, uri).use { d ->
+        val lines = ArrayList<Triple<Int, String, Float>>()
+        for (i in 0 until d.pages) {
+            d.lines(i).forEach { (size, t) -> if (t.length in 3..90 && t.any { it.isLetter() }) lines += Triple(i + 1, t, size) }
+            if (i % 50 == 0) progress("Looking for headings… page ${i + 1} of ${d.pages}")
+        }
+        if (lines.isEmpty()) return@use emptyList()
+        val body = lines.map { it.third }.sorted()[lines.size / 2]
+        lines.filter { it.third >= body * 1.3f }.groupBy { it.first }
+            .flatMap { (_, l) -> l.sortedByDescending { it.third }.take(2) }.sortedBy { it.first }
+    }
+
+    private fun headingsBox(ctx: Context, uri: Uri, progress: (String) -> Unit): List<Triple<Int, String, Float>> = PdfBox.shared(ctx, uri) { doc ->
         val lines = ArrayList<Triple<Int, String, Float>>()
         val st = object : PDFTextStripper() {
             override fun writeString(text: String, pos: MutableList<TextPosition>) {

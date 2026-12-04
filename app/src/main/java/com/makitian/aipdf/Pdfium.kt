@@ -21,6 +21,12 @@ object Pdfium {
     @JvmStatic private external fun nExport(doc: Long, range: String?, outFd: Int): Boolean
     @JvmStatic private external fun nChars(doc: Long, index: Int): FloatArray?
     @JvmStatic private external fun nLinks(doc: Long, index: Int): String?
+    @JvmStatic private external fun nLines(doc: Long, index: Int): String?
+    @JvmStatic private external fun nOutBegin(doc: Long, range: String?): Long
+    @JvmStatic private external fun nOutDraw(out: Long, index: Int, lens: IntArray, colors: IntArray, widths: FloatArray, pts: FloatArray,
+                                              boxes: FloatArray, boxColors: IntArray, noteXY: FloatArray, notes: Array<String>): Boolean
+    @JvmStatic private external fun nOutSave(out: Long, fd: Int): Boolean
+    @JvmStatic private external fun nOutClose(out: Long)
 
     /** A page's characters in reading order with their boxes (relative 0..1, top-left origin; -1 = no box). */
     class PageChars(val text: String, val boxes: FloatArray) {
@@ -75,6 +81,51 @@ object Pdfium {
             if (n.size < 4) return@mapNotNull null
             val r = android.graphics.RectF(n[0], n[1], n[2], n[3])
             if (p[1] == "P") p[2].trim().toIntOrNull()?.let { Link(r, it, null) } else Link(r, null, p[2].trim())
+        }
+
+        /** Each text line on a page with its largest font size (for finding chapter titles). */
+        fun lines(index: Int): List<Pair<Float, String>> = (nLines(h, index) ?: "").lines().mapNotNull { l ->
+            val t = l.indexOf('\t'); if (t <= 0) null else l.substring(0, t).toFloatOrNull()?.let { it to l.substring(t + 1).trim() }
+        }
+
+        /**
+         * Writes the book, or only [pages] (from 1, in order), with your pen strokes, highlights and notes drawn in,
+         * all inside PDFium (the book is never loaded into the app's memory).
+         */
+        fun exportWithNotes(pages: List<Int>?, annots: List<Annot>, outFd: Int, phase: (String) -> Unit = {}): Boolean {
+            val out = nOutBegin(h, pages?.let { ranges(it) })
+            if (out == 0L) return false
+            try {
+                val order = pages?.distinct()?.sorted()
+                val byPage = annots.filter { it.type != "texthl" }.groupBy { it.page }
+                var done = 0
+                for ((page, list) in byPage) {
+                    val index = if (order == null) page - 1 else order.indexOf(page)
+                    if (index < 0) continue
+                    val lens = ArrayList<Int>(); val colors = ArrayList<Int>(); val widths = ArrayList<Float>(); val pts = ArrayList<Float>()
+                    val boxes = ArrayList<Float>(); val boxColors = ArrayList<Int>(); val noteXY = ArrayList<Float>(); val notes = ArrayList<String>()
+                    fun withAlpha(c: Int, a: Float) = (c and 0x00FFFFFF) or ((a * 255).toInt() shl 24)
+                    list.forEach { a ->
+                        when (a.type) {
+                            "ink" -> Ink.decode(a.data)?.takeIf { it.pts.size >= 2 }?.let { st ->
+                                lens += st.pts.size; widths += st.width
+                                colors += withAlpha(a.color, if (st.tool == "hl") 0.35f else 1f)
+                                st.pts.forEach { p -> pts += p.x; pts += p.y }
+                            }
+                            "rect", "hl" -> {
+                                val bs = Ink.boxes(a)
+                                bs.forEach { r -> boxes += r.left; boxes += r.top; boxes += r.right; boxes += r.bottom; boxColors += withAlpha(a.color, 0.35f) }
+                                if (a.note.isNotBlank()) bs.firstOrNull()?.let { r -> noteXY += r.right; noteXY += r.top; notes += a.note }
+                            }
+                        }
+                    }
+                    if (!nOutDraw(out, index, lens.toIntArray(), colors.toIntArray(), widths.toFloatArray(), pts.toFloatArray(),
+                            boxes.toFloatArray(), boxColors.toIntArray(), noteXY.toFloatArray(), notes.toTypedArray())) return false
+                    if (++done % 20 == 0) phase("Adding your notes… page $done of ${byPage.size}")
+                }
+                phase("Saving…")
+                return nOutSave(out, outFd)
+            } finally { nOutClose(out) }
         }
 
         /** Copies pages (from 1; null = all) into a new PDF on the given file descriptor. */

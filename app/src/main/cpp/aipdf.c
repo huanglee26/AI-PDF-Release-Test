@@ -10,12 +10,14 @@
 #include <sys/stat.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <math.h>
 #include "fpdfview.h"
 #include "fpdf_text.h"
 #include "fpdf_doc.h"
 #include "fpdf_ppo.h"
 #include "fpdf_save.h"
 #include "fpdf_edit.h"
+#include "fpdf_annot.h"
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static int inited = 0;
@@ -312,4 +314,171 @@ JNIEXPORT jstring JNICALL Java_com_makitian_aipdf_Pdfium_nLinks(JNIEnv* env, jcl
     }
     pthread_mutex_unlock(&lock);
     return buf_string(env, &b);
+}
+
+
+// ---- text lines with their font size (finding chapter titles printed in large type) ----
+// One line per text line: "<largest font size>\t<text>\n".
+JNIEXPORT jstring JNICALL Java_com_makitian_aipdf_Pdfium_nLines(JNIEnv* env, jclass cls, jlong h, jint index) {
+    Doc* d = (Doc*)(intptr_t)h;
+    if (!d) return NULL;
+    Buf b = {0};
+    pthread_mutex_lock(&lock);
+    FPDF_PAGE page = FPDF_LoadPage(d->doc, index);
+    if (page) {
+        FPDF_TEXTPAGE tp = FPDFText_LoadPage(page);
+        if (tp) {
+            int n = FPDFText_CountChars(tp);
+            jchar line[400]; int len = 0; double big = 0;
+            for (int i = 0; i <= n; i++) {
+                unsigned int c = i < n ? FPDFText_GetUnicode(tp, i) : '\n';
+                if (c == '\n' || c == '\r' || len >= 399) {
+                    if (len > 0) {
+                        char num[32]; snprintf(num, sizeof num, "%.1f\t", big);
+                        buf_ascii(&b, num); buf_add(&b, line, (size_t)len); buf_ascii(&b, "\n");
+                    }
+                    len = 0; big = 0;
+                    if (c == '\n' || c == '\r') continue;
+                }
+                if (c < 0x20 || c > 0xFFFF) c = ' ';
+                line[len++] = (jchar)c;
+                double fs = FPDFText_GetFontSize(tp, i);
+                if (fs > big) big = fs;
+            }
+            FPDFText_ClosePage(tp);
+        }
+        FPDF_ClosePage(page);
+    }
+    pthread_mutex_unlock(&lock);
+    return buf_string(env, &b);
+}
+
+// ---- export with your notes drawn in: a new document (some pages) or the book itself, then drawing, then saving ----
+typedef struct { FPDF_DOCUMENT doc; int own; } Out;
+
+JNIEXPORT jlong JNICALL Java_com_makitian_aipdf_Pdfium_nOutBegin(JNIEnv* env, jclass cls, jlong h, jstring range) {
+    Doc* d = (Doc*)(intptr_t)h;
+    if (!d) return 0;
+    Out* o = (Out*)calloc(1, sizeof(Out));
+    if (!o) return 0;
+    pthread_mutex_lock(&lock);
+    if (!range) { o->doc = d->doc; o->own = 0; }
+    else {
+        const char* r = (*env)->GetStringUTFChars(env, range, NULL);
+        o->doc = FPDF_CreateNewDocument(); o->own = 1;
+        if (o->doc && !FPDF_ImportPages(o->doc, d->doc, r, 0)) { FPDF_CloseDocument(o->doc); o->doc = NULL; }
+        (*env)->ReleaseStringUTFChars(env, range, r);
+    }
+    pthread_mutex_unlock(&lock);
+    if (!o->doc) { free(o); return 0; }
+    return (jlong)(intptr_t)o;
+}
+
+static void to_page(FPDF_PAGE page, float rx, float ry, double* px, double* py) {
+    FPDF_DeviceToPage(page, 0, 0, 10000, 10000, 0, (int)(rx * 10000), (int)(ry * 10000), px, py);
+}
+
+// Draws one page's notes. Strokes: lens[k] points each in pts (x,y pairs, relative), colors ARGB, widths relative to page width.
+// Boxes: 4 numbers each (left, top, right, bottom, relative) with boxColors. Notes: icon at (x,y) with text.
+JNIEXPORT jboolean JNICALL Java_com_makitian_aipdf_Pdfium_nOutDraw(JNIEnv* env, jclass cls, jlong oh, jint index,
+        jintArray lens, jintArray colors, jfloatArray widths, jfloatArray pts, jfloatArray boxes, jintArray boxColors,
+        jfloatArray noteXY, jobjectArray notes) {
+    Out* o = (Out*)(intptr_t)oh;
+    if (!o) return JNI_FALSE;
+    pthread_mutex_lock(&lock);
+    FPDF_PAGE page = FPDF_LoadPage(o->doc, index);
+    if (!page) { pthread_mutex_unlock(&lock); return JNI_FALSE; }
+    double pw = FPDF_GetPageWidthF(page);
+    jsize ns = lens ? (*env)->GetArrayLength(env, lens) : 0;
+    if (ns > 0) {
+        jint* L = (*env)->GetIntArrayElements(env, lens, NULL);
+        jint* C = (*env)->GetIntArrayElements(env, colors, NULL);
+        jfloat* W = (*env)->GetFloatArrayElements(env, widths, NULL);
+        jfloat* P = (*env)->GetFloatArrayElements(env, pts, NULL);
+        int at = 0;
+        for (int k = 0; k < ns; k++) {
+            int cnt = L[k];
+            if (cnt >= 2) {
+                double x, y;
+                to_page(page, P[at * 2], P[at * 2 + 1], &x, &y);
+                FPDF_PAGEOBJECT path = FPDFPageObj_CreateNewPath((float)x, (float)y);
+                for (int j = 1; j < cnt; j++) { to_page(page, P[(at + j) * 2], P[(at + j) * 2 + 1], &x, &y); FPDFPath_LineTo(path, (float)x, (float)y); }
+                unsigned int c = (unsigned int)C[k];
+                FPDFPageObj_SetStrokeColor(path, (c >> 16) & 255, (c >> 8) & 255, c & 255, (c >> 24) & 255);
+                FPDFPageObj_SetStrokeWidth(path, (float)(W[k] * pw));
+                FPDFPageObj_SetLineCap(path, FPDF_LINECAP_ROUND);
+                FPDFPageObj_SetLineJoin(path, FPDF_LINEJOIN_ROUND);
+                FPDFPath_SetDrawMode(path, FPDF_FILLMODE_NONE, 1);
+                FPDFPage_InsertObject(page, path);
+            }
+            at += cnt;
+        }
+        (*env)->ReleaseIntArrayElements(env, lens, L, JNI_ABORT); (*env)->ReleaseIntArrayElements(env, colors, C, JNI_ABORT);
+        (*env)->ReleaseFloatArrayElements(env, widths, W, JNI_ABORT); (*env)->ReleaseFloatArrayElements(env, pts, P, JNI_ABORT);
+    }
+    jsize nb = boxes ? (*env)->GetArrayLength(env, boxes) / 4 : 0;
+    if (nb > 0) {
+        jfloat* B = (*env)->GetFloatArrayElements(env, boxes, NULL);
+        jint* BC = (*env)->GetIntArrayElements(env, boxColors, NULL);
+        for (int k = 0; k < nb; k++) {
+            double x1, y1, x2, y2;
+            to_page(page, B[k * 4], B[k * 4 + 1], &x1, &y1); to_page(page, B[k * 4 + 2], B[k * 4 + 3], &x2, &y2);
+            double l = x1 < x2 ? x1 : x2, bo = y1 < y2 ? y1 : y2;
+            FPDF_PAGEOBJECT rc = FPDFPageObj_CreateNewRect((float)l, (float)bo, (float)fabs(x2 - x1), (float)fabs(y2 - y1));
+            unsigned int c = (unsigned int)BC[k];
+            FPDFPageObj_SetFillColor(rc, (c >> 16) & 255, (c >> 8) & 255, c & 255, (c >> 24) & 255);
+            FPDFPath_SetDrawMode(rc, FPDF_FILLMODE_WINDING, 0);
+            FPDFPage_InsertObject(page, rc);
+        }
+        (*env)->ReleaseFloatArrayElements(env, boxes, B, JNI_ABORT); (*env)->ReleaseIntArrayElements(env, boxColors, BC, JNI_ABORT);
+    }
+    jsize nn = notes ? (*env)->GetArrayLength(env, notes) : 0;
+    if (nn > 0) {
+        jfloat* N = (*env)->GetFloatArrayElements(env, noteXY, NULL);
+        for (int k = 0; k < nn; k++) {
+            jstring js = (jstring)(*env)->GetObjectArrayElement(env, notes, k);
+            if (!js) continue;
+            double x, y; to_page(page, N[k * 2], N[k * 2 + 1], &x, &y);
+            FPDF_ANNOTATION an = FPDFPage_CreateAnnot(page, FPDF_ANNOT_TEXT);
+            if (an) {
+                FS_RECTF r; r.left = (float)x; r.right = (float)x + 20; r.top = (float)y; r.bottom = (float)y - 20;
+                FPDFAnnot_SetRect(an, &r);
+                FPDFAnnot_SetColor(an, FPDFANNOT_COLORTYPE_Color, 255, 109, 0, 255);
+                jsize len = (*env)->GetStringLength(env, js);
+                unsigned short* w = (unsigned short*)calloc((size_t)len + 1, sizeof(unsigned short));
+                if (w) {
+                    (*env)->GetStringRegion(env, js, 0, len, (jchar*)w);
+                    FPDFAnnot_SetStringValue(an, "Contents", (FPDF_WIDESTRING)w);
+                    free(w);
+                }
+                FPDFPage_CloseAnnot(an);
+            }
+            (*env)->DeleteLocalRef(env, js);
+        }
+        (*env)->ReleaseFloatArrayElements(env, noteXY, N, JNI_ABORT);
+    }
+    int ok = FPDFPage_GenerateContent(page);
+    FPDF_ClosePage(page);
+    pthread_mutex_unlock(&lock);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL Java_com_makitian_aipdf_Pdfium_nOutSave(JNIEnv* env, jclass cls, jlong oh, jint outFd) {
+    Out* o = (Out*)(intptr_t)oh;
+    if (!o) return JNI_FALSE;
+    Writer w; memset(&w, 0, sizeof w);
+    w.fw.version = 1; w.fw.WriteBlock = write_block; w.fd = outFd;
+    pthread_mutex_lock(&lock);
+    int ok = FPDF_SaveAsCopy(o->doc, &w.fw, FPDF_NO_INCREMENTAL);
+    pthread_mutex_unlock(&lock);
+    return (ok && !w.err) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL Java_com_makitian_aipdf_Pdfium_nOutClose(JNIEnv* env, jclass cls, jlong oh) {
+    Out* o = (Out*)(intptr_t)oh;
+    if (!o) return;
+    pthread_mutex_lock(&lock);
+    if (o->own && o->doc) FPDF_CloseDocument(o->doc);
+    pthread_mutex_unlock(&lock);
+    free(o);
 }

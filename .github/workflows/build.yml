@@ -20,7 +20,7 @@ jobs:
       - name: PDFium (Google's PDF engine) for text, bookmarks and page copying
         run: |
           mkdir -p app/pdfium
-          if curl -fsSL https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-android-arm64.tgz | tar xz -C app/pdfium; then
+          if curl -fsSL https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8193/pdfium-android-arm64.tgz | tar xz -C app/pdfium; then
             mkdir -p app/src/main/jniLibs/arm64-v8a && cp app/pdfium/lib/libpdfium.so app/src/main/jniLibs/arm64-v8a/
           else
             echo "PDFium not available; the app falls back to Android's engine" && rm -rf app/pdfium
