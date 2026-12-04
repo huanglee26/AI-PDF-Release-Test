@@ -35,6 +35,12 @@ jobs:
       - name: Build the Windows app
         working-directory: desktop
         run: gradle createDistributable --no-daemon --stacktrace
+      - name: Show packaging logs if packaging failed
+        if: failure()
+        shell: pwsh
+        run: |
+          Get-ChildItem desktop/build/compose/logs -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "== $($_.FullName)"; Get-Content $_.FullName -Tail 40 }
+          Get-Content desktop/build/compose/tmp/createRuntimeImage.args.txt -ErrorAction SilentlyContinue
       # ---------- check the built app really works on Windows ----------
       - name: Cache the test model
         uses: actions/cache@v5
