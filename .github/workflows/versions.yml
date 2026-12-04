@@ -1,7 +1,7 @@
 name: Latest versions
 on:
   push:
-    paths: [".github/workflows/versions.yml"]
+    branches: [upgrade]
 jobs:
   v:
     runs-on: ubuntu-latest
