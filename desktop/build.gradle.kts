@@ -32,7 +32,10 @@ compose.desktop {
             packageVersion = "1.0.0"
             description = "Offline study assistant for your own books"
             vendor = "MakiTiAn"
-            includeAllModules = true
+            // the Java parts the app uses (Java 25 can't copy "all modules": its jlink tool isn't packageable)
+            modules("java.desktop", "java.sql", "java.net.http", "java.prefs", "java.naming", "java.management", "java.logging",
+                "java.scripting", "java.xml", "java.instrument", "java.security.jgss", "jdk.unsupported", "jdk.charsets",
+                "jdk.localedata", "jdk.zipfs", "jdk.accessibility", "jdk.net", "jdk.crypto.cryptoki")
             windows { menu = true; shortcut = true; dirChooser = true; upgradeUuid = "6f1d7c2e-3b7a-4f0e-9a51-2c4d8e7b9a10"; iconFile.set(project.file("icon.ico")) }
         }
     }
