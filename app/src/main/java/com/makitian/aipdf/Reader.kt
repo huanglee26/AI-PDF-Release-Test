@@ -96,6 +96,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
@@ -196,17 +197,31 @@ class PdfDoc(ctx: Context, private val uri: Uri) : Doc {
     }
 }
 
-class TextDoc(val sections: List<CharSequence>) : Doc {
+/** EPUB, Word and TXT books: sections of text; Word and EPUB also keep their layout ([rich]) and pictures ([zip]). */
+class TextDoc(val sections: List<CharSequence>, val rich: List<RichSection>? = null, val zip: BookZip? = null) : Doc {
     override val count = sections.size
-    override fun close() {}
+    override fun close() { zip?.close() }
     fun title(i: Int) = sections[i].toString().lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(80) ?: "Section ${i + 1}"
 }
 
-fun openDoc(ctx: Context, b: Book): Doc = when (b.kind) {
-    "epub" -> TextDoc(Formats.epubChapters(ctx, Uri.parse(b.uri)).map { Html.fromHtml(it, Html.FROM_HTML_MODE_COMPACT) })
-    "txt" -> TextDoc(Formats.txtParts(ctx, Uri.parse(b.uri)))
-    "docx" -> TextDoc(Formats.docxSections(ctx, Uri.parse(b.uri)))
-    else -> PdfDoc(ctx, Uri.parse(b.uri))
+fun openDoc(ctx: Context, b: Book): Doc {
+    val uri = Uri.parse(b.uri)
+    return when (b.kind) {
+        "epub" -> runCatching {
+            val rich = Formats.epubChapterFiles(ctx, uri).map { (path, html) ->
+                RichDoc.html(html, path.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" })
+            }
+            TextDoc(rich.map { it.text }, rich, BookZip(ctx, uri))
+        }.getOrElse { TextDoc(Formats.epubChapters(ctx, uri).map { Html.fromHtml(it, Html.FROM_HTML_MODE_COMPACT) }) }
+        "txt" -> TextDoc(Formats.txtParts(ctx, uri))
+        "docx" -> runCatching {
+            val parts = Formats.zipFiles(ctx, uri) { it.startsWith("word/") && !it.startsWith("word/media/") }
+            val rich = RichDoc.docx { parts[it] }
+            check(rich.isNotEmpty())
+            TextDoc(rich.map { it.text }, rich, BookZip(ctx, uri))
+        }.getOrElse { TextDoc(Formats.docxSections(ctx, uri)) }
+        else -> PdfDoc(ctx, uri)
+    }
 }
 
 fun highlightText(text: String, terms: List<String>, mark: Color): AnnotatedString = buildAnnotatedString {
@@ -689,7 +704,7 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
                                 }
                             },
                             onTapNote = { noteFor = it })
-                        is TextDoc -> TextSection(doc.sections[i], m, mode, vm.textScale, pageAnnots,
+                        is TextDoc -> TextSection(doc.sections[i], m, mode, vm.textScale, pageAnnots, doc.rich?.getOrNull(i), doc.zip,
                             onHighlight = { s, e, note ->
                                 add(Annot(0, book.id, page, "texthl", Ink.rangeJson(s, e), doc.sections[i].substring(s, e), "", Ink.HIGHLIGHT), note)
                             },
@@ -979,19 +994,28 @@ private fun SelectionBar(modifier: Modifier, onCopy: () -> Unit, onHighlight: (B
 
 @Composable
 private fun TextSection(text: CharSequence, terms: List<String>?, mode: String, scale: Float, pageAnnots: List<Annot>,
+                        rich: RichSection?, zip: BookZip?,
                         onHighlight: (Int, Int, Boolean) -> Unit, onAsk: (String) -> Unit = {}) {
-    val shown = remember(text, terms, pageAnnots) {
+    val fg = when (mode) { "night" -> 0xFFDDDDDD.toInt(); "gray" -> 0xFFD6D6D6.toInt(); else -> MaterialTheme.colorScheme.onSurface.toArgb() }
+    val bg = when (mode) { "night" -> 0xFF000000.toInt(); "gray" -> 0xFF3A3D41.toInt(); else -> MaterialTheme.colorScheme.surface.toArgb() }
+    val density = LocalDensity.current
+    val textPx = with(density) { (17f * scale).sp.toPx() }
+    val shown = remember(text, terms, pageAnnots, rich, bg, textPx) {
         SpannableStringBuilder(text).also { sb ->
+            if (rich != null) runCatching { RichSpans.apply(rich, sb, bg, textPx, density.density) }
             pageAnnots.filter { it.type == "texthl" }.forEach { a ->
-                Ink.range(a.data)?.let { r -> if (r.last < sb.length) sb.setSpan(BackgroundColorSpan(0x77FFD600), r.first, r.last + 1, 0) }
+                highlightRange(a, sb)?.let { r -> sb.setSpan(BackgroundColorSpan(0x77FFD600), r.first, r.last + 1, 0) }
             }
             if (!terms.isNullOrEmpty()) Regex("[A-Za-z0-9]+").findAll(sb).forEach { m ->
                 if (terms.any { Db.matches(m.value, it) }) sb.setSpan(BackgroundColorSpan(0x99FFAB40.toInt()), m.range.first, m.range.last + 1, 0)
             }
         }
     }
-    val fg = when (mode) { "night" -> 0xFFDDDDDD.toInt(); "gray" -> 0xFFD6D6D6.toInt(); else -> MaterialTheme.colorScheme.onSurface.toArgb() }
-    val bg = when (mode) { "night" -> 0xFF000000.toInt(); "gray" -> 0xFF3A3D41.toInt(); else -> MaterialTheme.colorScheme.surface.toArgb() }
+    if (rich != null && zip != null) {
+        RichSectionView(rich, shown, bg, fg, 17f * scale, zip, onHighlight, onAsk)
+        HorizontalDivider()
+        return
+    }
     val callback = rememberUpdatedState(onHighlight)
     val ask = rememberUpdatedState(onAsk)
     AndroidView(factory = { c ->

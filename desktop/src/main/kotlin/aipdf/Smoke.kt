@@ -65,7 +65,10 @@ fun selfTest(args: List<String>) {
         put("mimetype", "application/epub+zip")
         put("META-INF/container.xml", "<?xml version=\"1.0\"?><container><rootfiles><rootfile full-path=\"OEBPS/book.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>")
         put("OEBPS/book.opf", "<?xml version=\"1.0\"?><package><manifest><item id=\"c1\" href=\"c1.xhtml\" media-type=\"application/xhtml+xml\"/></manifest><spine><itemref idref=\"c1\"/></spine></package>")
-        put("OEBPS/c1.xhtml", "<html><body><h1>Tides</h1><p>The pull of the Moon causes two high tides each day.</p></body></html>")
+        put("OEBPS/c1.xhtml", "<html><body><h1>Tides</h1><p>The pull of the Moon causes two high tides each day.</p>" +
+            "<ul><li>Spring tides</li><li>Neap tides</li></ul><p><img src=\"img/moon.png\" width=\"200\" height=\"100\"/></p>" +
+            "<table><tr><th>Tide</th><th>When</th></tr><tr><td>Spring</td><td>Full and new moon</td></tr></table></body></html>")
+        z.putNextEntry(ZipEntry("OEBPS/img/moon.png")); javax.imageio.ImageIO.write(java.awt.image.BufferedImage(20, 10, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", z)
     }
 
     // ---- the real app state, as the window uses it ----
@@ -82,6 +85,35 @@ fun selfTest(args: List<String>) {
         check("find in book", s.findInBook(b.id, "mitochondria").any { it.first == 2 }, s.findInBook(b.id, "mitochondria").map { it.first })
         val img = runCatching { Formats.openPdf(File(b.path)).use { Formats.renderPage(it, 0, 1f, listOf("chlorophyll")) } }
         check("PDF page renders", img.getOrNull()?.let { it.width > 100 } == true, img.exceptionOrNull()?.message)
+    }
+
+    // ---- Word and EPUB keep their layout: headings, lists, tables, pictures ----
+    run {
+        val f = File(work, "Rich.docx"); writeRichDocx(f)
+        val r = runCatching { Formats.docxRich(f) }
+        val sec = r.getOrNull()?.firstOrNull()
+        check("Word layout read", sec != null, r.exceptionOrNull()?.message)
+        if (sec != null) {
+            val paras = sec.blocks.filterIsInstance<RichBlock.Para>()
+            val table = sec.blocks.filterIsInstance<RichBlock.Table>().firstOrNull()
+            check("Word heading", paras.any { it.heading == 1 && sec.text.substring(it.start, it.end) == "Dengue" })
+            check("Word numbered and bulleted lists", paras.map { it.marker }.containsAll(listOf("1.", "2.", "•")), paras.map { it.marker })
+            check("Word bold text", sec.styles.any { it.bold && sec.text.substring(it.start, it.end) == "fluids" }, sec.styles.map { sec.text.substring(it.start, it.end) })
+            check("Word table", table != null && table.rows.size == 2 && table.rows[0].cells.size == 2 && table.rows[0].cells[0].back != null,
+                table?.rows?.map { r -> r.cells.map { c -> c.paras.joinToString("/") { sec.text.substring(it.start, it.end) } } })
+            val pic = paras.flatMap { it.images }.firstOrNull()
+            check("Word picture", pic != null && java.util.zip.ZipFile(f).use { z -> z.getEntry(pic.key) != null } && pic.ratio > 0.4f && pic.ratio < 0.6f, pic?.key)
+            check("Word text same as index", Formats.docxSections(f) == listOf(sec.text), Formats.docxSections(f))
+            val doc = openText(f, "docx")
+            check("Word opens with layout", doc.rich != null && doc.zip != null); doc.close()
+        }
+        val ep = lib.firstOrNull { it.kind == "epub" }
+        val ch = ep?.let { runCatching { openText(File(it.path), "epub") }.getOrNull() }
+        check("EPUB opens with layout", ch?.rich?.size == 1 && ch.rich!![0].blocks.any { it is RichBlock.Table } &&
+            ch.rich!![0].blocks.filterIsInstance<RichBlock.Para>().any { it.marker == "•" } &&
+            ch.rich!![0].blocks.filterIsInstance<RichBlock.Para>().any { p -> p.images.any { i -> ch.zip!!.getEntry(i.key) != null } },
+            ch?.rich?.firstOrNull()?.let { dumpBlocks(it) })
+        ch?.close()
     }
 
     // ---- stopping and choosing another folder while reading ----
@@ -147,4 +179,36 @@ fun selfTest(args: List<String>) {
     s.close()
     println(if (fails.isEmpty()) "ALL PASSED" else "FAILED: ${fails.joinToString("; ")}")
     exitProcess(if (fails.isEmpty()) 0 else 1)
+}
+
+/** A small Word file with a heading, lists, bold text, a shaded table and a picture (for the self-test). */
+fun writeRichDocx(f: File) {
+    ZipOutputStream(f.outputStream()).use { z ->
+        fun put(n: String, s: String) { z.putNextEntry(ZipEntry(n)); z.write(s.toByteArray()) }
+        put("[Content_Types].xml", "<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"/>")
+        put("word/_rels/document.xml.rels", "<?xml version=\"1.0\"?><Relationships><Relationship Id=\"rId5\" Type=\"image\" Target=\"media/pic.png\"/></Relationships>")
+        put("word/numbering.xml", "<?xml version=\"1.0\"?><w:numbering>" +
+            "<w:abstractNum w:abstractNumId=\"0\"><w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/><w:numFmt w:val=\"decimal\"/><w:lvlText w:val=\"%1.\"/></w:lvl></w:abstractNum>" +
+            "<w:abstractNum w:abstractNumId=\"1\"><w:lvl w:ilvl=\"0\"><w:numFmt w:val=\"bullet\"/><w:lvlText w:val=\"\uF0B7\"/></w:lvl></w:abstractNum>" +
+            "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num><w:num w:numId=\"2\"><w:abstractNumId w:val=\"1\"/></w:num></w:numbering>")
+        fun p(text: String, pPr: String = "", rPr: String = "") = "<w:p><w:pPr>$pPr</w:pPr><w:r>${if (rPr.isEmpty()) "" else "<w:rPr>$rPr</w:rPr>"}<w:t xml:space=\"preserve\">$text</w:t></w:r></w:p>"
+        val num = { id: Int -> "<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"$id\"/></w:numPr>" }
+        put("word/document.xml", "<?xml version=\"1.0\"?><w:document><w:body>" +
+            p("Dengue", "<w:pStyle w:val=\"Heading1\"/>") +
+            "<w:p><w:r><w:t xml:space=\"preserve\">Give oral </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>fluids</w:t></w:r><w:r><w:t xml:space=\"preserve\"> early.</w:t></w:r></w:p>" +
+            p("Check hydration", num(1)) + p("Check platelets", num(1)) + p("Paracetamol for fever", num(2)) +
+            "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"3000\"/><w:gridCol w:w=\"6000\"/></w:tblGrid>" +
+            "<w:tr><w:tc><w:tcPr><w:shd w:val=\"clear\" w:fill=\"D9E6F2\"/></w:tcPr>${p("Phase")}</w:tc><w:tc>${p("Days")}</w:tc></w:tr>" +
+            "<w:tr><w:tc>${p("Febrile")}</w:tc><w:tc>${p("1 to 3")}</w:tc></w:tr></w:tbl>" +
+            "<w:p><w:r><w:drawing><wp:inline><wp:extent cx=\"1905000\" cy=\"952500\"/><a:graphic><a:blip r:embed=\"rId5\"/></a:graphic></wp:inline></w:drawing></w:r></w:p>" +
+            p("The end.") + "</w:body></w:document>")
+        z.putNextEntry(ZipEntry("word/media/pic.png")); javax.imageio.ImageIO.write(java.awt.image.BufferedImage(40, 20, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", z)
+    }
+}
+
+fun dumpBlocks(s: RichSection) = s.blocks.joinToString("; ") { b ->
+    when (b) {
+        is RichBlock.Para -> "P(${b.marker}${s.text.substring(b.start, b.end).take(20)}${if (b.images.isNotEmpty()) " img" else ""})"
+        is RichBlock.Table -> "T(${b.rows.size}x${b.rows.firstOrNull()?.cells?.size})"
+    }
 }

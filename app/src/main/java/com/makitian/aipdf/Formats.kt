@@ -100,13 +100,19 @@ object Formats {
     private val isText = { n: String -> n.lowercase().let { it.endsWith(".xhtml") || it.endsWith(".html") || it.endsWith(".htm") || it.endsWith(".opf") || it.endsWith(".xml") } }
 
     /** Chapters in reading order, as cleaned HTML. Empty chapters are skipped. */
-    fun epubChapters(ctx: Context, uri: Uri): List<String> {
+    fun epubChapters(ctx: Context, uri: Uri): List<String> = epubChapterFiles(ctx, uri).map { it.second }
+
+    /** The same chapters with their path in the book file (for their pictures): (path, html). */
+    fun epubChapterFiles(ctx: Context, uri: Uri): List<Pair<String, String>> {
         val files = readZip(ctx, uri, isText)
         val opf = parseOpf(files) ?: return emptyList()
-        return opf.spine.mapNotNull { id -> opf.items[id]?.get("href")?.let { files[resolve(opf.dir, it)]?.decodeToString() } }
-            .map { it.replace(Regex("(?is)<head.*?</head>|<style.*?</style>|<script.*?</script>"), "") }
-            .filter { htmlToText(it).isNotBlank() }
+        return opf.spine.mapNotNull { id -> opf.items[id]?.get("href")?.let { resolve(opf.dir, it) }?.let { path -> files[path]?.decodeToString()?.let { path to it } } }
+            .map { (path, html) -> path to html.replace(Regex("(?is)<head.*?</head>|<style.*?</style>|<script.*?</script>"), "") }
+            .filter { htmlToText(it.second).isNotBlank() }
     }
+
+    /** Small files of a book (Word's XML parts), by name. */
+    fun zipFiles(ctx: Context, uri: Uri, want: (String) -> Boolean): Map<String, ByteArray> = readZip(ctx, uri, want)
 
     fun epubCover(ctx: Context, uri: Uri, width: Int): Bitmap? = runCatching {
         val opf = parseOpf(readZip(ctx, uri, isText)) ?: return null

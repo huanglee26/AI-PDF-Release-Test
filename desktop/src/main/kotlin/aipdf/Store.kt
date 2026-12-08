@@ -16,6 +16,9 @@ class Store(dbFile: File) {
             s.executeUpdate("CREATE VIRTUAL TABLE IF NOT EXISTS chunks_terms USING fts5vocab(chunks, 'row')")
             // printed page number = PDF page - poffset (NULL = not worked out yet)
             runCatching { s.executeUpdate("ALTER TABLE files ADD COLUMN poffset INTEGER") }
+            // version 2: Word files are read with their layout (same sections as the reader shows): read them again
+            val v = s.executeQuery("PRAGMA user_version").use { it.next(); it.getInt(1) }
+            if (v < 2) { s.executeUpdate("UPDATE files SET done=0 WHERE kind='docx'"); s.executeUpdate("PRAGMA user_version=2") }
         }
     }
 

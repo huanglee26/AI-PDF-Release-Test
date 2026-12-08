@@ -27,6 +27,9 @@ jobs:
           fi
           echo "NDK_VER=$(ls $ANDROID_HOME/ndk | sort -V | tail -1)" >> $GITHUB_ENV
           echo "CMAKE_VER=$(ls $ANDROID_HOME/cmake | sort -V | tail -1)" >> $GITHUB_ENV
+      - name: Shared code is the same in the phone and PC apps
+        shell: bash
+        run: diff <(tail -n +2 app/src/main/java/com/makitian/aipdf/RichDoc.kt) <(tail -n +2 desktop/src/main/kotlin/aipdf/RichDoc.kt)
       - run: gradle assembleDebug testDebugUnitTest --no-daemon --stacktrace -PndkVer=$NDK_VER -PcmakeVer=$CMAKE_VER
       - uses: actions/upload-artifact@v6
         with:

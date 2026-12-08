@@ -37,21 +37,15 @@ object Formats {
     // ---------- Word (.docx) ----------
     private fun unescape(s: String) = s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
 
-    /** Sections of a Word file: a new one starts at each main heading (or every ~4000 characters). */
-    fun docxSections(f: File): List<String> = ZipFile(f).use { z ->
-        val xml = z.text("word/document.xml") ?: return emptyList()
-        val out = ArrayList<String>(); val cur = StringBuilder()
-        Regex("<w:p[ >].*?</w:p>|<w:p/>", RegexOption.DOT_MATCHES_ALL).findAll(xml).forEach { m ->
-            val p = m.value
-            val text = unescape(Regex("<w:t(?: [^>]*)?>(.*?)</w:t>|<w:tab/>|<w:br/>", RegexOption.DOT_MATCHES_ALL).findAll(p)
-                .joinToString("") { t -> when { t.value.startsWith("<w:tab") -> "\t"; t.value.startsWith("<w:br") -> "\n"; else -> t.groupValues[1] } })
-            val style = Regex("<w:pStyle w:val=\"([^\"]+)\"").find(p)?.groupValues?.get(1)?.lowercase() ?: ""
-            val major = style == "title" || style == "heading1" || style == "heading 1"
-            if (cur.isNotEmpty() && (major || cur.length > 4000)) { out += cur.toString(); cur.clear() }
-            if (text.isNotBlank()) cur.append(if (style.startsWith("heading") || style == "title") "## $text" else text).append("\n")
-        }
-        if (cur.isNotBlank()) out += cur.toString()
-        out
+    /**
+     * Sections of a Word file: a new one starts at each main heading (or after ~4000 characters).
+     * The same text as the reader shows (and as the phone app reads), so search results land in the right place.
+     */
+    fun docxSections(f: File): List<String> = docxRich(f).map { it.text }
+
+    /** The Word file with its layout: headings, lists, tables, pictures. */
+    fun docxRich(f: File): List<RichSection> = ZipFile(f).use { z ->
+        RichDoc.docx { name -> if (name.startsWith("word/media/")) null else z.getEntry(name)?.let { e -> z.getInputStream(e).use { it.readBytes() } } }
     }
 
     // ---------- EPUB ----------
@@ -85,6 +79,14 @@ object Formats {
         val opf = parseOpf(z) ?: return emptyList()
         opf.spine.mapNotNull { id -> opf.items[id]?.get("href")?.let { z.text(resolve(opf.dir, it)) } }
             .map { htmlToText(it) }.filter { it.isNotBlank() }
+    }
+
+    /** The same chapters with their folder in the book file (for pictures): (folder, html). */
+    fun epubChapterFiles(f: File): List<Pair<String, String>> = ZipFile(f).use { z ->
+        val opf = parseOpf(z) ?: return emptyList()
+        opf.spine.mapNotNull { id -> opf.items[id]?.get("href")?.let { resolve(opf.dir, it) }?.let { path -> z.text(path)?.let { path to it } } }
+            .filter { htmlToText(it.second).isNotBlank() }
+            .map { (path, html) -> path.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" } to html }
     }
 
     fun htmlToText(html: String): String {

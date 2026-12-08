@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -74,9 +75,20 @@ class PdfDoc(f: File) : Doc {
     @Synchronized override fun close() { if (!closed) { closed = true; doc.close() } }
 }
 
-class TextDoc(val sections: List<String>) : Doc {
+/** EPUB, Word and TXT books; Word and EPUB also keep their layout ([rich]) and pictures ([zip]). */
+class TextDoc(val sections: List<String>, val rich: List<RichSection>? = null, val zip: java.util.zip.ZipFile? = null) : Doc {
     override val count = sections.size
-    override fun close() {}
+    override fun close() { runCatching { zip?.close() } }
+}
+
+fun openText(f: File, kind: String): TextDoc = when (kind) {
+    "docx" -> runCatching { Formats.docxRich(f).takeIf { it.isNotEmpty() }!!.let { r -> TextDoc(r.map { it.text }, r, java.util.zip.ZipFile(f)) } }
+        .getOrElse { TextDoc(Formats.docxSections(f)) }
+    "epub" -> runCatching {
+        val r = Formats.epubChapterFiles(f).map { (dir, html) -> RichDoc.html(html, dir) }
+        TextDoc(r.map { it.text }, r, java.util.zip.ZipFile(f))
+    }.getOrElse { TextDoc(Formats.epubChapters(f)) }
+    else -> TextDoc(Formats.txtParts(f))
 }
 
 private val INVERT = ColorFilter.colorMatrix(ColorMatrix(floatArrayOf(
@@ -88,7 +100,7 @@ fun Reader(s: AppState, req: ReadReq, onClose: () -> Unit) {
         val r = withContext(Dispatchers.IO) {
             runCatching {
                 val f = File(req.book.path)
-                when (req.book.kind) { "epub" -> TextDoc(Formats.epubChapters(f)); "txt" -> TextDoc(Formats.txtParts(f)); "docx" -> TextDoc(Formats.docxSections(f)); else -> PdfDoc(f) }
+                when (req.book.kind) { "epub", "txt", "docx" -> openText(f, req.book.kind); else -> PdfDoc(f) }
             }
         }
         value = r
@@ -187,9 +199,17 @@ private fun ReaderBody(s: AppState, req: ReadReq, doc: Doc, onClose: () -> Unit)
                                     bmp?.let { Image(it, "Page ${i + 1}", Modifier.fillMaxSize(), colorFilter = if (night) INVERT else null) }
                                 }
                             }
-                            is TextDoc -> SelectionContainer {
-                                Text(highlightText(doc.sections[i], m, Color(0x99FFD600)), Modifier.width(minOf(pageW, 820.dp)).padding(16.dp),
-                                    fontSize = 17.sp, lineHeight = 26.sp, color = if (night) Color(0xFFDDDDDD) else MaterialTheme.colorScheme.onSurface)
+                            is TextDoc -> {
+                                val sec = doc.rich?.getOrNull(i)
+                                val page = if (night) 0xFF000000.toInt() else MaterialTheme.colorScheme.surface.toArgb()
+                                val fg = if (night) 0xFFDDDDDD.toInt() else MaterialTheme.colorScheme.onSurface.toArgb()
+                                if (sec != null && doc.zip != null) {
+                                    val styled = remember(sec, m, page) { richText(sec, page, m, Color(0x99FFD600)) }
+                                    RichSectionView(sec, styled, page, fg, doc.zip, minOf(pageW, 820.dp))
+                                } else SelectionContainer {
+                                    Text(highlightText(doc.sections[i], m, Color(0x99FFD600)), Modifier.width(minOf(pageW, 820.dp)).padding(16.dp),
+                                        fontSize = 17.sp, lineHeight = 26.sp, color = Color(fg))
+                                }
                             }
                         }
                     }
