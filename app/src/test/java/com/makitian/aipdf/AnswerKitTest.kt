@@ -56,6 +56,15 @@ class AnswerKitTest {
         assertEquals("The 4-2-1 rule: 10 kg × 4 mL/kg/h = 40 mL/h", MathCheck.fix("The 4-2-1 rule: 10 kg × 4 mL/kg/h = 40 mL/h").first)
     }
 
+    @Test fun latexAndBracketsAreChecked() {
+        val a = "Remaining weight (36 kg - 20 kg = 10 kg): \$20 \\text{ mL/kg/day} \\times 10 \\text{ kg} = 320 \\text{ mL/day}\$ [1]."
+        val plain = AnswerKit.delatex(a)
+        assertEquals("Remaining weight (36 kg - 20 kg = 10 kg): 20 mL/kg/day × 10 kg = 320 mL/day [1].", plain)
+        assertEquals(2, MathCheck.errors(plain).size)
+        assertEquals("1000 mL/day + 500 mL/day = **1500 mL/day**", AnswerKit.delatex("\$1000 \\text{ mL/day} + 500 \\text{ mL/day} = \\mathbf{1500 \\text{ mL/day}}\$"))
+        assertEquals("costs \$5 and 10% off", AnswerKit.delatex("costs \$5 and 10\\% off"))
+    }
+
     @Test fun promptAsksForWorking() {
         val p = AnswerKit.prompt(q, listOf(Src("Nelson", "p.", 400, book, true)), null, null, "detailed", 800)
         assertTrue(p.contains("### Working") && p.contains("Remaining 7 km − 2 km = 5 km"))

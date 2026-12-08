@@ -169,6 +169,23 @@ Rules:
         return t
     }
 
+    /** Math written as LaTeX ($20 \\text{ mL} \\times 10$) turned into plain text (20 mL × 10), which the reader and the checks understand. */
+    fun delatex(t: String): String {
+        if (!t.contains('\\')) return t
+        // $…$ and $$…$$ around math (only when it holds a LaTeX command, so "$5" stays)
+        var s = t.replace(Regex("\\$\\$?([^$\\n]*?)\\$\\$?")) { m -> if (m.groupValues[1].contains('\\')) m.groupValues[1] else m.value }
+        repeat(3) {
+            s = s.replace(Regex("\\\\(?:text|mathrm|textrm|operatorname)\\s*\\{([^{}]*)\\}"), "$1")
+                .replace(Regex("\\\\(?:mathbf|textbf|boldsymbol)\\s*\\{([^{}]*)\\}"), "**$1**")
+                .replace(Regex("\\\\(?:dfrac|tfrac|frac)\\s*\\{([^{}]*)\\}\\s*\\{([^{}]*)\\}"), "($1) ÷ ($2)")
+        }
+        listOf("\\left" to "", "\\right" to "", "\\rightarrow" to "→", "\\Rightarrow" to "⇒", "\\times" to "×", "\\cdot" to "×", "\\div" to "÷",
+            "\\approx" to "≈", "\\leq" to "≤", "\\geq" to "≥", "\\le" to "≤", "\\ge" to "≥", "\\pm" to "±", "\\%" to "%", "\\quad" to " ",
+            "\\degree" to "°", "^\\circ" to "°", "\\mu" to "µ", "\\to" to "→", "\\," to " ", "\\;" to " ", "\\ " to " ")
+            .forEach { (a, b) -> s = s.replace(a, b) }
+        return s.replace(Regex("[ \\t]{2,}"), " ")
+    }
+
     /** Books for children (shown as PEDIATRIC so their doses aren't mistaken for adult ones). */
     fun pediatric(name: String) = Regex("(?i)p(a)?ediatric|\\bpedia\\b|nelson|neonat|child").containsMatchIn(name)
 
@@ -189,7 +206,7 @@ Rules:
     fun guard(answer0: String, sources: List<String>, question: String = "", whole: Boolean = true): String {
         fun norm(s: String) = s.replace(Regex("[\u2013\u2014\u2212]"), "-").replace(Regex("(?<=\\d),(?=\\d{3})"), "").replace('\u00A0', ' ')
         // the arithmetic in the answer is redone in code first; its results (and the question's own values) count as checked
-        val (answer, results) = MathCheck.fix(answer0)
+        val (answer, results) = MathCheck.fix(delatex(answer0))
         val given = NUM_UNIT.findAll(norm(question)).map { it.groupValues[1] }.toSet()
         val texts = sources.map { norm(it) }
         val all = texts.joinToString(" ") + " " + (given + results + MathCheck.CONSTANTS).joinToString(" ")
@@ -372,7 +389,10 @@ object MathCheck {
                 if (toks[k] !is Tok.Eq) { k++; continue }
                 var a = k - 1
                 while (a >= 0 && (toks[a] is Tok.N || toks[a] is Tok.Op || toks[a] is Tok.U)) a--
-                val left = toks.subList(a + 1, k)
+                var left = toks.subList(a + 1, k)
+                // "(36 kg − 20 kg = 16 kg)": an opening bracket before the sum isn't part of it
+                while (left.isNotEmpty() && (left[0] as? Tok.Op)?.c == '(' && left.count { (it as? Tok.Op)?.c == '(' } > left.count { (it as? Tok.Op)?.c == ')' })
+                    left = left.drop(1)
                 // the stated result: the first number after "=", if it stands alone (not the start of another expression)
                 var b = k + 1
                 while (b < toks.size && toks[b] is Tok.U) b++
