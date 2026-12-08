@@ -45,7 +45,7 @@ android {
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
-            all { it.systemProperty("roborazzi.test.record", "true") }
+            all { it.systemProperty("roborazzi.test.record", "true"); it.testLogging { showStandardStreams = true } }
         }
     }
 }
@@ -69,6 +69,8 @@ dependencies {
     implementation("androidx.documentfile:documentfile:1.1.0")
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     implementation("com.google.mediapipe:tasks-text:0.10.35")
+    // sharper source picking: a small model that scores question + passage pairs
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.20.1")
     implementation("com.google.mlkit:text-recognition:16.0.1")
 }

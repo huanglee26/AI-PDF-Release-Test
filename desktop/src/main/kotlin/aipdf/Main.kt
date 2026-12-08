@@ -291,6 +291,41 @@ class AppState(private val scope: CoroutineScope) {
         if (left == 0) meaningInfo = "Ready: ${"%,d".format(store.countVecs())} passages"
     }
 
+    // ---------- sharper source picking (a small model reads the question with each of the best passages) ----------
+    var rerankOn by mutableStateOf(prefs.getBoolean("rerank", true)); private set
+    var rerankInfo by mutableStateOf(""); private set
+    private val rerankDir get() = File(APP_DIR, "rerank")
+    fun changeRerank(on: Boolean) {
+        rerankOn = on; prefs.putBoolean("rerank", on)
+        if (on) scope.launch(background) { prepareRerank() } else rerankInfo = "Off: sources are picked by words and meaning only."
+    }
+    private fun prepareRerank() {
+        if (!rerankOn) return
+        if (!Reranker.present(rerankDir)) {
+            rerankInfo = "Downloading (about ${Reranker.SIZE_MB} MB)…"
+            if (!Reranker.download(rerankDir, { rerankInfo = it }, { ErrorLog.add("rerank download", it) })) {
+                rerankInfo = "Couldn't download it (no internet?). It will try again next time."; return
+            }
+        }
+        rerankInfo = if (Reranker.get(rerankDir, 2) { ErrorLog.add("rerank model", it) } != null) "Ready" else "Couldn't start on this PC: sources are picked by words and meaning only."
+    }
+    /** The sharper look for one question; null when it's off or not ready. */
+    private fun rerankFor(question: String): ((List<String>) -> FloatArray?)? =
+        if (!rerankOn) null else Reranker.get(rerankDir, 2)?.let { r -> { ps: List<String> -> runCatching { r.score(question, ps) }.onFailure { ErrorLog.add("rerank", it) }.getOrNull() } }
+
+    // ---------- the search check: questions whose right page is known ----------
+    private val checkFile get() = File(APP_DIR, "search-check.txt")
+    var checkProbes by mutableStateOf(SearchKit.decode(runCatching { checkFile.readText() }.getOrNull())); private set
+    fun saveProbes(ps: List<SearchKit.Probe>) { checkProbes = ps; runCatching { checkFile.writeText(SearchKit.encode(ps)) } }
+
+    /** The sources the AI would get for a question (without the AI's extra keywords). */
+    fun findSources(question: String, limit: Int = 5, opts: SearchKit.Opts = SearchKit.Opts()): List<Hit> =
+        store.search(TextUtil.expand(question), null, limit, TextUtil.terms(question), null, meaningOf(question),
+            question = question, rerank = if (opts.rerank) rerankFor(question) else null, opts = opts)
+
+    fun runCheck(probes: List<SearchKit.Probe>, opts: SearchKit.Opts = SearchKit.Opts()): List<SearchKit.ProbeResult> =
+        SearchKit.check(probes) { q -> findSources(q, 5, opts).map { Triple(it.book, it.page, it.printed) } }
+
     /** The question's meaning vector, if search by meaning is ready. */
     private fun meaningOf(text: String): FloatArray? =
         if (!meaningOn) null else runCatching { Meaning.encoder()?.embed(listOf(text), 64)?.firstOrNull() }.getOrNull()
@@ -303,6 +338,7 @@ class AppState(private val scope: CoroutineScope) {
             try {
                 indexer.sync(File(f), { syncStop }) { status = it; books = store.books() }
                 prepareMeaning { syncStop }
+                if (!syncStop) prepareRerank()
                 if (!syncStop) status = "Library up to date"
             }
             catch (e: Indexer.Stopped) { status = "Stopped" }
@@ -476,14 +512,16 @@ class AppState(private val scope: CoroutineScope) {
                     .map { it.trim() }.filter { TextUtil.terms(it).isNotEmpty() }
                 val split = !compare && parts.size == 2 && (TextUtil.terms(parts[1]) - TextUtil.terms(parts[0]).toSet()).isNotEmpty()
                 var hits = when {
-                    compare -> store.search(sq, category, 40, TextUtil.terms(question), picked, qv).distinctBy { it.fileId }.take(4)
+                    compare -> store.search(sq, category, 40, TextUtil.terms(question), picked, qv, question = rq, opts = SearchKit.Opts(focus = false)).distinctBy { it.fileId }.take(4)
                     split -> {
                         val q2 = parts[1] + " " + parts[0]
-                        val a = store.search(TextUtil.expand(parts[0]) + " " + aiWords, category, n, TextUtil.terms(parts[0]), picked, meaningOf(parts[0]))
-                        val b = store.search(TextUtil.expand(q2) + " " + aiWords, category, n, TextUtil.terms(q2), picked, meaningOf(q2))
+                        val a = store.search(TextUtil.expand(parts[0]) + " " + aiWords, category, n, TextUtil.terms(parts[0]), picked, meaningOf(parts[0]),
+                            question = parts[0], rerank = rerankFor(parts[0]))
+                        val b = store.search(TextUtil.expand(q2) + " " + aiWords, category, n, TextUtil.terms(q2), picked, meaningOf(q2),
+                            question = parts[1], rerank = rerankFor(parts[1]))
                         (0 until n).flatMap { listOfNotNull(a.getOrNull(it), b.getOrNull(it)) }.distinctBy { it.fileId to it.page }.take(n)
                     }
-                    else -> store.search(sq, category, n, TextUtil.terms(question), picked, qv)
+                    else -> store.search(sq, category, n, TextUtil.terms(question), picked, qv, question = rq, rerank = rerankFor(rq))
                 }
                 // relevance gate: if no passage contains any search word, don't let the AI guess
                 val own = TextUtil.terms(TextUtil.expand(rq) + " " + aiWords)
@@ -669,7 +707,8 @@ class AppState(private val scope: CoroutineScope) {
                 if (model == null) { studyStatus = "Load an AI model first: Settings → AI model."; onReply?.invoke(studyStatus!!); return@launch }
                 studyStatus = "Reading the pages…"
                 val pages: List<Triple<Long, Int, String>> = if (r.topic != null) {
-                    store.search(TextUtil.expand(r.topic), category, 12, TextUtil.terms(r.topic), chosenBooks.ifEmpty { null }, meaningOf(r.topic))
+                    store.search(TextUtil.expand(r.topic), category, 12, TextUtil.terms(r.topic), chosenBooks.ifEmpty { null }, meaningOf(r.topic),
+                        question = r.topic, rerank = rerankFor(r.topic))
                         .map { Triple(it.fileId, it.page, it.text) }
                 } else (r.from..r.to).map { p -> Triple(r.fileId, p, store.pageText(r.fileId, p)) }
                 val parts = StudyMaker.parts(pages)

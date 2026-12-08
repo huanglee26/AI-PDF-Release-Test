@@ -166,6 +166,25 @@ fun AnswerSettings(s: AppState) {
         }
         Switch(s.meaningOn, { s.changeMeaning(it) })
     }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Sharper source picking")
+            Text("A second small model reads your question with each of the best passages and picks those that really answer it. " +
+                "Downloads about ${Reranker.SIZE_MB} MB once, then works offline." + if (s.rerankInfo.isNotBlank()) "\n${s.rerankInfo}" else "",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(s.rerankOn, { s.changeRerank(it) })
+    }
+    var checkOpen by remember { mutableStateOf(false) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Search check")
+            Text("Your own questions with the page that answers them: see how often the app finds that page.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        OutlinedButton({ checkOpen = true }) { Text(if (s.checkProbes.isEmpty()) "Set up" else "Open (${s.checkProbes.size})") }
+    }
+    if (checkOpen) SearchCheckDialog(s.checkProbes, { s.saveProbes(it) }, { ps, o -> s.runCheck(ps, o) }) { checkOpen = false }
     Text("Most questions per quiz", fontWeight = FontWeight.Medium)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         StudyMaker.LIMITS.forEach { n -> FilterChip(s.studyMax == n, { s.changeStudyMax(n) }, { Text("$n") }) }

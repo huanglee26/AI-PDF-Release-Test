@@ -89,6 +89,26 @@ fun SettingsScreen(vm: MainVM, onClose: () -> Unit) {
                 Switch(vm.suggestClearer, { vm.changeSuggestClearer(it) })
             }
             HorizontalDivider()
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Sharper source picking")
+                    Text("A second small model reads your question with each of the best passages and picks those that really answer it. " +
+                        "Downloads about ${Reranker.SIZE_MB} MB once (on Wi-Fi), then works offline." + if (vm.rerankInfo.isNotBlank()) "\n${vm.rerankInfo}" else "",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(vm.rerankOn, { vm.changeRerank(it) })
+            }
+            var checkOpen by remember { mutableStateOf(false) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Search check")
+                    Text("Your own questions with the page that answers them: see how often the app finds that page.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                OutlinedButton({ checkOpen = true }) { Text(if (vm.checkProbes.isEmpty()) "Set up" else "Open (${vm.checkProbes.size})") }
+            }
+            if (checkOpen) SearchCheckDialog(vm.checkProbes, { vm.saveProbes(it) }, { ps, o -> vm.runCheck(ps, o) }) { checkOpen = false }
+            HorizontalDivider()
             Text("Most questions per quiz")
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 StudyMaker.LIMITS.forEach { n -> FilterChip(vm.studyMax == n, { vm.changeStudyMax(n) }, { Text("$n") }) }

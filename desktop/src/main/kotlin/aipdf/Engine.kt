@@ -40,18 +40,37 @@ class Indexer(private val store: Store) {
                         }
                         store.markDone(id, n)
                         runCatching { store.computeOffset(id) }
+                        runCatching { store.setLabels(id, SearchKit.labels(PdfNotes.outline(doc), n)) }
                     }
                     else -> {
                         val sections = when (kind) { "epub" -> Formats.epubChapters(f); "docx" -> Formats.docxSections(f); else -> Formats.txtParts(f) }
                         store.addPages(id, sections.mapIndexed { k, s -> (k + 1) to TextUtil.chunk(s) })
                         store.markDone(id, sections.size)
+                        runCatching { store.setLabels(id, sectionLabels(sections)) }
                     }
                 }
             } catch (e: Stopped) { throw e
             } catch (e: Throwable) { progress("Couldn't read $name: ${e.message}"); store.markDone(id, -1) }
         }
         store.needOffset().forEach { runCatching { store.computeOffset(it) } }
+        // books read before section titles were kept: get their titles now (quick: contents only)
+        store.needLabels().forEach { b ->
+            if (stop()) throw Stopped
+            runCatching {
+                val f = File(b.path)
+                val labels = when (b.kind) {
+                    "pdf" -> Formats.openPdf(f).use { SearchKit.labels(PdfNotes.outline(it), it.numberOfPages) }
+                    "epub" -> sectionLabels(Formats.epubChapters(f)); "docx" -> sectionLabels(Formats.docxSections(f)); else -> sectionLabels(Formats.txtParts(f))
+                }
+                store.setLabels(b.id, labels)
+            }.onFailure { store.setLabels(b.id, arrayOf()) }
+        }
         progress("Library up to date")
+    }
+
+    /** A Word, EPUB or text section's title: its first line. */
+    private fun sectionLabels(sections: List<String>): Array<String?> = arrayOf<String?>(null) + sections.map { s ->
+        s.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.removePrefix("## ")?.take(80)?.takeIf { it.length in 2..80 }
     }
 
     companion object { const val MARK = "\n\u0000PG\u0000\n" }

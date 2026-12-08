@@ -16,6 +16,9 @@ class Store(dbFile: File) {
             s.executeUpdate("CREATE VIRTUAL TABLE IF NOT EXISTS chunks_terms USING fts5vocab(chunks, 'row')")
             // printed page number = PDF page - poffset (NULL = not worked out yet)
             runCatching { s.executeUpdate("ALTER TABLE files ADD COLUMN poffset INTEGER") }
+            // section titles per page ("Dengue › Treatment"), from each book's contents
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS plabels(file_id INTEGER, page INTEGER, label TEXT, PRIMARY KEY(file_id, page))")
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS labelled(file_id INTEGER PRIMARY KEY)")
             // version 2: Word files are read with their layout (same sections as the reader shows): read them again
             val v = s.executeQuery("PRAGMA user_version").use { it.next(); it.getInt(1) }
             if (v < 2) { s.executeUpdate("UPDATE files SET done=0 WHERE kind='docx'"); s.executeUpdate("PRAGMA user_version=2") }
@@ -52,6 +55,8 @@ class Store(dbFile: File) {
 
     @Synchronized private fun clear(id: Long) {
         exec("DELETE FROM chunks WHERE file_id=?", id)
+        exec("DELETE FROM plabels WHERE file_id=?", id); exec("DELETE FROM labelled WHERE file_id=?", id)
+        recent.clear()
         runCatching { exec("DELETE FROM vecs WHERE file_id=?", id) }; vecCache = null
     }
 
@@ -117,6 +122,37 @@ class Store(dbFile: File) {
         } catch (e: Exception) { c.rollback(); throw e } finally { c.autoCommit = true }
     }
 
+    // ---------- section titles ----------
+    /** Saves the section title of each page (index = page) and marks the book as done. */
+    @Synchronized fun setLabels(id: Long, labels: Array<String?>) {
+        c.autoCommit = false
+        try {
+            exec("DELETE FROM plabels WHERE file_id=?", id)
+            c.prepareStatement("INSERT OR REPLACE INTO plabels(file_id, page, label) VALUES(?,?,?)").use { p ->
+                labels.forEachIndexed { pg, l -> if (pg > 0 && !l.isNullOrBlank()) { p.setLong(1, id); p.setInt(2, pg); p.setString(3, l); p.addBatch() } }
+                p.executeBatch()
+            }
+            exec("INSERT OR REPLACE INTO labelled(file_id) VALUES(?)", id)
+            c.commit()
+        } catch (e: Exception) { c.rollback(); throw e } finally { c.autoCommit = true }
+        recent.clear()
+    }
+    /** Books read before section titles were kept. */
+    @Synchronized fun needLabels(): List<Book> = books().filter { it.done && it.pages > 0 }.let { bs ->
+        val have = c.createStatement().use { st -> st.executeQuery("SELECT file_id FROM labelled").use { r -> buildSet { while (r.next()) add(r.getLong(1)) } } }
+        bs.filter { it.id !in have }
+    }
+    private fun labelsOf(keys: Collection<Pair<Long, Int>>): Map<Pair<Long, Int>, String> {
+        if (keys.isEmpty()) return emptyMap()
+        val out = HashMap<Pair<Long, Int>, String>()
+        keys.groupBy { it.first }.forEach { (fid, ks) ->
+            c.prepareStatement("SELECT page, label FROM plabels WHERE file_id=? AND page IN (" + ks.joinToString(",") { it.second.toString() } + ")").use { p ->
+                p.setLong(1, fid); p.executeQuery().use { r -> while (r.next()) out[fid to r.getInt(1)] = r.getString(2) }
+            }
+        }
+        return out
+    }
+
     @Synchronized fun markDone(id: Long, pages: Int) = exec("UPDATE files SET done=1, pages=? WHERE id=?", pages, id)
 
     /** Works out printed page numbers from the numbers that start or end each page (see the Android app). */
@@ -154,49 +190,75 @@ class Store(dbFile: File) {
 
     /** Best passages across the library (BM25 + fit to the question), one per page. */
     /** Best passages for a search; [only] limits it to chosen books. */
+    /** Recent searches (a follow-up about the same topic is instant); emptied when the library changes. */
+    private val recent = object : LinkedHashMap<String, List<Hit>>(16, 0.75f, true) {
+        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, List<Hit>>?) = size > 24
+    }
+
+    /**
+     * The passages that best answer a question: word search and search by meaning find candidates, then
+     * [SearchKit] weighs section titles, the kind of question and index-like pages, and [rerank] (if given)
+     * takes a sharper look at the best ones.
+     */
     @Synchronized fun search(q: String, category: String?, limit: Int = 5, core: List<String> = emptyList(), only: Set<Long>? = null,
-                             qv: FloatArray? = null): List<Hit> {
+                             qv: FloatArray? = null, question: String = "", rerank: ((List<String>) -> FloatArray?)? = null,
+                             opts: SearchKit.Opts = SearchKit.Opts()): List<Hit> {
         val t = TextUtil.terms(q); if (t.isEmpty() && qv == null) return emptyList()
+        val key = listOf(q, category, limit, core, only?.sorted(), qv?.size, question, rerank != null, opts).toString()
+        recent[key]?.let { return it }
         val books = books().associateBy { it.id }
         val sql = "SELECT file_id, page, text, rowid FROM chunks WHERE chunks MATCH ?" +
             (if (category != null && only == null) " AND file_id IN (SELECT id FROM files WHERE category=?)" else "") +
             (if (only != null) " AND file_id IN (" + only.joinToString(",") { it.toString() }.ifEmpty { "-1" } + ")" else "") +
             " ORDER BY bm25(chunks) LIMIT " + (if (limit > 20) 200 else 80)
-        fun hit(fid: Long, pg: Int, text: String): Hit? = books[fid]?.let { b -> Hit(b.id, b.name, b.path, pg, text, b.kind, if (b.poffset != 0 && pg - b.poffset > 0) pg - b.poffset else 0) }
+        class Row(val fid: Long, val page: Int, val text: String)
+        val rows = HashMap<Long, Row>()
         val kw = if (t.isEmpty()) emptyList() else c.prepareStatement(sql).use { p ->
             p.setString(1, t.joinToString(" OR ")); if (category != null && only == null) p.setString(2, category)
-            p.executeQuery().use { r -> buildList { while (r.next()) hit(r.getLong(1), r.getInt(2), r.getString(3))?.let { add(r.getLong(4) to it) } } }
+            p.executeQuery().use { r -> buildList { while (r.next()) { val id = r.getLong(4); if (books[r.getLong(1)] != null) { rows[id] = Row(r.getLong(1), r.getInt(2), r.getString(3)); add(id) } } } }
         }
-        // search by meaning: the passages closest to the question, merged with the keyword ranking (reciprocal-rank fusion)
+        // search by meaning: the passages closest to the question
         val vc = if (qv != null) vecs()?.takeIf { it.dim == qv.size } else null
         val allowed = only ?: category?.let { cat -> books.values.filter { it.category == cat }.map { it.id }.toSet() }
         val byMeaning = if (vc == null) emptyList() else {
             val scored = ArrayList<Pair<Int, Float>>()
             for (i in vc.ids.indices) { if (allowed != null && vc.files[i] !in allowed) continue; scored += i to cosine(qv!!, vc, i) }
-            scored.sortedByDescending { it.second }.take(60).mapNotNull { (i, _) ->
-                c.prepareStatement("SELECT file_id, page, text FROM chunks WHERE rowid=?").use { p ->
-                    p.setLong(1, vc.ids[i]); p.executeQuery().use { r -> if (r.next()) hit(r.getLong(1), r.getInt(2), r.getString(3))?.let { vc.ids[i] to it } else null }
-                }
+            val ids = scored.sortedByDescending { it.second }.take(60).map { vc.ids[it.first] }
+            val missing = ids.filter { it !in rows }
+            if (missing.isNotEmpty()) c.prepareStatement("SELECT rowid, file_id, page, text FROM chunks WHERE rowid IN (" + missing.joinToString(",") + ")").use { p ->
+                p.executeQuery().use { r -> while (r.next()) if (books[r.getLong(2)] != null) rows[r.getLong(1)] = Row(r.getLong(2), r.getInt(3), r.getString(4)) }
             }
+            ids.filter { it in rows }
         }
+        // reciprocal-rank fusion of the two lists, plus how well the passage covers the question's main words
         val fit = TextUtil.Fit(core)
-        val score = HashMap<Long, Double>(); val all = HashMap<Long, Hit>()
-        kw.forEachIndexed { r, (id, h) -> score[id] = (score[id] ?: 0.0) + 1.0 / (60 + r); all[id] = h }
-        byMeaning.forEachIndexed { r, (id, h) -> score[id] = (score[id] ?: 0.0) + 1.0 / (60 + r); all[id] = h }
-        return score.entries.map { (id, sc) ->
+        val score = HashMap<Long, Double>()
+        kw.forEachIndexed { r, id -> score[id] = (score[id] ?: 0.0) + 1.0 / (60 + r) }
+        byMeaning.forEachIndexed { r, id -> score[id] = (score[id] ?: 0.0) + 1.0 / (60 + r) }
+        val base = score.entries.map { (id, sc) ->
             val vi = vc?.index?.get(id)
             val cos = if (vi != null) cosine(qv!!, vc, vi).toDouble() else 0.0
             // passages of books not yet prepared for meaning search keep their keyword score twice, so they aren't pushed down
-            val fair = if (vc != null && vi == null) kw.indexOfFirst { it.first == id }.takeIf { it >= 0 }?.let { 1.0 / (60 + it) } ?: 0.0 else 0.0
-            all[id]!! to sc + fair + 0.03 * cos + fit.bonus(all[id]!!.text)
-        }.sortedByDescending { it.second }.map { it.first }.distinctBy { it.fileId to it.page }.take(limit).map { h ->
-            // add the rest of the page for fuller context
-            val more = c.prepareStatement("SELECT text FROM chunks WHERE file_id=? AND page=? LIMIT 3").use { p ->
-                p.setLong(1, h.fileId); p.setInt(2, h.page)
-                p.executeQuery().use { r -> buildList { while (r.next()) add(r.getString(1)) } }
-            }.filter { it != h.text }.joinToString(" ")
-            h.copy(text = (h.text + " " + more).trim().take(2400))
+            val fair = if (vc != null && vi == null) kw.indexOf(id).takeIf { it >= 0 }?.let { 1.0 / (60 + it) } ?: 0.0 else 0.0
+            id to sc + fair + 0.03 * cos + fit.bonus(rows[id]!!.text)
+        }.sortedByDescending { it.second }.take(60)
+        val labels = if (opts.labels) labelsOf(base.map { rows[it.first]!!.let { r -> r.fid to r.page } }.toSet()) else emptyMap()
+        val cands = base.map { (id, sc) -> val r = rows[id]!!; SearchKit.Cand(id, r.fid, r.page, r.text, labels[r.fid to r.page] ?: "", sc) }
+        val picked = SearchKit.pick(SearchKit.rank(cands, question.ifBlank { q }, core.ifEmpty { SearchKit.words(q) }, opts, rerank), limit, opts)
+        // the rest of each page, for fuller context
+        val more = HashMap<Pair<Long, Int>, MutableList<String>>()
+        picked.groupBy { it.fileId }.forEach { (fid, cs) ->
+            c.prepareStatement("SELECT page, text FROM chunks WHERE file_id=? AND page IN (" + cs.joinToString(",") { it.page.toString() } + ")").use { p ->
+                p.setLong(1, fid); p.executeQuery().use { r -> while (r.next()) more.getOrPut(fid to r.getInt(1)) { ArrayList() } += r.getString(2) }
+            }
         }
+        val out = picked.mapNotNull { cd ->
+            val b = books[cd.fileId] ?: return@mapNotNull null
+            val rest = (more[cd.fileId to cd.page] ?: emptyList<String>()).filter { it != cd.text }.take(3).joinToString(" ")
+            Hit(b.id, b.name, b.path, cd.page, (cd.text + " " + rest).trim().take(2400), b.kind, if (b.poffset != 0 && cd.page - b.poffset > 0) cd.page - b.poffset else 0)
+        }
+        recent[key] = out
+        return out
     }
 
     /** Fixes misspelled search words using the words that actually appear in your books. */

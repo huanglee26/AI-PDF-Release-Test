@@ -214,10 +214,11 @@ object SearchKit {
     /** Where the first right page came (1 = top; 0 = not in the results). */
     data class ProbeResult(val probe: Probe, val rank: Int, val got: List<Pair<String, Int>>)
 
-    fun check(probes: List<Probe>, find: (String) -> List<Pair<String, Int>>): List<ProbeResult> = probes.map { p ->
+    /** [find] gives the results as (book, page, printed page number or 0): a probe's page may be either. */
+    fun check(probes: List<Probe>, find: (String) -> List<Triple<String, Int, Int>>): List<ProbeResult> = probes.map { p ->
         val got = runCatching { find(p.question) }.getOrDefault(emptyList())
-        val r = got.indexOfFirst { (b, pg) -> p.answers.any { (ab, ap) -> ap == pg && b.contains(ab, ignoreCase = true) } } + 1
-        ProbeResult(p, r, got)
+        val r = got.indexOfFirst { (b, pg, pr) -> p.answers.any { (ab, ap) -> (ap == pg || (pr > 0 && ap == pr)) && b.contains(ab, ignoreCase = true) } } + 1
+        ProbeResult(p, r, got.map { (b, pg, pr) -> b to (if (pr > 0) pr else pg) })
     }
 
     fun summary(rs: List<ProbeResult>): String {

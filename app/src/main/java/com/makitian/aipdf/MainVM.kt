@@ -390,6 +390,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
             if (Lib.readStatus(app)?.first == true) return@launch   // already reading in the background
             if (lib.indexer.upToDate(Uri.parse(f))) { status = "Library up to date"; books = db.books() }
             else kotlinx.coroutines.withContext(Dispatchers.Main) { sync() }
+            prepareRerank()
         }
     }
 
@@ -514,6 +515,45 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
     /** Settings → Most questions per quiz (30 unless you choose more). */
     var studyMax by mutableIntStateOf(prefs.getInt("studymax", 30)); private set
     fun changeStudyMax(n: Int) { studyMax = n; prefs.edit().putInt("studymax", n).apply() }
+
+    // ---------- sharper source picking (a small model reads the question with each of the best passages) ----------
+    var rerankOn by mutableStateOf(prefs.getBoolean("rerank", true)); private set
+    var rerankInfo by mutableStateOf(""); private set
+    private val rerankDir get() = File(app.filesDir, "rerank")
+    fun changeRerank(on: Boolean) {
+        rerankOn = on; prefs.edit().putBoolean("rerank", on).apply()
+        if (on) prepareRerank(force = true) else rerankInfo = "Off: sources are picked by words and meaning only."
+    }
+    private var rerankJob: Job? = null
+    /** Downloads the model once (on Wi-Fi, unless [force]: the switch was just turned on), then loads it. */
+    fun prepareRerank(force: Boolean = false) {
+        if (!rerankOn || rerankJob?.isActive == true) return
+        rerankJob = viewModelScope.launch(Lib.background) {
+            if (!Reranker.present(rerankDir)) {
+                val cm = app.getSystemService(android.net.ConnectivityManager::class.java)
+                if (!force && cm?.isActiveNetworkMetered != false) { rerankInfo = "Waiting for Wi-Fi to download (about ${Reranker.SIZE_MB} MB). Or turn the switch off and on to download now."; return@launch }
+                rerankInfo = "Downloading (about ${Reranker.SIZE_MB} MB)…"
+                if (!Reranker.download(rerankDir, { rerankInfo = it }, { android.util.Log.w("aipdf", "rerank download", it) })) {
+                    rerankInfo = "Couldn't download it (no internet?). It will try again next time."; return@launch
+                }
+            }
+            rerankInfo = if (Reranker.get(rerankDir, 2) { android.util.Log.w("aipdf", "rerank model", it) } != null) "Ready" else "Couldn't start on this phone: sources are picked by words and meaning only."
+        }
+    }
+    /** The sharper look for one question; null when it's off or not ready. */
+    private fun rerankFor(question: String): ((List<String>) -> FloatArray?)? =
+        if (!rerankOn) null else Reranker.get(rerankDir, 2)?.let { r -> { ps: List<String> -> runCatching { r.score(question, ps) }.getOrNull() } }
+
+    // ---------- the search check: questions whose right page is known ----------
+    private val checkFile get() = File(app.filesDir, "search-check.txt")
+    var checkProbes by mutableStateOf(SearchKit.decode(runCatching { checkFile.readText() }.getOrNull())); private set
+    fun saveProbes(ps: List<SearchKit.Probe>) { checkProbes = ps; runCatching { checkFile.writeText(SearchKit.encode(ps)) } }
+    /** The sources the AI would get for a question (without the AI's extra keywords). */
+    fun findSources(question: String, limit: Int = 5, opts: SearchKit.Opts = SearchKit.Opts()): List<Hit> =
+        db.search(Db.expand(question), emb.embed(question), null, limit, core = Db.terms(question), question = question,
+            rerank = if (opts.rerank) rerankFor(question) else null, opts = opts)
+    fun runCheck(probes: List<SearchKit.Probe>, opts: SearchKit.Opts = SearchKit.Opts()): List<SearchKit.ProbeResult> =
+        SearchKit.check(probes) { q -> findSources(q, 5, opts).map { Triple(it.book, it.page, it.printed) } }
     fun changeSuggestClearer(on: Boolean) { suggestClearer = on; prefs.edit().putBoolean("suggestclearer", on).apply() }
     fun refreshDecks() = viewModelScope.launch(Dispatchers.IO) { decks = db.decks() }
     fun studyItems(deckId: Long) = db.studyItems(deckId)
@@ -551,7 +591,8 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                 if (!llm.ready) { studyStatus = "Load an AI model first: Settings → AI model."; onReply?.invoke(studyStatus!!); return@launch }
                 studyStatus = "Reading the pages…"
                 val pages: List<Triple<Long, Int, String>> = if (r.topic != null) {
-                    db.search(Db.expand(r.topic), emb.embed(r.topic), category, 12, core = Db.terms(r.topic), only = chosenBooks.ifEmpty { null })
+                    db.search(Db.expand(r.topic), emb.embed(r.topic), category, 12, core = Db.terms(r.topic), only = chosenBooks.ifEmpty { null },
+                        question = r.topic, rerank = rerankFor(r.topic))
                         .map { Triple(it.fileId, it.page, it.text) }
                 } else (r.from..r.to).map { p -> Triple(r.fileId, p, db.pageText(r.fileId, p)) }
                 val parts = StudyMaker.parts(pages) { it.replace(Db.LABEL, "") }
@@ -721,14 +762,16 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                     .map { it.trim() }.filter { Db.terms(it).isNotEmpty() }
                 val split = !compare && parts.size == 2 && (Db.terms(parts[1]) - Db.terms(parts[0]).toSet()).isNotEmpty()
                 var hits = try {
-                    if (compare) db.search(sq, qv, category, 40, only = picked).distinctBy { it.fileId }.take(4)
+                    if (compare) db.search(sq, qv, category, 40, only = picked, question = rq, opts = SearchKit.Opts(focus = false)).distinctBy { it.fileId }.take(4)
                     else if (split) {
                         val q2 = parts[1] + " " + parts[0]
-                        val a = db.search(Db.expand(parts[0]) + " " + aiWords, qv, category, n, core = Db.terms(parts[0]), only = picked)
-                        val b = db.search(Db.expand(q2) + " " + aiWords, emb.embed(q2), category, n, core = Db.terms(q2), only = picked)
+                        val a = db.search(Db.expand(parts[0]) + " " + aiWords, qv, category, n, core = Db.terms(parts[0]), only = picked,
+                            question = parts[0], rerank = rerankFor(parts[0]))
+                        val b = db.search(Db.expand(q2) + " " + aiWords, emb.embed(q2), category, n, core = Db.terms(q2), only = picked,
+                            question = parts[1], rerank = rerankFor(parts[1]))
                         (0 until n).flatMap { listOfNotNull(a.getOrNull(it), b.getOrNull(it)) }.distinctBy { it.fileId to it.page }.take(n)
                     }
-                    else db.search(sq, qv, category, n, core = Db.terms(question), only = picked)
+                    else db.search(sq, qv, category, n, core = Db.terms(question), only = picked, question = rq, rerank = rerankFor(rq))
                 } catch (e: Exception) { reply.text = "Search error: ${e.message}"; return@launch }
                 // relevance gate: if no passage contains any search word (question + synonyms), don't let the AI guess
                 val own = Db.terms(Db.expand(rq) + " " + aiWords)

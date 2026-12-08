@@ -268,6 +268,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 13) {
 
     /** Forget the whole library's index so every book is read again. */
     fun resetAll() {
+        forgetSearches()
         writableDatabase.execSQL("DELETE FROM chunks")
         writableDatabase.execSQL("DELETE FROM vecs")
         writableDatabase.execSQL("UPDATE files SET done=0, pages=0, progress=0, modified=0, error=NULL, poffset=NULL, labeled=0")
@@ -326,6 +327,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 13) {
 
     /** Puts "[Chapter › Section]" in front of each passage of a book read before labels existed. */
     fun applyLabels(id: Long, labels: Array<String?>) {
+        forgetSearches()
         val rows = readableDatabase.rawQuery("SELECT rowid, page, text FROM chunks WHERE file_id=CAST(? AS INTEGER)", arrayOf(id.toString())).use { c ->
             buildList { while (c.moveToNext()) add(Triple(c.getLong(0), c.getInt(1), c.getString(2))) }
         }
@@ -350,6 +352,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 13) {
     }
 
     private fun clearChunks(id: Long) {
+        forgetSearches()
         writableDatabase.execSQL("DELETE FROM chunks WHERE file_id=?", arrayOf<Any>(id))
         writableDatabase.execSQL("DELETE FROM vecs WHERE file_id=?", arrayOf<Any>(id))
         vecCache = null
@@ -358,8 +361,8 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 13) {
     fun addChunk(db: SQLiteDatabase, fileId: Long, page: Int, text: String) =
         db.execSQL("INSERT INTO chunks(text, file_id, page) VALUES(?,?,?)", arrayOf<Any>(text, fileId, page))
 
-    fun markDone(id: Long, pages: Int) =
-        writableDatabase.execSQL("UPDATE files SET done=1, pages=?, error=NULL WHERE id=?", arrayOf<Any>(pages, id))
+    fun markDone(id: Long, pages: Int) = forgetSearches().let {
+        writableDatabase.execSQL("UPDATE files SET done=1, pages=?, error=NULL WHERE id=?", arrayOf<Any>(pages, id)) }
 
     /** Stops trying this book (until "Read this book again") and keeps the reason and how far it got. */
     fun markFailed(id: Long, why: String) =
@@ -457,7 +460,20 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 13) {
      * then re-ranked by how close each passage's meaning is to the question.
      * Each hit also carries the passage right after it on the same page, for fuller context.
      */
-    fun search(q: String, qv: FloatArray?, category: String?, limit: Int = 5, core: List<String> = emptyList(), only: Set<Long>? = null): List<Hit> {
+    /** Recent searches (a follow-up about the same topic is instant); forgotten when the library changes. */
+    private val recent = object : LinkedHashMap<String, List<Hit>>(16, 0.75f, true) {
+        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, List<Hit>>?) = size > 24
+    }
+    fun forgetSearches() = synchronized(recent) { recent.clear() }
+
+    /**
+     * The passages that best answer a question: word search and search by meaning find candidates, then [SearchKit]
+     * weighs section titles, the kind of question and index-like pages, and [rerank] (if given) takes a sharper look.
+     */
+    fun search(q: String, qv: FloatArray?, category: String?, limit: Int = 5, core: List<String> = emptyList(), only: Set<Long>? = null,
+               question: String = "", rerank: ((List<String>) -> FloatArray?)? = null, opts: SearchKit.Opts = SearchKit.Opts()): List<Hit> {
+        val key = listOf(q, qv?.size, category, limit, core, only?.sorted(), question, rerank != null, opts).toString()
+        synchronized(recent) { recent[key] }?.let { return it }
         val books = books().associateBy { it.id }
         // chosen books (filter → Choose books) win over the shelf
         val allowed = only ?: category?.let { c -> books.values.filter { it.category == c }.map { it.id }.toSet() }
@@ -467,36 +483,42 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 13) {
         if (qv != null) vecRank(qv, allowed, 60).forEachIndexed { r, id -> score[id] = (score[id] ?: 0.0) + 1.0 / (60 + r) }
         val vc = if (qv != null) vecs() else null
         val fit = Fit(core)
-        val ranked = score.entries.sortedByDescending { it.value }.take(120).map { (id, s) ->
+        val top = score.entries.sortedByDescending { it.value }.take(120)
+        // every candidate's text in one go
+        class Row(val fid: Long, val page: Int, val text: String)
+        val rows = HashMap<Long, Row>()
+        top.map { it.key }.chunked(400).forEach { ids ->
+            readableDatabase.rawQuery("SELECT rowid, file_id, page, text FROM chunks WHERE rowid IN (" + ids.joinToString(",") + ")", null).use { c ->
+                while (c.moveToNext()) rows[c.getLong(0)] = Row(c.getLong(1), c.getInt(2), c.getString(3))
+            }
+        }
+        val base = top.mapNotNull { (id, s) ->
+            val r = rows[id] ?: return@mapNotNull null
+            if (books[r.fid] == null) return@mapNotNull null
             val vi = vc?.index?.get(id)
             val cos = vi?.let { i -> if (qv!!.size == vc.dim) (0 until vc.dim).sumOf { j -> (qv[j] * vc.data[i * vc.dim + j]).toDouble() } / 127.0 else 0.0 } ?: 0.0
             // books still being read have no meaning vectors yet: don't let that push them down
             val fair = if (qv != null && vi == null) kw[id] ?: 0.0 else 0.0
-            val text = readableDatabase.rawQuery("SELECT text FROM chunks WHERE rowid=?", arrayOf(id.toString())).use { c -> if (c.moveToFirst()) c.getString(0) else "" }
-            id to s + fair + 0.03 * cos + fit.bonus(text)
-        }.sortedByDescending { it.second }.map { it.first }
-        val hits = ArrayList<Hit>()
-        val seen = HashSet<Pair<Long, Int>>()
-        // the best page of each book first, so several books get a say; then the next best, at most two per book; then anything
-        val perBook = HashMap<Long, Int>()
-        fun add(id: Long, cap: Int) {
-            readableDatabase.rawQuery("SELECT text, page, file_id FROM chunks WHERE rowid=?", arrayOf(id.toString())).use { c ->
-                if (!c.moveToFirst()) return
-                val fid = c.getLong(2); val page = c.getInt(1); val bk = books[fid] ?: return
-                if ((perBook[fid] ?: 0) >= cap) return
-                if (!seen.add(fid to page)) return
-                val next = readableDatabase.rawQuery("SELECT text, page, file_id FROM chunks WHERE rowid=?", arrayOf((id + 1).toString())).use { n ->
-                    if (n.moveToFirst() && n.getLong(2) == fid && n.getInt(1) == page) n.getString(0).replace(LABEL, "") else ""
-                }
-                hits += Hit(fid, bk.name, bk.uri, page, cleanLabel(joinOverlap(c.getString(0), next)), bk.kind,
-                    if (bk.poffset != 0 && page - bk.poffset > 0) page - bk.poffset else 0)
-                perBook[fid] = (perBook[fid] ?: 0) + 1
-            }
+            id to s + fair + 0.03 * cos + fit.bonus(r.text)
+        }.sortedByDescending { it.second }.take(60)
+        val cands = base.map { (id, sc) ->
+            val r = rows[id]!!
+            val m = LABEL.find(r.text)
+            val label = m?.value?.trim()?.removePrefix("[")?.removeSuffix("]")?.let { if (junkLabel(it)) "" else labelParts(it) } ?: ""
+            SearchKit.Cand(id, r.fid, r.page, if (m != null) r.text.substring(m.range.last + 1) else r.text, if (opts.labels) label else "", sc)
         }
-        for (id in ranked) { if (hits.size >= maxOf(1, limit - 1)) break; add(id, 1) }
-        for (id in ranked) { if (hits.size >= limit) break; add(id, 2) }
-        for (id in ranked) { if (hits.size >= limit) break; add(id, Int.MAX_VALUE) }
-        return hits
+        val picked = SearchKit.pick(SearchKit.rank(cands, question.ifBlank { q }, core.ifEmpty { SearchKit.words(q) }, opts, rerank), limit, opts)
+        // the next passage of the same page, for fuller context
+        val next = HashMap<Long, Row>()
+        if (picked.isNotEmpty()) readableDatabase.rawQuery("SELECT rowid, file_id, page, text FROM chunks WHERE rowid IN (" +
+            picked.joinToString(",") { (it.key + 1).toString() } + ")", null).use { c -> while (c.moveToNext()) next[c.getLong(0)] = Row(c.getLong(1), c.getInt(2), c.getString(3)) }
+        val out = picked.mapNotNull { cd ->
+            val r = rows[cd.key] ?: return@mapNotNull null; val bk = books[cd.fileId] ?: return@mapNotNull null
+            val n = next[cd.key + 1]?.takeIf { it.fid == r.fid && it.page == r.page }?.text?.replace(LABEL, "") ?: ""
+            Hit(r.fid, bk.name, bk.uri, r.page, cleanLabel(joinOverlap(r.text, n)), bk.kind, if (bk.poffset != 0 && r.page - bk.poffset > 0) r.page - bk.poffset else 0)
+        }
+        synchronized(recent) { recent[key] = out }
+        return out
     }
 
     /** Fixes misspelled search words using the words that actually appear in your books. */

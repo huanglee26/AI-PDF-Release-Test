@@ -317,6 +317,54 @@ fun selfTest(args: List<String>) {
         }
     } else println("SKIP model (no model file given)")
 
+    // ---- search check: a made-up medical library whose answer pages are known (SampleLibrary) ----
+    run {
+        val dir = File(work, "check-books").apply { mkdirs() }
+        val font = PDType1Font(Standard14Fonts.FontName.HELVETICA)
+        fun safe(t: String) = t.map { ch -> if (runCatching { font.encode(ch.toString()) }.isSuccess) ch else '?' }.joinToString("")
+        fun wrap(t: String): List<String> { val out = ArrayList<String>(); var cur = ""; t.split(' ').forEach { w -> if (cur.length + w.length > 88) { out += cur; cur = w } else cur = if (cur.isEmpty()) w else "$cur $w" }; out += cur; return out }
+        SampleLibrary.BOOKS.forEach { b ->
+            PDDocument().use { d ->
+                val outline = org.apache.pdfbox.pdmodel.interactive.documentnavigation.outline.PDDocumentOutline(); d.documentCatalog.documentOutline = outline
+                var chapter: org.apache.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem? = null; var chapterName = ""
+                b.pages.forEach { pg ->
+                    val page = PDPage(); d.addPage(page)
+                    PDPageContentStream(d, page).use { cs ->
+                        var y = 740f
+                        wrap(safe(pg.text)).forEach { line -> cs.beginText(); cs.setFont(font, 11f); cs.newLineAtOffset(60f, y); cs.showText(line); cs.endText(); y -= 15f }
+                    }
+                    fun item(title: String) = org.apache.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem().apply {
+                        this.title = title; destination = org.apache.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageFitDestination().apply { setPage(page) }
+                    }
+                    if (pg.chapter != chapterName) { chapterName = pg.chapter; chapter = item(pg.chapter).also { outline.addLast(it) } }
+                    if (pg.section.isNotBlank()) chapter?.addLast(item(pg.section))
+                }
+                d.save(File(dir, b.name + ".pdf"))
+            }
+        }
+        s.useFolder(dir.path)
+        Thread.sleep(500)
+        check("sample library read", waitFor("sample library", 400) { !s.busy && s.status.contains("up to date") }, s.status)
+        check("sharper source picking ready", s.rerankInfo == "Ready", s.rerankInfo)
+        val before = s.runCheck(SampleLibrary.PROBES, SearchKit.Opts.OFF)
+        val noRerank = s.runCheck(SampleLibrary.PROBES, SearchKit.Opts(rerank = false))
+        val after = s.runCheck(SampleLibrary.PROBES)
+        println("SEARCH CHECK before (v1.4): " + SearchKit.summary(before))
+        println("SEARCH CHECK titles, page kinds, question kind, focus: " + SearchKit.summary(noRerank))
+        println("SEARCH CHECK all, with the sharper look: " + SearchKit.summary(after))
+        before.filter { it.rank != 1 }.forEach { println("  BEFORE MISS ${it.rank} ${it.probe.question} -> ${it.got.take(3)}") }
+        after.filter { it.rank != 1 }.forEach { println("  AFTER MISS ${it.rank} ${it.probe.question} -> ${it.got.take(3)}") }
+        val t0 = System.nanoTime()
+        SampleLibrary.PROBES.take(5).forEach { s.findSources(it.question + " please") }
+        println("SEARCH TIME ms per question (with the sharper look): ${(System.nanoTime() - t0) / 5_000_000}")
+        val t1 = System.nanoTime(); s.findSources(SampleLibrary.PROBES[0].question + " please"); println("SEARCH TIME ms repeated question: ${(System.nanoTime() - t1) / 1_000_000}")
+        check("search check: right page in the top 3 for at least 27 of 30", after.count { it.rank in 1..3 } >= 27, SearchKit.summary(after))
+        check("search check: right page first at least as often as before", after.count { it.rank == 1 } >= before.count { it.rank == 1 },
+            "${before.count { it.rank == 1 }} -> ${after.count { it.rank == 1 }}")
+        val trimmed = SearchKit.trim(SampleLibrary.BOOKS[0].pages[2].text.repeat(4), SearchKit.words("skin pinch dehydration"), 400)
+        check("the AI gets the part of a long page with the question's words", trimmed.contains("skin pinch") && trimmed.length < 700, trimmed)
+    }
+
     s.close()
     println(if (fails.isEmpty()) "ALL PASSED" else "FAILED: ${fails.joinToString("; ")}")
     exitProcess(if (fails.isEmpty()) 0 else 1)
