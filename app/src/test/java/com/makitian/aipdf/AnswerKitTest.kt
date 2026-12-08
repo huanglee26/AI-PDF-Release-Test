@@ -21,11 +21,13 @@ class AnswerKitTest {
     }
 
     @Test fun wrongSumIsRecalculated() {
-        val a = "40 + 20 + 16 = 86 mL/hour [1]\n**About 86 mL/hour** [1]"
+        val a = "10 kg × 4 mL/kg/h = 40 mL/h\n10 kg × 2 mL/kg/h = 20 mL/h\n36 kg − 20 kg = 16 kg\n16 kg × 1 mL/kg/h = 16 mL/h\n" +
+            "40 + 20 + 16 = 86 mL/hour [1]\n**About 86 mL/hour** [1]"
         val out = AnswerKit.guard(a, listOf(book), q)
-        assertTrue(out, out.contains("76 (recalculated) mL/hour"))
+        assertTrue(out, out.contains("86⚠️ (working this out gives 76: check this step) mL/hour"))
+        assertEquals(1, MathCheck.errors(a).size)
         // the bold total still says 86: it is in no book and no correct calculation, so it is marked
-        assertTrue(out, out.contains("86⚠️"))
+        assertTrue(out, out.contains("About 86⚠️") && !out.contains("⚠️⚠️") && !out.contains("40⚠️") && !out.contains("16⚠️"))
     }
 
     @Test fun answerForAnotherWeightIsWarned() {
@@ -41,7 +43,11 @@ class AnswerKitTest {
 
     @Test fun mathCheckBasics() {
         assertEquals("10 × 4 = 40", MathCheck.fix("10 × 4 = 40").first)
-        assertEquals("10 x 4 = 40 (recalculated)", MathCheck.fix("10 x 4 = 44").first)
+        assertEquals("10 x 4 = 44⚠️ (working this out gives 40: check this step)", MathCheck.fix("10 x 4 = 44").first)
+        // markdown bold around a result is not multiplication
+        assertEquals(listOf("1000 + 500 + 20 = 1820 mL/day — but working it out gives 1520"),
+            MathCheck.errors("1000 + 500 + 20 = **1820 mL/day**").map { it })
+        assertTrue(MathCheck.errors("1000 + 500 + 320 = **1820 mL/day**").isEmpty())
         assertEquals("(36 − 20) × 1 = 16 mL/h", MathCheck.fix("(36 − 20) × 1 = 16 mL/h").first)
         assertEquals("1820 / 24 ≈ 76", MathCheck.fix("1820 / 24 ≈ 76").first)
         // not calculations: left alone
@@ -52,7 +58,7 @@ class AnswerKitTest {
 
     @Test fun promptAsksForWorking() {
         val p = AnswerKit.prompt(q, listOf(Src("Nelson", "p.", 400, book, true)), null, null, "detailed", 800)
-        assertTrue(p.contains("### Working"))
+        assertTrue(p.contains("### Working") && p.contains("Remaining 7 km − 2 km = 5 km"))
         assertFalse(AnswerKit.prompt("what is dengue", listOf(Src("B", "p.", 1, book)), null, null, "detailed", 800).contains("### Working"))
     }
 }

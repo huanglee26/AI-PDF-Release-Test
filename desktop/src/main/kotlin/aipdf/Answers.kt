@@ -60,8 +60,11 @@ Rules:
 
     /** When the question gives values (a weight, an age…), the AI applies the book's formula and shows its working. */
     private const val CALC = "CALCULATION: The QUESTION gives values (such as a weight, age or dose). If a source gives a formula, rule or per-kg amount for this, apply it to those values:\n" +
-        "- Write a short section \"### Working\" with one step per line, each as an equation with units, for example: \"First 10 kg × 100 mL/kg = 1000 mL\". " +
-        "Use only + − × ÷, the source's numbers and the question's values, exactly as given; do not change the question's values.\n" +
+        "- Write a short section \"### Working\" with one step per line, each as an equation with units. Use only + − × ÷, the source's numbers and the question's values, " +
+        "exactly as given; do not change the question's values. When a rule has parts (\"the first …, the next …, each one over …\"), first work out how much falls in " +
+        "each part, then use THAT amount in the next step.\n" +
+        "  Example of the method (not medical): a taxi charges 40 per km for the first 2 km and 10 per km after that; for a 7 km trip:\n" +
+        "  First 2 km × 40 = 80\n  Remaining 7 km − 2 km = 5 km\n  5 km × 10 = 50\n  Total 80 + 50 = 130\n" +
         "- Then give the result in bold with its unit and cite the source of the formula, for example: **Total: 1820 mL/day (about 76 mL/hour)** [1].\n" +
         "- If no source gives a formula for it, say so instead of calculating."
 
@@ -122,6 +125,17 @@ Rules:
         append("Keep any ### Working section: check that each step uses the source's formula and the QUESTION's values exactly, and keep every step. ")
         append("Output only the corrected answer.\n\n")
         append(sources(hits, max, firstMax))
+        append("QUESTION: $q\n\nDRAFT:\n$draft")
+    }
+
+    /** One more try when the app found wrong arithmetic in the working: it lists the steps to redo. */
+    fun fixMathPrompt(q: String, hits: List<Src>, draft: String, errors: List<String>, max: Int) = buildString {
+        append("You are correcting the ### Working of a DRAFT answer. These steps have wrong arithmetic:\n")
+        errors.forEach { append("- ").append(it).append("\n") }
+        append("\nRedo the working step by step from the formula in the SOURCES and the values in the QUESTION. Check that each step uses the right amount ")
+        append("(for example the amount left over from the step before), that each result is right, and that the total adds up. ")
+        append("Keep the rest of the answer and the [n] citations. Output only the corrected answer.\n\n")
+        append(sources(hits, max))
         append("QUESTION: $q\n\nDRAFT:\n$draft")
     }
 
@@ -221,7 +235,7 @@ Rules:
             repair.forEach { (n, r) -> out = out.replace(Regex("(?<![\\d./])${Regex.escape(n)}(?![\\d])(?!\\.\\d)(?!/\\d)"), r) }
             if (bad.isNotEmpty()) flagged = true
             // mark the number itself, so it's clear which one to check
-            out = bad.fold(out) { acc, n -> acc.replace(Regex("(?<![\\d./])${Regex.escape(n)}(?![\\d])(?!\\.\\d)(?!/\\d)"), "$n⚠️") }
+            out = bad.fold(out) { acc, n -> acc.replace(Regex("(?<![\\d./])${Regex.escape(n)}(?![\\d])(?!\\.\\d)(?!/\\d)(?!\\s*\\**⚠)"), "$n⚠️") }
             if (repair.isEmpty() && bad.isEmpty()) raw else out
         }
         // the answer should be about the patient asked about: warn if a weight or age from the question is missing
@@ -260,7 +274,7 @@ Rules:
 
 /**
  * Redoes the arithmetic in an answer ("10 kg × 100 mL/kg = 1000 mL", "1820 ÷ 24 = 76"): small AI models slip on sums,
- * so every step written as an equation is recalculated and a wrong result is replaced (marked "recalculated").
+ * so every step written as an equation is recalculated, and a wrong one is marked ⚠️ with the right result.
  */
 object MathCheck {
     /** Numbers a calculation may use without a source: hours, minutes, days, and metric conversions. */
@@ -275,7 +289,9 @@ object MathCheck {
 
     private fun isUnit(w: String) = w.lowercase().split('/').all { it in UNIT_WORDS || it.isEmpty() }
 
-    private fun tokens(line: String): List<Tok> {
+    private fun tokens(line0: String): List<Tok> {
+        // **bold** and __bold__ marks are not multiplication (spaces keep the positions the same)
+        val line = line0.replace("**", "  ").replace("__", "  ")
         val out = ArrayList<Tok>()
         val rx = Regex("(\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?|\\d+(?:\\.\\d+)?)|([+\\-−–×*÷/()=≈])|([A-Za-zµ²%][A-Za-zµ²%/]*)|(\\S)")
         for (m in rx.findAll(line)) {
@@ -337,7 +353,13 @@ object MathCheck {
     }
 
     /** The answer with wrong results replaced, and every result (as written) so the number check accepts it. */
-    fun fix(text: String): Pair<String, Set<String>> {
+    fun fix(text: String): Pair<String, Set<String>> = check(text).let { it.first to it.second }
+
+    /** The steps whose arithmetic is wrong, as "the step — but working it out gives N". */
+    fun errors(text: String): List<String> = check(text).third
+
+    private fun check(text: String): Triple<String, Set<String>, List<String>> {
+        val errors = ArrayList<String>()
         val results = HashSet<String>()
         val lines = text.lines().map { line ->
             if (!line.contains('=') && !line.contains('≈')) return@map line
@@ -364,18 +386,19 @@ object MathCheck {
                     val tol = maxOf(0.5 * Math.pow(10.0, -dec.toDouble()), Math.abs(value) * 0.005)
                     if (Math.abs(value - stated.v) <= tol) results += stated.s.replace(",", "")
                     else {
+                        // not replaced: a wrong result may come from a wrong amount in the step, so the step is marked for checking
                         val good = fmt(value, stated.s)
-                        val s0 = stated.at.first + shift; val e0 = stated.at.last + 1 + shift
-                        val rep = "$good (recalculated)"
-                        out = out.substring(0, s0) + rep + out.substring(e0)
-                        shift += rep.length - (e0 - s0)
-                        results += good.replace(",", "")
+                        val e0 = stated.at.last + 1 + shift
+                        val rep = "⚠️ (working this out gives $good: check this step)"
+                        out = out.substring(0, e0) + rep + out.substring(e0)
+                        shift += rep.length
+                        errors += line.trim().replace("**", "") + " — but working it out gives $good"
                     }
                 }
                 k++
             }
             out
         }
-        return lines.joinToString("\n") to results
+        return Triple(lines.joinToString("\n"), results, errors)
     }
 }

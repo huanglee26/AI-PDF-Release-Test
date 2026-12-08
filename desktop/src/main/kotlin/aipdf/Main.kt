@@ -524,6 +524,15 @@ class AppState(private val scope: CoroutineScope) {
                                 temp = 0.3, maxChars = draft.length + 600) { checked = it } }
                             if (checked.trim().length >= draft.length * 0.4) reply.text = checked.trim()
                         }
+                        // wrong arithmetic in the working: one more careful try, kept only if it has fewer mistakes
+                        val wrong = MathCheck.errors(reply.text)
+                        if (wrong.isNotEmpty() && !compare) {
+                            reply.status = "Checking the calculation…"
+                            var redone = ""
+                            runCatching { model.generate(AnswerKit.fixMathPrompt(question, srcs(hits), reply.text, wrong, max), temp = 0.2,
+                                maxChars = reply.text.length + 800) { redone = it } }
+                            if (redone.trim().length >= reply.text.length * 0.4 && MathCheck.errors(redone).size < wrong.size) reply.text = redone.trim()
+                        }
                         reply.text = AnswerKit.guard(AnswerKit.tidy(reply.text), texts, question)
                         if (reply.text.trim().startsWith("Not found", true)) reply.text = reply.text.trim() + "\n\nThe closest passages are listed below. Click one to check it yourself."
                         reply.status = ""
