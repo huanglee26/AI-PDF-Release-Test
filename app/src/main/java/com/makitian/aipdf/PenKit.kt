@@ -263,11 +263,14 @@ private fun ToolOptions(st: PenState, t: PenTool, onClearPage: () -> Unit, onMas
  */
 @Composable
 fun PenBar(st: PenState, vertical: Boolean, canUndo: Boolean, canRedo: Boolean, onUndo: () -> Unit, onRedo: () -> Unit,
-           onClearPage: () -> Unit, onMasks: (Boolean) -> Unit, onDone: () -> Unit, floating: Boolean = false) {
+           onClearPage: () -> Unit, onMasks: (Boolean) -> Unit, onDone: () -> Unit, floating: Boolean = false, only: List<PenTool>? = null) {
     var options by remember { mutableStateOf<PenTool?>(null) }
     var settings by remember { mutableStateOf(false) }
     var open by remember { mutableStateOf(!st.collapsed) }
-    val shown = if (st.collapsed && !open) listOf(st.tool) else st.tools.ifEmpty { listOf(PenTool.PEN) }
+    // a notebook offers only some tools; if the current one isn't among them, the pen is used
+    LaunchedEffect(only) { if (only != null && st.tool !in only) st.tool = PenTool.PEN }
+    val all = only ?: st.tools.ifEmpty { listOf(PenTool.PEN) }
+    val shown = if (st.collapsed && !open) listOf(st.tool) else all
     val items: @Composable () -> Unit = {
         shown.forEach { t ->
             Box {

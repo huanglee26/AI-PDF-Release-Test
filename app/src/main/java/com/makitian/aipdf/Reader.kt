@@ -244,7 +244,7 @@ val FINGER_TOOLS = setOf(PenTool.AREA, PenTool.LASSO, PenTool.MASK, PenTool.NOTE
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Reader(vm: MainVM, req: ReadReq, onAsk: (String) -> Unit = {}, onClose: () -> Unit) {
+fun Reader(vm: MainVM, req: ReadReq, onAsk: (String) -> Unit = {}, onSource: (Hit) -> Unit = {}, onClose: () -> Unit) {
     BackHandler(onBack = onClose)
     DisposableEffect(req.book.id) { CrashLog.crumb("reading \"${req.book.name}\""); onDispose { CrashLog.crumb(null); PdfBox.release() } }
     val ctx = LocalContext.current
@@ -319,7 +319,13 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
     var readText by remember { mutableStateOf<String?>(null) }
     var annotate by remember { mutableStateOf(isPdf && prefs.getBoolean("edit_${book.id}", false)) }
     LaunchedEffect(annotate) { prefs.edit().putBoolean("edit_${book.id}", annotate).apply(); sel = null }
-    val pen = remember { PenState(prefs.getString("pen", null)) { prefs.edit().putString("pen", it).apply() } }
+    val pen = vm.pen
+    // a notebook beside the book (under it when the phone is upright)
+    var nbOpen by remember { mutableStateOf<Notebook?>(null) }
+    var nbPick by remember { mutableStateOf(false) }
+    var nbFull by remember { mutableStateOf(false) }
+    var toNote by remember { mutableStateOf<String?>(null) }
+    val saveNb = rememberNotebookSaver(vm)
     // study masks shown for now; marks picked with the lasso (and the page they're on)
     val revealed = remember { mutableStateListOf<Long>() }
     var picked by remember { mutableStateOf<Pair<Int, Set<Long>>?>(null) }
@@ -447,7 +453,11 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
             onMasks = { show -> revealed.clear(); if (show) revealed.addAll(annots.filter { it.type == "mask" }.map { it.id }) },
             onDone = { annotate = false; picked = null }, floating = floating)
     }
-    if (!panelOpen) Scaffold(
+    val landscape = LocalConfiguration.current.screenWidthDp > LocalConfiguration.current.screenHeightDp
+    if (!panelOpen) BookAndNotes(landscape, nbOpen?.let { nb -> { m: Modifier ->
+        NotebookView(vm.notes, nb, pen, vm.fingerDraw, { fid, pg -> if (fid == book.id) go(pg) else vm.sourceAt(fid, pg)?.let(onSource) },
+            { nbOpen = null; nbFull = false }, saveNb, m, nbFull, { nbFull = !nbFull }, dark = mode == "night")
+    } }, { bm -> Scaffold(modifier = bm,
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             // landscape: one slim bar (the page needs the height); portrait: title row + page row
@@ -515,6 +525,9 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
                             DropdownMenu(menuOpen, { menuOpen = false }) {
                                 DropdownMenuItem({ Text("Study this chapter (quiz or flashcards)") }, { menuOpen = false; studyHere() },
                                     leadingIcon = { Icon(Icons.Outlined.School, null) })
+                                DropdownMenuItem({ Text(if (nbOpen == null) "Open a notebook beside the book" else "Close the notebook") }, {
+                                    menuOpen = false; if (nbOpen == null) nbPick = true else { nbOpen = null; nbFull = false }
+                                }, leadingIcon = { Icon(Icons.Outlined.EditNote, null) })
                                 DropdownMenuItem({ Text("What the app read on this page") }, {
                                     menuOpen = false; scope.launch { readText = withContext(Dispatchers.IO) { vm.pageText(book, current) } }
                                 }, leadingIcon = { Icon(Icons.Outlined.FindInPage, null) })
@@ -786,6 +799,14 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
                 // selected text in reading view
                 val selNow = sel
                 if (selNow != null && doc is PdfDoc) SelectionBar(Modifier.align(Alignment.TopCenter).padding(top = if (full) 48.dp else 0.dp),
+                    onNotebook = {
+                        scope.launch {
+                            val t = withContext(Dispatchers.IO) { doc.chars(selNow.page)?.let { TextSel.text(it, selNow.start, selNow.end) } ?: "" }
+                            val pg = selNow.page + 1
+                            toNote = NoteKit.clip(t, vm.pageLabel(Hit(book.id, book.name, book.uri, pg, "", book.kind, if (book.poffset != 0 && pg - book.poffset > 0) pg - book.poffset else 0)), book.id, pg)
+                            sel = null
+                        }
+                    },
                     onCopy = {
                         scope.launch {
                             val t = withContext(Dispatchers.IO) { doc.chars(selNow.page)?.let { TextSel.text(it, selNow.start, selNow.end) } ?: "" }
@@ -832,7 +853,10 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
         }
         if (annotate && isPdf && pen.place == "right") penBar(true, false)
         }
-    }
+    } }, nbFull)
+
+    if (nbPick) PickNotebookDialog(vm.notes, { nbPick = false }) { nbPick = false; nbOpen = it }
+    toNote?.let { clip -> AddToNoteDialog(vm.notes, clip, { toNote = null }) { msg -> toNote = null; android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_SHORT).show() } }
 
     readText?.let { t ->
         AlertDialog(onDismissRequest = { readText = null }, title = { Text("What the app read on ${unit} $current") },
@@ -1066,7 +1090,8 @@ private fun SelHandle(at: Offset, box: IntSize, zoom: Float, onMove: (Float, Flo
 
 /** What to do with selected text: copy, highlight, add a note, ask the AI, or find it in the book. */
 @Composable
-private fun SelectionBar(modifier: Modifier, onCopy: () -> Unit, onHighlight: (Boolean) -> Unit, onAsk: () -> Unit, onFind: () -> Unit, onClose: () -> Unit) {
+private fun SelectionBar(modifier: Modifier, onCopy: () -> Unit, onHighlight: (Boolean) -> Unit, onAsk: () -> Unit, onFind: () -> Unit, onClose: () -> Unit,
+                         onNotebook: (() -> Unit)? = null) {
     Surface(modifier.padding(12.dp), shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, shadowElevation = 8.dp) {
         Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             @Composable fun action(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
@@ -1080,6 +1105,7 @@ private fun SelectionBar(modifier: Modifier, onCopy: () -> Unit, onHighlight: (B
             action(Icons.Outlined.EditNote, "Note") { onHighlight(true) }
             action(Icons.Outlined.AutoAwesome, "Ask AI", onAsk)
             action(Icons.Outlined.Search, "Find", onFind)
+            onNotebook?.let { action(Icons.Outlined.Book, "Notebook", it) }
             IconButton(onClose, Modifier.size(36.dp)) { Icon(Icons.Default.Close, "Clear selection", Modifier.size(18.dp)) }
         }
     }

@@ -313,6 +313,67 @@ class AppState(private val scope: CoroutineScope) {
     private fun rerankFor(question: String): ((List<String>) -> FloatArray?)? =
         if (!rerankOn) null else Reranker.get(rerankDir, 2)?.let { r -> { ps: List<String> -> runCatching { r.score(question, ps) }.onFailure { ErrorLog.add("rerank", it) }.getOrNull() } }
 
+    // ---------- notebooks ----------
+    val notes: NoteStore get() = store
+    /** The pen toolbar's choices, shared by books and notebooks. */
+    val pen by lazy { PenState(penSaved) { savePen(it) } }
+    /** A link in a notebook as a place to open. */
+    fun sourceAt(fileId: Long, page: Int): Hit? = books.find { it.id == fileId }?.let { Hit(it.id, it.name, it.path, page, "", it.kind) }
+    /** "Book p. 12": the printed page number when the book has one. */
+    fun pageLabel(h: Hit) = "${h.book.take(60)} p. ${if (h.printed > 0) h.printed else h.page}"
+
+    /** Saves a notebook as a PDF: its paper, typing (links as their labels) and drawing. */
+    fun exportNotebook(nb: Notebook, pages: List<NPage>, out: File): Result<Unit> = runCatching {
+        org.apache.pdfbox.pdmodel.PDDocument().use { doc ->
+            val font = org.apache.pdfbox.pdmodel.font.PDType1Font(org.apache.pdfbox.pdmodel.font.Standard14Fonts.FontName.HELVETICA)
+            fun safe(t: String) = t.map { ch -> if (runCatching { font.encode(ch.toString()) }.isSuccess) ch else '?' }.joinToString("")
+            pages.forEach { p ->
+                val box = org.apache.pdfbox.pdmodel.common.PDRectangle.A4
+                val pg = org.apache.pdfbox.pdmodel.PDPage(box); doc.addPage(pg)
+                val w = box.width; val h = box.height
+                fun x(v: Float) = v * w; fun y(v: Float) = h - v * h
+                org.apache.pdfbox.pdmodel.PDPageContentStream(doc, pg).use { cs ->
+                    val gap = NoteKit.GAP * w
+                    cs.setStrokingColor(java.awt.Color(0x2F, 0x80, 0xED, 0x55)); cs.setLineWidth(0.5f)
+                    when (nb.paper) {
+                        "lined" -> { var yy = NoteKit.MARGIN_TOP * w + gap; while (yy < h - gap / 2) { cs.moveTo(0f, h - yy); cs.lineTo(w, h - yy); yy += gap }; cs.stroke() }
+                        "grid" -> { val g = gap * 0.75f; var yy = g; while (yy < h) { cs.moveTo(0f, h - yy); cs.lineTo(w, h - yy); yy += g }; var xx = g; while (xx < w) { cs.moveTo(xx, 0f); cs.lineTo(xx, h); xx += g }; cs.stroke() }
+                    }
+                    // typing, wrapped to the page
+                    val size = gap * 0.62f; val left = NoteKit.MARGIN_LEFT * w; val maxW = w - left - w * 0.05f
+                    var line = 0
+                    NoteKit.plain(p.text).split('\n').forEach { para ->
+                        var cur = ""
+                        fun flush() { val yy = h - (NoteKit.MARGIN_TOP * w + gap * (line + 1) - gap * 0.25f); if (yy > 20) { cs.beginText(); cs.setFont(font, size); cs.newLineAtOffset(left, yy); cs.showText(safe(cur)); cs.endText() }; line++; cur = "" }
+                        para.split(' ').forEach { word ->
+                            val next = if (cur.isEmpty()) word else "$cur $word"
+                            if (font.getStringWidth(safe(next)) / 1000 * size > maxW && cur.isNotEmpty()) { flush(); cur = word } else cur = next
+                        }
+                        flush()
+                    }
+                    // drawing
+                    NoteKit.decode(p.ink).forEach { st ->
+                        if (st.pts.size < 2) return@forEach
+                        val c = java.awt.Color(st.color, false)
+                        cs.saveGraphicsState()
+                        if (st.tool == "hl") cs.setGraphicsStateParameters(org.apache.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState().apply { strokingAlphaConstant = 0.35f })
+                        cs.setStrokingColor(c); cs.setLineCapStyle(if (st.tool == "hl") 2 else 1); cs.setLineJoinStyle(1)
+                        if (st.tool != "hl" && st.pr != null && st.pr.size == st.pts.size) {
+                            for (k in 1 until st.pts.size) {
+                                cs.setLineWidth(st.width * w * pressureFactor((st.pr[k - 1] + st.pr[k]) / 2f))
+                                cs.moveTo(x(st.pts[k - 1].x), y(st.pts[k - 1].y)); cs.lineTo(x(st.pts[k].x), y(st.pts[k].y)); cs.stroke()
+                            }
+                        } else {
+                            cs.setLineWidth(st.width * w); cs.moveTo(x(st.pts[0].x), y(st.pts[0].y)); st.pts.drop(1).forEach { q -> cs.lineTo(x(q.x), y(q.y)) }; cs.stroke()
+                        }
+                        cs.restoreGraphicsState()
+                    }
+                }
+            }
+            doc.save(out)
+        }
+    }.onFailure { ErrorLog.add("notebook PDF", it) }
+
     // ---------- the search check: questions whose right page is known ----------
     private val checkFile get() = File(APP_DIR, "search-check.txt")
     var checkProbes by mutableStateOf(SearchKit.decode(runCatching { checkFile.readText() }.getOrNull())); private set
@@ -985,7 +1046,8 @@ fun App(s: AppState) {
                                 reading = null
                                 // came from a quiz's source page: back to that quiz
                                 s.studyReturn?.let { id -> s.studyReturn = null; if (s.decks.any { it.id == id }) s.studyOpen = id }
-                            }, onAsk = { q -> reading = null; tab = 0; s.newChat(); s.ask(q) })
+                            }, onAsk = { q -> reading = null; tab = 0; s.newChat(); s.ask(q) },
+                                onSource = { h -> s.books.find { it.id == h.fileId }?.let { reading = ReadReq(it, h.page, emptyList(), null) } })
                             tab == 0 -> AskScreen(s, open)
                             tab == 1 -> LibraryScreen(s) { reading = ReadReq(it, null, emptyList(), null) }
                             tab == 2 -> SavedScreen(s, open)
@@ -1140,6 +1202,13 @@ fun AskScreen(s: AppState, open: (Hit, List<String>) -> Unit) {
                                 }
                                 if (!notFound) ActionButton(if (m.savedId != null) Icons.Outlined.Bookmark else Icons.Outlined.BookmarkBorder,
                                     if (m.savedId != null) "Saved" else "Save") { s.toggleSave(m) }
+                                if (!notFound) {
+                                    var toNote by remember { mutableStateOf(false) }
+                                    var added by remember { mutableStateOf<String?>(null) }
+                                    ActionButton(Icons.Outlined.EditNote, added ?: "Add to note") { toNote = true }
+                                    if (toNote) AddToNoteDialog(s.notes, answerClip(s, s.msgs.getOrNull(s.msgs.indexOf(m) - 1)?.text ?: "", m.text, m.sources),
+                                        { toNote = false }) { msg -> toNote = false; added = msg }
+                                }
                             }
                         }
                         if (m.done && m.followUps.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1399,4 +1468,13 @@ object ErrorLog {
         if (f.length() > 512 * 1024) f.writeText(f.readText().takeLast(256 * 1024))
         f.appendText("${java.time.LocalDateTime.now()} · AI-PDF $APP_VERSION · $what\n${e.stackTraceToString().take(4000)}\n\n")
     }
+}
+
+/** An answer for a notebook: the question, the answer (citations as book pages) and links to its sources. */
+fun answerClip(s: AppState, q: String, answer: String, sources: List<Hit>): String {
+    val body = answer.replace(Regex("\\[(\\d+(?:\\s*,\\s*\\d+)*)\\]")) { m ->
+        m.groupValues[1].split(',').mapNotNull { it.trim().toIntOrNull()?.let { n -> sources.getOrNull(n - 1) } }
+            .joinToString(", ", "(", ")") { h -> NoteKit.link(s.pageLabel(h), h.fileId, h.page) }
+    }.replace(Regex("(?m)^_⚠️.*_$\\n?"), "").trim()
+    return (if (q.isNotBlank()) "Q: ${q.trim()}\n" else "") + body
 }

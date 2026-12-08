@@ -279,6 +279,60 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
         val started = runCatching { androidx.core.content.ContextCompat.startForegroundService(app, i) }.isSuccess
         Toast.makeText(app, if (started) "Exporting in the background. Progress is in your notifications." else "Couldn't start the export", Toast.LENGTH_LONG).show()
     }
+    // ---------- notebooks ----------
+    val notes: NoteStore get() = db
+    /** The pen toolbar's choices, shared by books and notebooks. */
+    val pen by lazy { PenState(prefs.getString("pen", null)) { prefs.edit().putString("pen", it).apply() } }
+    /** A link in a notebook as a place to open. */
+    fun sourceAt(fileId: Long, page: Int): Hit? = books.find { it.id == fileId }?.let { Hit(it.id, it.name, it.uri, page, "", it.kind) }
+    /** "Book p. 12": the printed page number when the book has one. */
+    fun pageLabel(h: Hit) = "${h.book.take(60)} p. ${if (h.printed > 0) h.printed else h.page}"
+
+    /** Saves a notebook as a PDF: its paper, typing (links as their labels) and drawing. */
+    fun exportNotebook(nb: Notebook, pages: List<NPage>, out: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = runCatching {
+                val doc = android.graphics.pdf.PdfDocument()
+                val w = 595; val h = 842
+                pages.forEachIndexed { i, p ->
+                    val page = doc.startPage(android.graphics.pdf.PdfDocument.PageInfo.Builder(w, h, i + 1).create())
+                    val c = page.canvas
+                    val gap = NoteKit.GAP * w
+                    val line = android.graphics.Paint().apply { color = 0x552F80ED; strokeWidth = 0.6f }
+                    when (nb.paper) {
+                        "lined" -> { var y = NoteKit.MARGIN_TOP * w + gap; while (y < h - gap / 2) { c.drawLine(0f, y, w.toFloat(), y, line); y += gap } }
+                        "grid" -> { val g = gap * 0.75f; var y = g; while (y < h) { c.drawLine(0f, y, w.toFloat(), y, line); y += g }; var x = g; while (x < w) { c.drawLine(x, 0f, x, h.toFloat(), line); x += g } }
+                    }
+                    val tp = android.text.TextPaint().apply { isAntiAlias = true; textSize = gap * 0.62f; color = 0xFF1E1E1E.toInt() }
+                    val left = NoteKit.MARGIN_LEFT * w; val tw = (w - left - w * 0.05f).toInt()
+                    val text = NoteKit.plain(p.text)
+                    val layout = android.text.StaticLayout.Builder.obtain(text, 0, text.length, tp, tw).setLineSpacing(gap - tp.fontSpacing, 1f).build()
+                    c.save(); c.translate(left, NoteKit.MARGIN_TOP * w + gap * 0.22f); layout.draw(c); c.restore()
+                    NoteKit.decode(p.ink).forEach { st ->
+                        val paint = android.graphics.Paint().apply {
+                            isAntiAlias = true; style = android.graphics.Paint.Style.STROKE; strokeJoin = android.graphics.Paint.Join.ROUND
+                            strokeCap = if (st.tool == "hl") android.graphics.Paint.Cap.SQUARE else android.graphics.Paint.Cap.ROUND
+                            color = if (st.tool == "hl") (st.color and 0x00FFFFFF) or 0x59000000 else st.color; strokeWidth = st.width * w
+                        }
+                        if (st.tool != "hl" && st.pr != null && st.pr.size == st.pts.size) {
+                            for (k in 1 until st.pts.size) {
+                                paint.strokeWidth = st.width * w * pressureFactor((st.pr[k - 1] + st.pr[k]) / 2f)
+                                c.drawLine(st.pts[k - 1].x * w, st.pts[k - 1].y * h, st.pts[k].x * w, st.pts[k].y * h, paint)
+                            }
+                        } else if (st.pts.size > 1) {
+                            val path = android.graphics.Path(); path.moveTo(st.pts[0].x * w, st.pts[0].y * h)
+                            st.pts.drop(1).forEach { path.lineTo(it.x * w, it.y * h) }; c.drawPath(path, paint)
+                        }
+                    }
+                    doc.finishPage(page)
+                }
+                app.contentResolver.openOutputStream(out)!!.use { doc.writeTo(it) }
+                doc.close()
+            }.isSuccess
+            withContext(Dispatchers.Main) { Toast.makeText(app, if (ok) "Saved ${nb.name} as a PDF" else "Couldn't save the PDF", Toast.LENGTH_LONG).show() }
+        }
+    }
+
     fun lastPage(id: Long) = prefs.getInt("page_$id", 1)
     fun saveLastPage(id: Long, p: Int) = prefs.edit().putInt("page_$id", p).apply()
     fun findInBook(id: Long, q: String, phrase: Boolean = false, whole: Boolean = false, record: Boolean = true) =

@@ -8,7 +8,7 @@ data class Book(val id: Long, val path: String, val name: String, val category: 
 data class Hit(val fileId: Long, val book: String, val path: String, val page: Int, val text: String, val kind: String, val printed: Int = 0)
 
 /** Library index in SQLite: one row per book + a full-text (FTS5, BM25-ranked) table of page chunks. */
-class Store(dbFile: File) {
+class Store(dbFile: File) : NoteStore {
     internal val c: Connection = DriverManager.getConnection("jdbc:sqlite:${dbFile.path}").apply {
         createStatement().use { s ->
             s.executeUpdate("CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY, path TEXT UNIQUE, name TEXT, category TEXT, modified INTEGER, size INTEGER, pages INTEGER DEFAULT 0, done INTEGER DEFAULT 0, kind TEXT)")
@@ -19,6 +19,9 @@ class Store(dbFile: File) {
             // section titles per page ("Dengue › Treatment"), from each book's contents
             s.executeUpdate("CREATE TABLE IF NOT EXISTS plabels(file_id INTEGER, page INTEGER, label TEXT, PRIMARY KEY(file_id, page))")
             s.executeUpdate("CREATE TABLE IF NOT EXISTS labelled(file_id INTEGER PRIMARY KEY)")
+            // notebooks: pages you type and write on
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS notebooks(id INTEGER PRIMARY KEY, name TEXT, paper TEXT, created INTEGER)")
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS npages(id INTEGER PRIMARY KEY, notebook INTEGER, idx INTEGER, text TEXT, ink TEXT)")
             // version 2: Word files are read with their layout (same sections as the reader shows): read them again
             val v = s.executeQuery("PRAGMA user_version").use { it.next(); it.getInt(1) }
             if (v < 2) { s.executeUpdate("UPDATE files SET done=0 WHERE kind='docx'"); s.executeUpdate("PRAGMA user_version=2") }
@@ -121,6 +124,32 @@ class Store(dbFile: File) {
             c.commit()
         } catch (e: Exception) { c.rollback(); throw e } finally { c.autoCommit = true }
     }
+
+    // ---------- notebooks ----------
+    @Synchronized override fun notebooks(): List<Notebook> = c.prepareStatement(
+        "SELECT n.id, n.name, n.paper, (SELECT count(*) FROM npages p WHERE p.notebook=n.id) FROM notebooks n ORDER BY n.created DESC").use { p ->
+        p.executeQuery().use { r -> buildList { while (r.next()) add(Notebook(r.getLong(1), r.getString(2) ?: "", r.getString(3) ?: "lined", r.getInt(4))) } }
+    }
+    @Synchronized override fun addNotebook(name: String, paper: String): Long =
+        c.prepareStatement("INSERT INTO notebooks(name, paper, created) VALUES(?,?,?)", java.sql.Statement.RETURN_GENERATED_KEYS).use { p ->
+            p.setString(1, name); p.setString(2, paper); p.setLong(3, System.currentTimeMillis()); p.executeUpdate()
+            p.generatedKeys.use { it.next(); it.getLong(1) }
+        }
+    @Synchronized override fun renameNotebook(id: Long, name: String) { exec("UPDATE notebooks SET name=? WHERE id=?", name, id) }
+    @Synchronized override fun setPaper(id: Long, paper: String) { exec("UPDATE notebooks SET paper=? WHERE id=?", paper, id) }
+    @Synchronized override fun deleteNotebook(id: Long) { exec("DELETE FROM npages WHERE notebook=?", id); exec("DELETE FROM notebooks WHERE id=?", id) }
+    @Synchronized override fun pages(notebook: Long): List<NPage> = c.prepareStatement("SELECT id, idx, text, ink FROM npages WHERE notebook=? ORDER BY idx, id").use { p ->
+        p.setLong(1, notebook); p.executeQuery().use { r -> buildList { while (r.next()) add(NPage(r.getLong(1), notebook, r.getInt(2), r.getString(3) ?: "", r.getString(4) ?: "[]")) } }
+    }
+    @Synchronized override fun addPage(notebook: Long): NPage {
+        val idx = c.prepareStatement("SELECT coalesce(max(idx), 0) + 1 FROM npages WHERE notebook=?").use { p -> p.setLong(1, notebook); p.executeQuery().use { it.next(); it.getInt(1) } }
+        val id = c.prepareStatement("INSERT INTO npages(notebook, idx, text, ink) VALUES(?,?,?,?)", java.sql.Statement.RETURN_GENERATED_KEYS).use { p ->
+            p.setLong(1, notebook); p.setInt(2, idx); p.setString(3, ""); p.setString(4, "[]"); p.executeUpdate(); p.generatedKeys.use { it.next(); it.getLong(1) }
+        }
+        return NPage(id, notebook, idx, "", "[]")
+    }
+    @Synchronized override fun savePage(id: Long, text: String, ink: String) { exec("UPDATE npages SET text=?, ink=? WHERE id=?", text, ink, id) }
+    @Synchronized override fun deletePage(id: Long) { exec("DELETE FROM npages WHERE id=?", id) }
 
     // ---------- section titles ----------
     /** Saves the section title of each page (index = page) and marks the book as done. */

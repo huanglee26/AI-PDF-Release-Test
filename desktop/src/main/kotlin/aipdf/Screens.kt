@@ -58,9 +58,11 @@ fun SavedScreen(s: AppState, open: (Hit, List<String>) -> Unit) {
         PrimaryTabRow(tab, Modifier.widthIn(max = 520.dp)) {
             Tab(tab == 0, { tab = 0 }, text = { Text("Answers") })
             Tab(tab == 1, { tab = 1 }, text = { Text("Study") })
+            Tab(tab == 2, { tab = 2 }, text = { Text("Notebooks") })
         }
         Box(Modifier.weight(1f).fillMaxWidth().widthIn(max = 980.dp)) {
-            if (tab == 1) StudyList(s, Modifier.padding(horizontal = 8.dp))
+            if (tab == 2) Notebooks(s) { fid, pg -> s.sourceAt(fid, pg)?.let { open(it, emptyList()) } }
+            else if (tab == 1) StudyList(s, Modifier.padding(horizontal = 8.dp))
             else if (s.saved.isEmpty()) EmptyState(Icons.Outlined.BookmarkBorder, "No saved answers yet", "Click Save under an answer to keep it here.")
             else LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(s.saved, key = { it.id }) { item ->
@@ -193,4 +195,19 @@ fun AnswerSettings(s: AppState) {
         "⚠️ Sets of up to ${s.studyMax}. A big set takes long (about a minute for every 2–3 questions on most PCs) and needs the app open. " +
         "The AI keeps only what it can check against the pages, so a short chapter may give fewer.",
         style = MaterialTheme.typography.bodySmall, color = if (s.studyMax <= 30) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.tertiary)
+}
+
+/** Saved → Notebooks: the list, or one notebook open. */
+@Composable
+fun Notebooks(s: AppState, onOpen: (Long, Int) -> Unit) {
+    var open by remember { mutableStateOf<Notebook?>(null) }
+    var msg by remember { mutableStateOf<String?>(null) }
+    val nb = open
+    Column(Modifier.fillMaxSize()) {
+        msg?.let { Text(it, Modifier.padding(12.dp, 4.dp), style = MaterialTheme.typography.bodySmall) }
+        if (nb != null) NotebookView(s.notes, nb, s.pen, true, onOpen, { open = null },
+            { n, ps -> pickSave("${n.name}.pdf")?.let { out -> msg = s.exportNotebook(n, ps, out).fold({ "Saved ${out.name}" }, { "Couldn't save: ${it.message}" }) } },
+            Modifier.fillMaxSize(), dark = s.night)
+        else NotebookList(s.notes, { open = it }, Modifier.fillMaxSize())
+    }
 }

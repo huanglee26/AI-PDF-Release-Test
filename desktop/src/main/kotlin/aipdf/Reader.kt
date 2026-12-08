@@ -88,7 +88,7 @@ private val INVERT by lazy { ColorFilter.colorMatrix(ColorMatrix(floatArrayOf(
 
 
 @Composable
-fun Reader(s: AppState, req: ReadReq, onClose: () -> Unit, onAsk: (String) -> Unit, startPanel: Int? = null) {
+fun Reader(s: AppState, req: ReadReq, onClose: () -> Unit, onAsk: (String) -> Unit, startPanel: Int? = null, onSource: (Hit) -> Unit = {}) {
     val res by produceState<Result<Doc>?>(null, req.book.id) {
         val r = withContext(Dispatchers.IO) {
             runCatching {
@@ -128,7 +128,12 @@ private fun ReaderBody(s: AppState, req: ReadReq, doc: Doc, onClose: () -> Unit,
     var panel by remember { mutableStateOf(startPanel) }
     // marking PDF pages: the pen toolbar shows while "Mark up" is on
     var annotate by remember { mutableStateOf(false) }
-    val pen = remember { PenState(s.penSaved) { s.savePen(it) } }
+    val pen = s.pen
+    // a notebook beside the book
+    var nbOpen by remember { mutableStateOf<Notebook?>(null) }
+    var nbPick by remember { mutableStateOf(false) }
+    var nbFull by remember { mutableStateOf(false) }
+    var toNote by remember { mutableStateOf<String?>(null) }
     val revealed = remember { mutableStateListOf<Long>() }
     var picked by remember { mutableStateOf<Pair<Int, Set<Long>>?>(null) }
     var noteFor by remember { mutableStateOf<Annot?>(null) }
@@ -213,6 +218,9 @@ private fun ReaderBody(s: AppState, req: ReadReq, doc: Doc, onClose: () -> Unit,
                         }
                     }) { Icon(if (bookmarked != null) Icons.Outlined.Bookmark else Icons.Outlined.BookmarkBorder, if (bookmarked != null) "Remove bookmark" else "Bookmark this page") }
                     IconButton({ panel = if (panel == null) 0 else null }) { Icon(Icons.AutoMirrored.Outlined.Toc, "Contents, bookmarks and notes") }
+                    IconButton({ if (nbOpen == null) nbPick = true else { nbOpen = null; nbFull = false } }) {
+                        Icon(Icons.Outlined.EditNote, if (nbOpen == null) "Open a notebook beside the book" else "Close the notebook")
+                    }
                     TextButton({ s.toggleNight() }) { Text(if (night) "Day" else "Night") }
                 }
                 // marking tools (PDF pages): pen, highlighter, highlight an area, eraser; undo/redo; save a copy with your notes
@@ -245,6 +253,7 @@ private fun ReaderBody(s: AppState, req: ReadReq, doc: Doc, onClose: () -> Unit,
                     TextButton({ add(Annot(0, book.id, i + 1, "texthl", Ink.rangeJson(a, b), text, "", Ink.HIGHLIGHT)); sel = null }) { Text("Highlight") }
                     TextButton({ add(Annot(0, book.id, i + 1, "texthl", Ink.rangeJson(a, b), text, "", Ink.HIGHLIGHT), openNote = true); sel = null }) { Text("Add note") }
                     TextButton({ clipboard.setText(AnnotatedString(text)); sel = null }) { Text("Copy") }
+                    TextButton({ toNote = NoteKit.clip(text, "${book.name.take(60)} ${unit} ${i + 1}", book.id, i + 1); sel = null }) { Text("Notebook") }
                     TextButton({ onAsk("Explain this passage from \"${book.name}\" ($unit ${i + 1}): \"${text.take(600)}\"") }) { Text("Ask AI") }
                     IconButton({ sel = null }) { Icon(Icons.Default.Close, "Clear selection") }
                 }
@@ -275,7 +284,11 @@ private fun ReaderBody(s: AppState, req: ReadReq, doc: Doc, onClose: () -> Unit,
                 }
             }
         }
-        Row(Modifier.weight(1f).fillMaxWidth()) {
+        Box(Modifier.weight(1f).fillMaxWidth()) { BookAndNotes(true, nbOpen?.let { nb -> { m: Modifier ->
+            NotebookView(s.notes, nb, pen, true, { fid, pg -> if (fid == book.id) go(pg) else s.sourceAt(fid, pg)?.let(onSource) },
+                { nbOpen = null; nbFull = false }, { n, ps -> pickSave("${n.name}.pdf")?.let { out -> exportMsg = s.exportNotebook(n, ps, out).fold({ "Saved ${out.name}" }, { "Couldn't save: ${it.message}" }) } },
+                m, nbFull, { nbFull = !nbFull }, dark = night)
+        } }, { bm -> Row(bm) {
             if (marking && pen.place == "left") Surface(tonalElevation = 2.dp) { penBar(true, false) }
             BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
                 val pageW = 820.dp * zoom
@@ -329,15 +342,17 @@ private fun ReaderBody(s: AppState, req: ReadReq, doc: Doc, onClose: () -> Unit,
                     onStudy = { a, b, t -> studyAsk = Triple(a, b, t) })
             }
             if (marking && pen.place == "right") Surface(tonalElevation = 2.dp) { penBar(true, false) }
-        }
+        } }, nbFull) }
         if (marking && pen.place == "bottom") Surface(tonalElevation = 2.dp) { penBar(false, false) }
     }
     noteFor?.let { a ->
-        NoteDialog(a, onDismiss = { noteFor = null },
+        NoteDialog(a, onNotebook = { toNote = NoteKit.clip(a.text, "${book.name.take(60)} $unit ${a.page}", book.id, a.page); noteFor = null }, onDismiss = { noteFor = null },
             onSave = { t -> scope.launch(Dispatchers.IO) { s.updateNote(a.id, t); reload() }; noteFor = null },
             onDelete = { remove(listOf(a)); noteFor = null })
     }
     studyAsk?.let { (a, b, t) -> MakeStudyDialog(s, book, a, b, t) { studyAsk = null } }
+    if (nbPick) PickNotebookDialog(s.notes, { nbPick = false }) { nbPick = false; nbOpen = it }
+    toNote?.let { clip -> AddToNoteDialog(s.notes, clip, { toNote = null }) { msg -> toNote = null; exportMsg = msg } }
 }
 
 /** One PDF page with your marks; draws with the chosen tool while marking. */
@@ -431,7 +446,7 @@ private fun PdfPageView(doc: PdfDoc, i: Int, pageW: androidx.compose.ui.unit.Dp,
 }
 
 @Composable
-private fun NoteDialog(a: Annot, onDismiss: () -> Unit, onSave: (String) -> Unit, onDelete: () -> Unit) {
+private fun NoteDialog(a: Annot, onDismiss: () -> Unit, onSave: (String) -> Unit, onDelete: () -> Unit, onNotebook: (() -> Unit)? = null) {
     var note by remember { mutableStateOf(a.note) }
     AlertDialog(onDismissRequest = onDismiss, title = { Text(when (a.type) { "ink" -> "Drawing"; "sticky" -> "Sticky note"; else -> "Highlight" }) },
         text = {
@@ -441,7 +456,12 @@ private fun NoteDialog(a: Annot, onDismiss: () -> Unit, onSave: (String) -> Unit
                 if (a.type != "ink") OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth().widthIn(min = 380.dp), label = { Text("Your note (optional)") }, minLines = 2)
             }
         },
-        confirmButton = { TextButton({ onSave(note.trim()) }) { Text("Save") } },
+        confirmButton = {
+            Row {
+                if (onNotebook != null && a.text.isNotBlank()) TextButton(onNotebook) { Text("Add to notebook") }
+                TextButton({ onSave(note.trim()) }) { Text("Save") }
+            }
+        },
         dismissButton = { TextButton(onDelete) { Text("Delete", color = MaterialTheme.colorScheme.error) } })
 }
 

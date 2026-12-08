@@ -21,13 +21,13 @@ data class Chapter(val id: Long, val fileId: Long, val page: Int, val title: Str
 data class SavedItem(val id: Long, val question: String, val answer: String, val sources: List<Hit>, val created: Long, val figure: Int = -1)
 
 /** Library index: one row per PDF, a full-text (FTS4) table of page chunks, and meaning vectors per chunk. */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 13) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 14), NoteStore {
     // the background reader writes from its own process while the app reads
     init { setWriteAheadLoggingEnabled(true) }
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE files(id INTEGER PRIMARY KEY, uri TEXT UNIQUE, name TEXT, category TEXT, modified INTEGER, size INTEGER, pages INTEGER DEFAULT 0, done INTEGER DEFAULT 0)")
         db.execSQL("CREATE VIRTUAL TABLE chunks USING fts4(text, file_id, page, notindexed=file_id, notindexed=page, tokenize=porter)")
-        onUpgrade(db, 1, 13)
+        onUpgrade(db, 1, 14)
     }
     override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) {
         if (o < 2) db.execSQL("CREATE TABLE IF NOT EXISTS vecs(id INTEGER PRIMARY KEY, file_id INTEGER, v BLOB)")
@@ -81,7 +81,38 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 13) {
                 "file_id INTEGER, page INTEGER, due INTEGER DEFAULT 0, ivl REAL DEFAULT 0, ease REAL DEFAULT 2.5, reps INTEGER DEFAULT 0)")
             db.execSQL("CREATE INDEX IF NOT EXISTS study_deck ON study(deck_id)")
         }
+        if (o < 14) {
+            // Notebooks: pages you type and write on
+            db.execSQL("CREATE TABLE IF NOT EXISTS notebooks(id INTEGER PRIMARY KEY, name TEXT, paper TEXT, created INTEGER)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS npages(id INTEGER PRIMARY KEY, notebook INTEGER, idx INTEGER, text TEXT, ink TEXT)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS npages_nb ON npages(notebook)")
+        }
     }
+
+    // ---------- Notebooks ----------
+    override fun notebooks(): List<Notebook> = readableDatabase.rawQuery(
+        "SELECT n.id, n.name, n.paper, (SELECT count(*) FROM npages p WHERE p.notebook=n.id) FROM notebooks n ORDER BY n.created DESC", null).use { c ->
+        buildList { while (c.moveToNext()) add(Notebook(c.getLong(0), c.getString(1) ?: "", c.getString(2) ?: "lined", c.getInt(3))) }
+    }
+    override fun addNotebook(name: String, paper: String): Long = writableDatabase.insert("notebooks", null,
+        android.content.ContentValues().apply { put("name", name); put("paper", paper); put("created", System.currentTimeMillis()) })
+    override fun renameNotebook(id: Long, name: String) = writableDatabase.execSQL("UPDATE notebooks SET name=? WHERE id=?", arrayOf<Any>(name, id))
+    override fun setPaper(id: Long, paper: String) = writableDatabase.execSQL("UPDATE notebooks SET paper=? WHERE id=?", arrayOf<Any>(paper, id))
+    override fun deleteNotebook(id: Long) {
+        writableDatabase.execSQL("DELETE FROM npages WHERE notebook=?", arrayOf<Any>(id))
+        writableDatabase.execSQL("DELETE FROM notebooks WHERE id=?", arrayOf<Any>(id))
+    }
+    override fun pages(notebook: Long): List<NPage> = readableDatabase.rawQuery(
+        "SELECT id, idx, text, ink FROM npages WHERE notebook=? ORDER BY idx, id", arrayOf(notebook.toString())).use { c ->
+        buildList { while (c.moveToNext()) add(NPage(c.getLong(0), notebook, c.getInt(1), c.getString(2) ?: "", c.getString(3) ?: "[]")) }
+    }
+    override fun addPage(notebook: Long): NPage {
+        val idx = readableDatabase.rawQuery("SELECT coalesce(max(idx), 0) + 1 FROM npages WHERE notebook=?", arrayOf(notebook.toString())).use { it.moveToFirst(); it.getInt(0) }
+        val id = writableDatabase.insert("npages", null, android.content.ContentValues().apply { put("notebook", notebook); put("idx", idx); put("text", ""); put("ink", "[]") })
+        return NPage(id, notebook, idx, "", "[]")
+    }
+    override fun savePage(id: Long, text: String, ink: String) = writableDatabase.execSQL("UPDATE npages SET text=?, ink=? WHERE id=?", arrayOf<Any>(text, ink, id))
+    override fun deletePage(id: Long) = writableDatabase.execSQL("DELETE FROM npages WHERE id=?", arrayOf<Any>(id))
 
     // ---------- Study (quizzes and flashcards) ----------
     fun decks(now: Long = System.currentTimeMillis()): List<Deck> = readableDatabase.rawQuery(

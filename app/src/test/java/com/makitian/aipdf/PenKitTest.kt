@@ -82,17 +82,17 @@ class PenKitTest {
     @Test fun roughShapesSnap() {
         val rnd = java.util.Random(7)
         fun wob(p: Offset) = Offset(p.x + (rnd.nextFloat() - 0.5f) * 0.01f, p.y + (rnd.nextFloat() - 0.5f) * 0.01f)
-        fun along(vararg c: Offset): List<Offset> = c.toList().zipWithNext().flatMap { (a, b) -> List(12) { k -> wob(a + (b - a) * (k / 12f)) } } + c.last()
+        fun along(c: List<Offset>): List<Offset> = c.zipWithNext().flatMap { (a, b) -> List(12) { k -> wob(a + (b - a) * (k / 12f)) } } + c.last()
         val circle = List(60) { k -> val t = k * Math.PI * 2 / 59; wob(Offset((0.5 + 0.2 * Math.cos(t)).toFloat(), (0.5 + 0.15 * Math.sin(t)).toFloat())) }
         assertEquals("circle", 49, PenGeometry.snap(circle).size)
-        val square = along(Offset(0.2f, 0.2f), Offset(0.6f, 0.21f), Offset(0.61f, 0.6f), Offset(0.2f, 0.59f), Offset(0.2f, 0.22f))
+        val square = along(listOf(Offset(0.2f, 0.2f), Offset(0.6f, 0.21f), Offset(0.61f, 0.6f), Offset(0.2f, 0.59f), Offset(0.2f, 0.22f)))
         val sq = PenGeometry.snap(square)
         assertEquals("rectangle", 5, sq.size); assertEquals(sq[0].y, sq[1].y)
-        val tri = PenGeometry.snap(along(Offset(0.5f, 0.2f), Offset(0.8f, 0.7f), Offset(0.2f, 0.7f), Offset(0.49f, 0.22f)))
+        val tri = PenGeometry.snap(along(listOf(Offset(0.5f, 0.2f), Offset(0.8f, 0.7f), Offset(0.2f, 0.7f), Offset(0.49f, 0.22f))))
         assertEquals("triangle", 4, tri.size)
-        val dia = PenGeometry.snap(along(Offset(0.5f, 0.2f), Offset(0.8f, 0.5f), Offset(0.5f, 0.8f), Offset(0.2f, 0.5f), Offset(0.49f, 0.22f)))
+        val dia = PenGeometry.snap(along(listOf(Offset(0.5f, 0.2f), Offset(0.8f, 0.5f), Offset(0.5f, 0.8f), Offset(0.2f, 0.5f), Offset(0.49f, 0.22f))))
         assertEquals("diamond", 5, dia.size); assertEquals(0.5f, dia[0].x, 0.02f)
-        val line = PenGeometry.snap(along(Offset(0.1f, 0.1f), Offset(0.3f, 0.15f), Offset(0.7f, 0.2f)))
+        val line = PenGeometry.snap(along(listOf(Offset(0.1f, 0.1f), Offset(0.3f, 0.15f), Offset(0.7f, 0.2f))))
         assertEquals("line", 2, line.size)
         // resizing around a corner
         assertEquals(Offset(0.3f, 0.3f), PenGeometry.transform(Offset(0.2f, 0.2f), Offset(0.1f, 0.1f), 2f, Offset.Zero))

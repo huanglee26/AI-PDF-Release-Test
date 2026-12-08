@@ -3,6 +3,7 @@ package aipdf
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.remember
@@ -124,6 +125,7 @@ fun selfTest(args: List<String>) {
         check("copy with my notes", ex.getOrNull() == 2 && out.length() > File(b.path).length() &&
             Formats.openPdf(out).use { d -> d.getPage(1).annotations.any { it.contents == "remember this" } }, ex.exceptionOrNull()?.message)
         check("contents list read", runCatching { Formats.openPdf(File(b.path)).use { PdfNotes.outline(it) } }.isSuccess)
+        val shots = File(work, "shots")
         // the pen toolbar's marks: a study cover stays in the app, a sticky note becomes a PDF comment; marks move; the lasso finds them
         run {
             val O = { x: Float, y: Float -> androidx.compose.ui.geometry.Offset(x, y) }
@@ -151,10 +153,30 @@ fun selfTest(args: List<String>) {
             check("a selection resizes", big != null && kotlin.math.abs(big.pts[1].x - 0.5f) < 1e-4f && kotlin.math.abs(big.width - 0.008f) < 1e-5f, big)
             val out3 = File(work, "with-notes-3.pdf")
             check("a pressure line is saved into the PDF", runCatching { PdfNotes.export(File(b.path), out3, listOf(prLine)) }.getOrNull() == 1 && out3.length() > 0)
+            // notebooks: a page with typing, a link back to the book and a drawing; saved as a PDF; drawn on screen
+            val nbId = s.notes.addNotebook("Dengue", "lined")
+            val np = s.notes.addPage(nbId)
+            val clip = NoteKit.clip("Chlorophyll absorbs red and blue light", "Biology Basics p. 1", b.id, 1)
+            s.notes.savePage(np.id, "Fluids for dengue\n" + clip, NoteKit.encode(listOf(NStroke("pen", 0.004f, Ink.COLORS[1], PenGeometry.shape(PenShape.OVAL, O(0.2f, 0.6f), O(0.6f, 0.8f))),
+                NStroke("pen", 0.005f, Ink.COLORS[2], List(20) { k -> O(0.2f + k * 0.02f, 0.85f) }, List(20) { k -> k / 19f }))))
+            val back = s.notes.pages(nbId).firstOrNull()
+            check("notebook page saved", back != null && back.text.contains("(book:${b.id}:1)") && NoteKit.decode(back.ink).size == 2, back)
+            check("notebook link to the book page", back != null && NoteKit.links(back.text) == listOf(Triple("Biology Basics p. 1", b.id, 1)))
+            val nbPdf = File(work, "notebook.pdf")
+            val nbOut = s.exportNotebook(Notebook(nbId, "Dengue", "lined"), s.notes.pages(nbId), nbPdf)
+            val nbText = runCatching { Formats.openPdf(nbPdf).use { org.apache.pdfbox.text.PDFTextStripper().getText(it) } }.getOrDefault("")
+            check("notebook saved as a PDF", nbOut.isSuccess && nbText.contains("Fluids for dengue") && nbText.contains("Biology Basics p. 1") && !nbText.contains("book:"),
+                nbOut.exceptionOrNull()?.message ?: nbText.take(200))
+            check("notebook draws", Shots.screen(shots, "notebook") {
+                NotebookView(s.notes, Notebook(nbId, "Dengue", "lined"), s.pen, true, { _, _ -> }, {}, { _, _ -> }, Modifier.fillMaxSize())
+            })
+            check("notebook beside a book draws", Shots.screen(shots, "reader-notebook") {
+                BookAndNotes(true, { m -> NotebookView(s.notes, Notebook(nbId, "Dengue", "lined"), s.pen, true, { _, _ -> }, {}, { _, _ -> }, m, false, {}) },
+                    { m -> androidx.compose.foundation.layout.Box(m.background(Color.White)) { androidx.compose.material3.Text("The book's page", Modifier.padding(24.dp)) } }, false)
+            })
             var saved = ""
             PenState(null) { saved = it }.apply { tool = PenTool.MASK; place = "right"; store() }
             check("pen toolbar choices are kept", PenState(saved) {}.let { it.tool == PenTool.MASK && it.place == "right" }, saved)
-            val shots = File(work, "shots")
             check("pen toolbar draws", Shots.screen(shots, "pen-toolbar") {
                 val st = remember { PenState(null) {} }
                 Column {

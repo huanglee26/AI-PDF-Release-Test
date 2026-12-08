@@ -172,7 +172,8 @@ fun App(vm: MainVM) {
                 }) { vm.closeStudy(id) }
             }
             // back from a page opened from a quiz returns to the quiz, at the same question
-            if (r != null) Reader(vm, r, onAsk = { q -> reading = null; vm.studyReturn = null; tab = 0; vm.ask(q) }) {
+            if (r != null) Reader(vm, r, onAsk = { q -> reading = null; vm.studyReturn = null; tab = 0; vm.ask(q) },
+                onSource = { h -> vm.books.find { it.id == h.fileId }?.let { reading = ReadReq(it, h.page, emptyList(), null) } }) {
                 reading = null
                 vm.studyReturn?.let { vm.studyReturn = null; vm.studyOpen = it }
             }
@@ -533,6 +534,11 @@ fun Messages(vm: MainVM, modifier: Modifier, onSource: (Hit, List<String>) -> Un
                     ActionButton(Icons.Outlined.Share, "Share") {
                         Figures.share(ctx, vm.asText(q, m.text, m.sources), fig?.let { Figures.file(ctx, it) })
                     }
+                    var toNote by remember { mutableStateOf(false) }
+                    ActionButton(Icons.Outlined.EditNote, "Add to note") { toNote = true }
+                    if (toNote) AddToNoteDialog(vm.notes, answerClip(vm, q, m.text, m.sources), { toNote = false }) { msg ->
+                        toNote = false; android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_SHORT).show()
+                    }
                     ActionButton(Icons.Outlined.ContentCopy, "Copy") {
                         ctx.getSystemService(android.content.ClipboardManager::class.java)
                             ?.setPrimaryClip(android.content.ClipData.newPlainText("AI-PDF answer", vm.asText(q, m.text, m.sources)))
@@ -664,9 +670,47 @@ fun SavedScreen(vm: MainVM, modifier: Modifier, onSource: (Hit, List<String>) ->
         TabRow(tab) {
             Tab(tab == 0, { tab = 0 }, text = { Text("Answers") })
             Tab(tab == 1, { tab = 1 }, text = { Text(if (vm.decks.any { !it.isQuiz && it.due > 0 }) "Study · ${vm.decks.filter { !it.isQuiz }.sumOf { it.due }} due" else "Study") })
+            Tab(tab == 2, { tab = 2 }, text = { Text("Notebooks") })
         }
-        if (tab == 0) SavedAnswers(vm, Modifier.weight(1f), onSource) else StudyList(vm, Modifier.weight(1f))
+        when (tab) {
+            0 -> SavedAnswers(vm, Modifier.weight(1f), onSource)
+            1 -> StudyList(vm, Modifier.weight(1f))
+            else -> Notebooks(vm, Modifier.weight(1f)) { fid, pg -> vm.sourceAt(fid, pg)?.let { onSource(it, emptyList()) } }
+        }
     }
+}
+
+/** An answer for a notebook: the question, the answer (citations as book pages) and links to its sources. */
+fun answerClip(vm: MainVM, q: String, answer: String, sources: List<Hit>): String {
+    val body = answer.replace(Regex("\\[(\\d+(?:\\s*,\\s*\\d+)*)\\]")) { m ->
+        m.groupValues[1].split(',').mapNotNull { it.trim().toIntOrNull()?.let { n -> sources.getOrNull(n - 1) } }
+            .joinToString(", ", "(", ")") { h -> NoteKit.link(vm.pageLabel(h), h.fileId, h.page) }
+    }.replace(Regex("(?m)^_⚠️.*_$\\n?"), "").trim()
+    return (if (q.isNotBlank()) "Q: ${q.trim()}\n" else "") + body
+}
+
+/** Saved → Notebooks: the list, or one notebook open. */
+@Composable
+fun Notebooks(vm: MainVM, modifier: Modifier, onOpen: (Long, Int) -> Unit) {
+    var open by rememberSaveable { mutableStateOf<Long?>(null) }
+    var nb by remember { mutableStateOf<Notebook?>(null) }
+    LaunchedEffect(open) { nb = open?.let { id -> withContext(Dispatchers.IO) { vm.notes.notebooks().firstOrNull { it.id == id } } } }
+    val save = rememberNotebookSaver(vm)
+    val b = nb
+    if (open != null && b != null) {
+        BackHandler { open = null }
+        NotebookView(vm.notes, b, vm.pen, vm.fingerDraw, onOpen, { open = null }, save, modifier.fillMaxSize(), dark = isSystemInDarkTheme())
+    } else NotebookList(vm.notes, { open = it.id; nb = it }, modifier.fillMaxSize())
+}
+
+/** "Save as PDF" for a notebook: asks where, then saves. */
+@Composable
+fun rememberNotebookSaver(vm: MainVM): (Notebook, List<NPage>) -> Unit {
+    var job by remember { mutableStateOf<Pair<Notebook, List<NPage>>?>(null) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+        val j = job; if (uri != null && j != null) vm.exportNotebook(j.first, j.second, uri)
+    }
+    return { n, ps -> job = n to ps; launcher.launch("${n.name}.pdf") }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
