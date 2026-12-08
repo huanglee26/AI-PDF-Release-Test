@@ -239,10 +239,8 @@ private val GRAY = ColorFilter.colorMatrix(ColorMatrix(floatArrayOf(
 
 private fun pageBg(mode: String) = when (mode) { "night" -> Color.Black; "gray" -> Color(0xFF3A3D41); else -> Color(0xFFE8E8E8) }
 
-enum class Tool(val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector) {
-    PEN("Pen", Icons.Outlined.Draw), HL("Highlighter", Icons.Outlined.BorderColor),
-    ERASER("Eraser", Icons.Outlined.CleaningServices), SELECT("Select text", Icons.Outlined.HighlightAlt)
-}
+/** Tools that a finger uses even when only the S Pen draws (they select, cover or place, rather than write). */
+val FINGER_TOOLS = setOf(PenTool.AREA, PenTool.LASSO, PenTool.MASK, PenTool.NOTE)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -321,8 +319,10 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
     var readText by remember { mutableStateOf<String?>(null) }
     var annotate by remember { mutableStateOf(isPdf && prefs.getBoolean("edit_${book.id}", false)) }
     LaunchedEffect(annotate) { prefs.edit().putBoolean("edit_${book.id}", annotate).apply(); sel = null }
-    var tool by remember { mutableStateOf(Tool.PEN) }
-    var color by remember { mutableIntStateOf(Ink.COLORS[1]) }
+    val pen = remember { PenState(prefs.getString("pen", null)) { prefs.edit().putString("pen", it).apply() } }
+    // study masks shown for now; marks picked with the lasso (and the page they're on)
+    val revealed = remember { mutableStateListOf<Long>() }
+    var picked by remember { mutableStateOf<Pair<Int, Set<Long>>?>(null) }
     var scale by remember { mutableFloatStateOf(1f) }
     var ox by remember { mutableFloatStateOf(0f) }
     val annots = remember { mutableStateListOf<Annot>() }
@@ -400,6 +400,7 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
     }
     fun remove(ids: Collection<Long>) {
         if (ids.isEmpty()) return
+        picked = null
         annots.removeAll { it.id in ids }; undo.removeAll { it in ids }
         scope.launch(Dispatchers.IO) { ids.forEach { vm.deleteAnnot(it) } }
     }
@@ -416,7 +417,22 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
             onDeleteAnnot = { remove(listOf(it.id)) },
             onDeleteBookmark = { b -> bookmarks.remove(b); scope.launch(Dispatchers.IO) { vm.deleteBookmark(b.id) } },
             onNote = { noteFor = it })
-    } else Scaffold(
+    }
+    val penBar: @Composable (Boolean) -> Unit = { vertical ->
+        if (vm.drawTip && !vertical) Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer).padding(start = 16.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(if (vm.fingerDraw) "Tip: your finger draws now. Tap Done to scroll again." else "Tip: the S Pen draws, your finger still scrolls. Tap a tool twice for its options.",
+                Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            TextButton({ vm.dismissDrawTip() }) { Text("Got it") }
+        }
+        PenBar(pen, vertical, canUndo = undo.isNotEmpty(), canRedo = redo.isNotEmpty(),
+            onUndo = { undo.lastOrNull()?.let { id -> annots.firstOrNull { it.id == id }?.let { redo += it }; remove(listOf(id)) } },
+            onRedo = { redo.removeLastOrNull()?.let { a -> add(a.copy(id = 0), keepRedo = true) } },
+            onClearPage = { remove(annots.filter { it.page == current && it.type in setOf("ink", "mask", "sticky") }.map { it.id }) },
+            onMasks = { show -> revealed.clear(); if (show) revealed.addAll(annots.filter { it.type == "mask" }.map { it.id }) },
+            onDone = { annotate = false; picked = null })
+    }
+    if (!panelOpen) Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             // landscape: one slim bar (the page needs the height); portrait: title row + page row
@@ -520,16 +536,13 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
             }
         },
         bottomBar = {
-            if (annotate && isPdf) AnnotationDock(vm, tool, { tool = it }, color, { color = it },
-                canUndo = undo.isNotEmpty(), canRedo = redo.isNotEmpty(),
-                onUndo = {
-                    undo.lastOrNull()?.let { id -> annots.firstOrNull { it.id == id }?.let { redo += it }; remove(listOf(id)) }
-                },
-                onRedo = { redo.removeLastOrNull()?.let { a -> add(a.copy(id = 0), keepRedo = true) } },
-                onDone = { annotate = false })
+            if (annotate && isPdf && pen.place == "bottom") Column(Modifier.navigationBarsPadding()) { penBar(false) }
         }
     ) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize().background(pageBg(mode))) {
+        Row(Modifier.padding(pad).fillMaxSize()) {
+        if (annotate && isPdf && pen.place == "left") penBar(true)
+        Column(Modifier.weight(1f).fillMaxHeight().background(pageBg(mode))) {
+            if (annotate && isPdf && pen.place == "top") penBar(false)
             ExportCard(vm)
             // is this book fully searchable yet?
             val live = vm.books.firstOrNull { it.id == book.id }
@@ -633,7 +646,7 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
             }
             val drawing = annotate && isPdf
             // while drawing or selecting with a finger, one finger belongs to the pen, not to zoom/pan
-            val penFinger by rememberUpdatedState(drawing && (vm.fingerDraw || tool == Tool.SELECT))
+            val penFinger by rememberUpdatedState(drawing && (vm.fingerDraw || pen.tool in FINGER_TOOLS))
             val selecting by rememberUpdatedState(sel != null)
             val flipNow by rememberUpdatedState(flip)
             var lastTap by remember { mutableStateOf(0L to Offset.Zero) }
@@ -693,9 +706,18 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
                     val m = mark?.takeIf { it.first == page }?.second
                     val pageAnnots = annots.filter { it.page == page }
                     when (doc) {
-                        is PdfDoc -> PdfPage(doc, i, m, mode, book, pageAnnots, drawing, tool, color, vm.fingerDraw,
+                        is PdfDoc -> PdfPage(doc, i, m, mode, book, pageAnnots, drawing, pen, vm.fingerDraw,
                             read = !annotate, fit = fit, part = if (spread) 0.5f else 1f, zoom = scale, sel = sel, onSel = { sel = it }, onLink = { followLink(it) }, onRef = { followRef(it) },
-                            onStroke = { st -> add(Annot(0, book.id, page, "ink", Ink.encode(st.tool, st.width, st.pts), "", "", color)) },
+                            onStroke = { st, c -> add(Annot(0, book.id, page, "ink", Ink.encode(st.tool, st.width, st.pts), "", "", c)) },
+                            revealed = revealed.toSet(), picked = picked?.takeIf { it.first == page }?.second ?: emptySet(),
+                            onMask = { r -> add(Annot(0, book.id, page, "mask", Ink.rectJson(r), "", "", 0xFFB0BEC5.toInt())) },
+                            onToggleMask = { a -> if (a.id in revealed) revealed.remove(a.id) else revealed.add(a.id) },
+                            onSticky = { p -> add(Annot(0, book.id, page, "sticky", Ink.rectJson(RectF(p.x, p.y, p.x + 0.04f, p.y + 0.03f)), "", "", 0xFFFFD54F.toInt()), openNote = true) },
+                            onLasso = { poly -> picked = (page to pageAnnots.filter { a -> Ink.points(a).let { pts -> pts.isNotEmpty() && pts.all { PenGeometry.inside(poly, it) } } }.map { it.id }.toSet()).takeIf { it.second.isNotEmpty() } },
+                            onMove = { d ->
+                                val ids = picked?.second ?: emptySet()
+                                ids.forEach { id -> val k = annots.indexOfFirst { it.id == id }; if (k >= 0) { val nd = Ink.moved(annots[k], d); annots[k] = annots[k].copy(data = nd); scope.launch(Dispatchers.IO) { vm.moveAnnot(id, nd) } } }
+                            },
                             onErase = { pts -> remove(pageAnnots.filter { Ink.hit(it, pts, 0.025f) }.map { it.id }) },
                             onSelect = { r ->
                                 scope.launch {
@@ -723,12 +745,12 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
                 }
                 val zoomed = Modifier.fillMaxSize().graphicsLayer(scaleX = scale, scaleY = scale, translationX = ox)
                 if (flip) HorizontalPager(pager, zoomed, beyondViewportPageCount = if (spread) 0 else 1,
-                    userScrollEnabled = scale <= 1f && !(drawing && (vm.fingerDraw || tool == Tool.SELECT))) { k ->
+                    userScrollEnabled = scale <= 1f && !(drawing && (vm.fingerDraw || pen.tool in FINGER_TOOLS))) { k ->
                     // a whole page fits the screen; text books scroll within their section
                     if (isPdf) Box(Modifier.fillMaxSize().padding(4.dp), contentAlignment = Alignment.Center) { slotView(k, true) }
                     else Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { slotView(k, false) }
                 } else LazyColumn(zoomed, state = list,
-                    userScrollEnabled = !(drawing && (vm.fingerDraw || tool == Tool.SELECT)),
+                    userScrollEnabled = !(drawing && (vm.fingerDraw || pen.tool in FINGER_TOOLS)),
                     verticalArrangement = Arrangement.spacedBy(if (isPdf) 6.dp else 0.dp)) {
                     items(slots.size) { k -> slotView(k, false) }
                 }
@@ -790,6 +812,8 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
                 if (scale > 1f && sel == null) FilledTonalButton({ scale = 1f; ox = 0f }, Modifier.align(Alignment.BottomEnd).padding(12.dp)) { Text(if (flip) "Fit page" else "Fit width") }
             }
         }
+        if (annotate && isPdf && pen.place == "right") penBar(true)
+        }
     }
 
     readText?.let { t ->
@@ -827,10 +851,13 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
 @Composable
 private fun PdfPage(
     doc: PdfDoc, i: Int, terms: List<String>?, mode: String, book: Book, pageAnnots: List<Annot>,
-    drawing: Boolean, tool: Tool, color: Int, finger: Boolean,
+    drawing: Boolean, pen: PenState, finger: Boolean,
     read: Boolean, fit: Boolean, part: Float = 1f, zoom: Float = 1f, sel: Sel?, onSel: (Sel?) -> Unit, onLink: (Pdfium.Link) -> Unit, onRef: (Pair<String, List<String>>) -> Unit,
-    onStroke: (Ink.Stroke) -> Unit, onErase: (List<Offset>) -> Unit, onSelect: (RectF) -> Unit, onTapNote: (Annot) -> Unit,
+    onStroke: (Ink.Stroke, Int) -> Unit, onErase: (List<Offset>) -> Unit, onSelect: (RectF) -> Unit, onTapNote: (Annot) -> Unit,
+    revealed: Set<Long> = emptySet(), picked: Set<Long> = emptySet(), onMask: (RectF) -> Unit = {}, onToggleMask: (Annot) -> Unit = {},
+    onSticky: (Offset) -> Unit = {}, onLasso: (List<Offset>) -> Unit = {}, onMove: (Offset) -> Unit = {},
 ) {
+    val tool = pen.tool
     val ctx = LocalContext.current
     // drawn a little sharper than the screen; half as wide when two pages share the screen
     val w = with(LocalDensity.current) { (LocalConfiguration.current.screenWidthDp.dp.toPx() * 1.3f * part).toInt().coerceIn(500, 1800) }
@@ -845,6 +872,8 @@ private fun PdfPage(
     }
     var live by remember { mutableStateOf<Ink.Stroke?>(null) }
     var area by remember { mutableStateOf<RectF?>(null) }
+    var lasso by remember { mutableStateOf<List<Offset>?>(null) }
+    var shift by remember { mutableStateOf(Offset.Zero) }
     // reading view: where each letter is, and the page's links (loaded only when needed)
     val chars by produceState<Pdfium.PageChars?>(null, i, read) { value = if (read) withContext(Dispatchers.IO) { doc.chars(i) } else null }
     val links by produceState(emptyList<Pdfium.Link>(), i, read) { value = if (read) withContext(Dispatchers.IO) { doc.links(i) } else emptyList() }
@@ -856,32 +885,57 @@ private fun PdfPage(
     val onRefNow by rememberUpdatedState(onRef)
     val onNoteNow by rememberUpdatedState(onTapNote)
     val gestures = when {
-        drawing -> Modifier.pointerInput(tool, color, finger) {
+        drawing -> Modifier.pointerInput(tool, finger, picked, pageAnnots) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
-                val pen = down.type == PointerType.Stylus || down.type == PointerType.Eraser
-                if (tool != Tool.SELECT && !pen && !finger) return@awaitEachGesture
+                val stylus = down.type == PointerType.Stylus || down.type == PointerType.Eraser
+                if (tool !in FINGER_TOOLS && !stylus && !finger) return@awaitEachGesture
                 down.consume()
                 fun norm(o: Offset) = Offset((o.x / size.width).coerceIn(0f, 1f), (o.y / size.height).coerceIn(0f, 1f))
-                val t = if (down.type == PointerType.Eraser) Tool.ERASER else tool
-                val width = if (t == Tool.HL) 0.022f else if (t == Tool.ERASER) 0.01f else 0.0035f
-                val name = when (t) { Tool.HL -> "hl"; Tool.ERASER -> "er"; else -> "pen" }
-                val pts = arrayListOf(norm(down.position))
+                val t = if (down.type == PointerType.Eraser) PenTool.ERASER else tool
+                val start = norm(down.position)
+                // a tap with the note tool puts a sticky note there; a tap on a cover shows or hides what's under it
+                val pts = arrayListOf(start)
+                // selected marks: dragging inside their frame moves them
+                val moving = t == PenTool.LASSO && picked.isNotEmpty() && pageAnnots.filter { it.id in picked }.flatMap { Ink.points(it) }
+                    .let { p -> p.isNotEmpty() && PenGeometry.bounds(p).inflate(0.03f).contains(start) }
+                var lastMove = down.uptimeMillis; var straight = false
+                val width = if (t == PenTool.ERASER) 0.01f else pen.width
+                val name = if (t == PenTool.ERASER) "er" else pen.inkName
                 while (true) {
                     val ev = awaitPointerEvent()
                     val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
                     if (!ch.pressed) break
-                    pts += norm(ch.position); ch.consume()
-                    if (t == Tool.SELECT) {
-                        val a = pts.first(); val b = pts.last()
-                        area = RectF(minOf(a.x, b.x), minOf(a.y, b.y), maxOf(a.x, b.x), maxOf(a.y, b.y))
-                    } else live = Ink.Stroke(name, width, pts.toList())
+                    val p = norm(ch.position); ch.consume()
+                    if ((p - pts.last()).getDistance() > 0.004f) { lastMove = ch.uptimeMillis; pts += p }
+                    // pen: holding still at the end makes the line straight
+                    if (t == PenTool.PEN && !straight && pts.size > 3 && ch.uptimeMillis - lastMove > 550) straight = true
+                    when (t) {
+                        PenTool.AREA, PenTool.MASK -> area = RectF(minOf(start.x, p.x), minOf(start.y, p.y), maxOf(start.x, p.x), maxOf(start.y, p.y))
+                        PenTool.SHAPE -> live = Ink.Stroke("pen", width, PenGeometry.shape(pen.shape, start, p))
+                        PenTool.LASSO -> if (moving) shift = p - start else lasso = pts.toList()
+                        PenTool.PEN -> live = Ink.Stroke(name, width, if (straight) listOf(start, p) else pts.toList())
+                        PenTool.HL -> live = Ink.Stroke(name, width, if (pen.straightHl) PenGeometry.straighten(pts) else pts.toList())
+                        PenTool.ERASER -> live = Ink.Stroke(name, width, pts.toList())
+                        else -> {}
+                    }
                 }
-                live = null
+                val tap = pts.size < 3 && (pts.last() - start).getDistance() < 0.01f
+                val stroke = live
+                live = null; lasso = null
                 when (t) {
-                    Tool.SELECT -> { area?.takeIf { it.width() > 0.02f && it.height() > 0.005f }?.let(onSelect); area = null }
-                    Tool.ERASER -> onErase(pts)
-                    else -> if (pts.size > 1) onStroke(Ink.Stroke(name, width, pts))
+                    PenTool.AREA -> { area?.takeIf { it.width() > 0.02f && it.height() > 0.005f }?.let(onSelect); area = null }
+                    PenTool.MASK -> {
+                        val r = area; area = null
+                        if (tap || r == null || r.width() < 0.02f) pageAnnots.lastOrNull { it.type == "mask" && Ink.box(it)?.contains(start.x, start.y) == true }?.let(onToggleMask)
+                        else onMask(r)
+                    }
+                    PenTool.NOTE -> if (tap) pageAnnots.lastOrNull { it.type == "sticky" && Ink.box(it)?.let { r -> RectF(r).apply { inset(-0.01f, -0.01f) }.contains(start.x, start.y) } == true }
+                        ?.let(onTapNote) ?: onSticky(start)
+                    PenTool.LASSO -> if (moving) { val d = shift; shift = Offset.Zero; if (d.getDistance() > 0.002f) onMove(d) } else if (pts.size > 4) onLasso(pts) else onLasso(emptyList())
+                    PenTool.ERASER -> onErase(pts)
+                    PenTool.SHAPE -> stroke?.let { onStroke(it, pen.shapeColor) }
+                    else -> if (stroke != null && stroke.pts.size > 1) onStroke(stroke, pen.color)
                 }
             }
         }
@@ -895,20 +949,24 @@ private fun PdfPage(
                 onTap = { o ->
                     val x = o.x / size.width; val y = o.y / size.height
                     val link = links.firstOrNull { it.rect.contains(x, y) }
-                    val note = pageAnnots.firstOrNull { a -> Ink.boxes(a).any { it.contains(x, y) } }
+                    val note = pageAnnots.firstOrNull { a -> Ink.boxes(a).any { it.contains(x, y) } || (a.type == "sticky" && Ink.box(a)?.contains(x, y) == true) }
+                    val mask = pageAnnots.lastOrNull { a -> a.type == "mask" && Ink.box(a)?.contains(x, y) == true }
                     val ref = chars?.let { c -> TextSel.hit(c, x, y, strict = true)?.let { TextSel.reference(c, it) } }
                     when {
                         selNow != null -> onSelNow(null)
+                        mask != null -> onToggleMask(mask)
                         link != null -> onLinkNow(link)
                         note != null -> onNoteNow(note)
                         ref != null -> onRefNow(ref)
                     }
                 })
         }
-        pageAnnots.any { it.type == "rect" || it.type == "hl" } -> Modifier.pointerInput(pageAnnots) {
+        pageAnnots.any { it.type in setOf("rect", "hl", "mask", "sticky") } -> Modifier.pointerInput(pageAnnots) {
             detectTapGestures { o ->
                 val x = o.x / size.width; val y = o.y / size.height
-                pageAnnots.firstOrNull { a -> Ink.boxes(a).any { it.contains(x, y) } }?.let(onTapNote)
+                val mask = pageAnnots.lastOrNull { a -> a.type == "mask" && Ink.box(a)?.contains(x, y) == true }
+                if (mask != null) onToggleMask(mask)
+                else pageAnnots.firstOrNull { a -> Ink.boxes(a).any { it.contains(x, y) } || (a.type == "sticky" && Ink.box(a)?.contains(x, y) == true) }?.let(onTapNote)
             }
         }
         else -> Modifier
@@ -922,7 +980,8 @@ private fun PdfPage(
                 colorFilter = when (mode) { "night" -> INVERT; "gray" -> GRAY; else -> null })
         }
         Canvas(Modifier.matchParentSize()) {
-            Ink.draw(this, pageAnnots, live, if (live?.tool == "er") 0xFF9E9E9E.toInt() else color)
+            Ink.draw(this, pageAnnots, live, if (live?.tool == "er") 0xFF9E9E9E.toInt() else if (tool == PenTool.SHAPE) pen.shapeColor else pen.color,
+                revealed, picked, shift, lasso = lasso)
             area?.let { r -> drawRect(Color(0x55FFD600), Offset(r.left * size.width, r.top * size.height), Size(r.width() * size.width, r.height() * size.height)) }
             selRects.forEach { r -> drawRect(selColor, Offset(r.left * size.width, r.top * size.height), Size(r.width() * size.width, r.height() * size.height)) }
         }
@@ -1066,62 +1125,6 @@ private fun JumpDialog(count: Int, unit: String, onDismiss: () -> Unit, onGo: (I
         dismissButton = { TextButton(onDismiss) { Text("Cancel") } })
 }
 
-/** Slim annotation dock: tool menu, color, undo/redo, Done. */
-@Composable
-private fun AnnotationDock(vm: MainVM, tool: Tool, onTool: (Tool) -> Unit, color: Int, onColor: (Int) -> Unit,
-                           canUndo: Boolean, canRedo: Boolean, onUndo: () -> Unit, onRedo: () -> Unit, onDone: () -> Unit) {
-    var toolMenu by remember { mutableStateOf(false) }
-    var colorMenu by remember { mutableStateOf(false) }
-    Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            if (vm.drawTip) Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(if (vm.fingerDraw) "Tip: your finger draws now. Tap Done to scroll again." else "Tip: the S Pen draws, your finger still scrolls.",
-                    Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                TextButton({ vm.dismissDrawTip() }) { Text("Got it") }
-            }
-            Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box {
-                    Surface(onClick = { toolMenu = true }, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.secondaryContainer) {
-                        Row(Modifier.padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(tool.icon, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
-                            Spacer(Modifier.width(6.dp))
-                            Text(tool.label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
-                            Icon(Icons.Default.ArrowDropDown, null, Modifier.size(18.dp))
-                        }
-                    }
-                    DropdownMenu(toolMenu, { toolMenu = false }) {
-                        Tool.entries.forEach { t ->
-                            DropdownMenuItem({ Text(t.label) }, { onTool(t); toolMenu = false }, leadingIcon = { Icon(t.icon, null) },
-                                trailingIcon = { if (t == tool) Icon(Icons.Outlined.Check, null) })
-                        }
-                    }
-                }
-                if (tool == Tool.PEN || tool == Tool.HL) {
-                    Box(Modifier.padding(start = 8.dp).height(24.dp).width(1.dp).background(MaterialTheme.colorScheme.outlineVariant))
-                    Box {
-                        Box(Modifier.padding(horizontal = 8.dp).size(26.dp).clip(CircleShape).background(Color(color))
-                            .border(2.dp, MaterialTheme.colorScheme.primary, CircleShape).clickable { colorMenu = true })
-                        DropdownMenu(colorMenu, { colorMenu = false }) {
-                            Row(Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Ink.COLORS.forEach { c ->
-                                    Box(Modifier.size(24.dp).clip(CircleShape).background(Color(c))
-                                        .border(if (c == color) 3.dp else 1.dp, if (c == color) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, CircleShape)
-                                        .clickable { onColor(c); colorMenu = false })
-                                }
-                            }
-                        }
-                    }
-                }
-                IconButton(onUndo, enabled = canUndo) { Icon(Icons.AutoMirrored.Filled.Undo, "Undo") }
-                IconButton(onRedo, enabled = canRedo) { Icon(Icons.AutoMirrored.Filled.Redo, "Redo") }
-                Spacer(Modifier.weight(1f))
-                Button(onDone, shape = RoundedCornerShape(50), contentPadding = PaddingValues(horizontal = 18.dp)) { Text("Done", maxLines = 1) }
-            }
-        }
-    }
-}
-
 /** Contents · Pages · Bookmarks · Notes, as a full screen (scrolls normally). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1231,7 +1234,7 @@ private fun ReaderPanel(vm: MainVM, book: Book, doc: Doc, annots: List<Annot>, b
                         }
                     }
                     else -> {
-                        val notes = annots.filter { it.type == "rect" || it.type == "hl" || it.type == "texthl" }
+                        val notes = annots.filter { it.type == "rect" || it.type == "hl" || it.type == "texthl" || (it.type == "sticky" && it.note.isNotBlank()) }
                         val drawings = annots.count { it.type == "ink" }
                         if (notes.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             EmptyState(Icons.AutoMirrored.Outlined.StickyNote2, "No notes or highlights yet",

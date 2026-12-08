@@ -204,6 +204,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
     fun annots(id: Long) = db.annots(id)
     fun addAnnot(a: Annot) = db.addAnnot(a)
     fun deleteAnnot(id: Long) = db.deleteAnnot(id)
+    fun moveAnnot(id: Long, data: String) = db.updateAnnotData(id, data)
     fun setNote(id: Long, note: String) = db.setNote(id, note)
     fun bookmarks(id: Long) = db.bookmarks(id)
     fun addBookmark(id: Long, page: Int, title: String) = db.addBookmark(id, page, title)

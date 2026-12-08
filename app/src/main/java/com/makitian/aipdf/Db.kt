@@ -568,6 +568,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 13) {
     }))
 
     fun setNote(id: Long, note: String) = writableDatabase.execSQL("UPDATE annots SET note=? WHERE id=?", arrayOf<Any>(note, id))
+    fun updateAnnotData(id: Long, data: String) = writableDatabase.execSQL("UPDATE annots SET data=? WHERE id=?", arrayOf<Any>(data, id))
     fun deleteAnnot(id: Long) = writableDatabase.delete("annots", "id=?", arrayOf(id.toString()))
 
     fun bookmarks(fileId: Long): List<Bookmark> = readableDatabase.rawQuery(

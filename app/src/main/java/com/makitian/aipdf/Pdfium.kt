@@ -117,6 +117,8 @@ object Pdfium {
                                 bs.forEach { r -> boxes += r.left; boxes += r.top; boxes += r.right; boxes += r.bottom; boxColors += withAlpha(a.color, 0.35f) }
                                 if (a.note.isNotBlank()) bs.firstOrNull()?.let { r -> noteXY += r.right; noteXY += r.top; notes += a.note }
                             }
+                            // sticky notes become PDF notes; study covers stay in the app only
+                            "sticky" -> if (a.note.isNotBlank()) Ink.box(a)?.let { r -> noteXY += r.left; noteXY += r.top; notes += a.note }
                         }
                     }
                     if (!nOutDraw(out, index, lens.toIntArray(), colors.toIntArray(), widths.toFloatArray(), pts.toFloatArray(),
