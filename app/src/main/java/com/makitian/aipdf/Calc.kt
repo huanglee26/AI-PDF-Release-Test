@@ -101,6 +101,29 @@ object Calc {
         return if (MAINT.containsMatchIn(q)) maintenance(w, Regex("(?i)5\\s*%|plus 5\\b").containsMatchIn(q)) else perKg(q, w, sources)
     }
 
+    private val AMOUNT = Regex("(?i)(\\d[\\d,]*(?:\\.\\d+)?)(?:\\s*(?:-|–|to)\\s*(\\d[\\d,]*(?:\\.\\d+)?))?\\s*(mg|mL|ml|g|mcg)(?!\\s*/\\s*kg)(?:\\s*/\\s*|\\s+per\\s+)?(day|24\\s*h(?:ours?)?|hr|hour|h|dose)?\\b")
+    private fun period(p: String) = p.lowercase().let { when { it.startsWith("day") || it.startsWith("24") -> "day"; it.startsWith("h") -> "hr"; it == "dose" -> "dose"; else -> "" } }
+    private fun amounts(t: String) = AMOUNT.findAll(t).flatMap { m ->
+        val unit = m.groupValues[3].lowercase(); val per = period(m.groupValues[4])
+        listOfNotNull(m.groupValues[1], m.groupValues[2].ifEmpty { null }).mapNotNull { it.replace(",", "").toDoubleOrNull()?.let { v -> Triple(v, unit, per) } }
+    }.toList()
+
+    /**
+     * True when the AI's bold result ("**Total: 1216 mL/day**") is a different amount, in the same unit, from the app's
+     * own calculation: then the answer says so, so the reader trusts the sum done by the formula.
+     */
+    fun disagrees(lines: List<Line>, answer: String): Boolean {
+        if (lines.isEmpty()) return false
+        val ours = lines.flatMap { amounts(it.result) }
+        val bold = Regex("\\*\\*([^*\\n]{1,120})\\*\\*").findAll(answer).map { it.groupValues[1] }.filter { b -> !b.contains("Calculated by the app") }
+        return bold.flatMap { amounts(it) }.any { (v, unit, per) ->
+            val same = ours.filter { it.second == unit && (it.third == per || it.third.isEmpty() || per.isEmpty()) }
+            same.isNotEmpty() && same.none { abs(it.first - v) < 0.6 }
+        }
+    }
+    const val DISAGREE = "_⚠️ The AI's own working gives a different amount from the app's calculation at the top. " +
+        "The app's sum follows the formula and your book's numbers: check the AI's steps before using them._"
+
     /** The block shown above the answer. */
     fun block(lines: List<Line>): String = if (lines.isEmpty()) "" else
         "**Calculated by the app** (check it against the source):\n" + lines.joinToString("\n") { l ->

@@ -947,7 +947,8 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                         reply.text = guard(Db.tidy(reply.text), hits, question, extra = calcText)
                         if (reply.text.trim().startsWith("Not found", true))
                             reply.text = reply.text.trim() + "\n\nThe closest passages are linked below. Tap a source to check them yourself."
-                        if (calcText.isNotEmpty()) reply.text = calcText + "\n\n" + reply.text
+                        if (calcText.isNotEmpty()) reply.text = calcText + "\n\n" + reply.text +
+                            if (Calc.disagrees(calcLines, reply.text)) "\n\n" + Calc.DISAGREE else ""
                         reply.status = ""
                         // follow-up suggestions
                         if (!reply.text.startsWith("Not found")) runCatching {

@@ -63,4 +63,14 @@ class CalcTest {
         val ok = AnswerKit.guard("It is 1,820 mL/day [1].", listOf(src), "maintenance fluid for 36 kg", extra = "= **1,820 mL/day**")
         assertFalse(ok, ok.contains("⚠️ marks"))
     }
+
+    @Test fun aiResultThatDiffersIsNoted() {
+        val lines = Calc.work("maintenance fluid for a 12 kg child", emptyList())
+        assertTrue(Calc.disagrees(lines, "### Working\n12 kg × 100 mL/kg/day = 1200 mL/day\n\n**Daily maintenance fluid requirement: 1200 mL/day** [1]"))
+        assertFalse(Calc.disagrees(lines, "**Total: 1,100 mL/day** [1] and **44 mL/hr**"))
+        assertFalse(Calc.disagrees(lines, "Use **100 mL/kg/day** for the first 10 kg [1]."))   // a rate, not an amount
+        val dose = Calc.work("paracetamol dose for a 20 kg child", listOf(book))
+        assertTrue(Calc.disagrees(dose, "**Dose: 200 mg per dose**"))
+        assertFalse(Calc.disagrees(dose, "**Dose: 300 mg**, at most **1,200 mg/day**"))
+    }
 }

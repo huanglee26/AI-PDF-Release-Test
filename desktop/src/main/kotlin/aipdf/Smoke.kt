@@ -319,7 +319,7 @@ fun selfTest(args: List<String>) {
                 for (mode in listOf(false, true)) {
                 s.changeCalc(mode)
                 val tag = if (mode) "with the app's sums" else "AI alone"
-                var ok = 0; var total = 0; var secs = 0L
+                var ok = 0; var total = 0; var secs = 0L; var differs = 0
                 CalcCheck.PROBES.forEachIndexed { i, p ->
                     repeat(runs) { r ->
                         s.newChat()
@@ -329,10 +329,12 @@ fun selfTest(args: List<String>) {
                         val good = a != null && CalcCheck.right(p, a.text)
                         total++; if (good) ok++
                         println("CALC [$tag] ${if (good) "RIGHT" else "WRONG"} q${i + 1} run ${r + 1} (${took}s): ${p.question}")
-                        if (!good) println("    ANSWER: " + (a?.text ?: "(none)").replace("\n", " ⏎ ").take(900))
+                        if (a != null && a.text.contains("gives a different amount from the app's calculation")) differs++
+                        if (!good || mode) println("    ANSWER: " + (a?.text ?: "(none)").replace("\n", " ⏎ ").take(1200))
                         if (!good) println("    SOURCES: " + (a?.sources?.joinToString(" || ") { it.text.replace("\n", " ⏎ ").take(400) } ?: ""))
                     }
                 }
+                if (mode) println("CALC CHECK (with the app's sums): the AI's own result disagreed with the app's sum in $differs of $total answers (noted in the answer)")
                 println("CALC CHECK ($tag): $ok of $total right (${if (total > 0) ok * 100 / total else 0}%) · average ${if (total > 0) secs / total else 0}s per answer")
                 }
                 s.changeCalc(true)
