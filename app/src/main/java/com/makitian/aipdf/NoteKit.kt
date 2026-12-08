@@ -129,9 +129,9 @@ object NoteKit {
     }
 
     /** Lines or squares on the page, and the margin line. */
-    fun drawPaper(scope: DrawScope, paper: String, dark: Boolean) = with(scope) {
+    fun drawPaper(scope: DrawScope, paper: String, dark: Boolean, gapPx: Float? = null) = with(scope) {
         val line = if (dark) Color(0x332F80ED) else Color(0x552F80ED)
-        val gap = GAP * size.width
+        val gap = gapPx ?: (GAP * size.width)
         when (paper) {
             "lined" -> {
                 var y = MARGIN_TOP * size.width + gap
@@ -286,11 +286,14 @@ private fun NotePageView(p: NPage, paper: String, draw: Boolean, pen: PenState, 
         .background(if (dark) Color(0xFF1E1E1E) else Color.White, RoundedCornerShape(4.dp))
         .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(4.dp))) {
         val wPx = with(density) { maxWidth.toPx() }
-        val gapSp = with(density) { (NoteKit.GAP * wPx).toSp() }
-        Canvas(Modifier.matchParentSize()) { NoteKit.drawPaper(this, paper, dark) }
+        // on a phone the page is small: keep lines (and typing) at least a comfortable size
+        val gapPx = maxOf(NoteKit.GAP * wPx, with(density) { 26.dp.toPx() })
+        val gapSp = with(density) { gapPx.toSp() }
+        val gapDp = with(density) { gapPx.toDp() }
+        Canvas(Modifier.matchParentSize()) { NoteKit.drawPaper(this, paper, dark, gapPx) }
         BasicTextField(tf, { v -> tf = v; if (v.text != p.text) onText(v.text) },
             Modifier.fillMaxSize().padding(start = maxWidth * NoteKit.MARGIN_LEFT, end = maxWidth * 0.05f,
-                top = maxWidth * NoteKit.MARGIN_TOP + maxWidth * NoteKit.GAP * 0.3f, bottom = maxWidth * 0.06f),
+                top = maxWidth * NoteKit.MARGIN_TOP + gapDp * 0.3f, bottom = maxWidth * 0.06f),
             readOnly = draw, textStyle = TextStyle(color = ink, fontSize = gapSp * 0.62f, lineHeight = gapSp),
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary), visualTransformation = NoteKit.LinkLabels(linkColor))
         // drawing on top while Draw is on
