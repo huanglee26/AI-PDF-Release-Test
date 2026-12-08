@@ -22,7 +22,7 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
     @Volatile var stop = false
     private fun checkStop() { if (stop) throw CancellationException("Stopped") }
 
-    private class Entry(val uri: Uri, val name: String, val cat: String, val kind: String, val size: Long, val modified: Long)
+    class Entry(val uri: Uri, val name: String, val cat: String, val kind: String, val size: Long, val modified: Long)
 
     /** Fast folder scan: one query per folder (DocumentFile asks again for every file's size and date). */
     fun scan(tree: Uri, progress: (String) -> Unit): List<Entry> {
