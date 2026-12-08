@@ -107,6 +107,7 @@ fun Store.annots(file: Long): List<Annot> = query("SELECT id, file_id, page, typ
 fun Store.addAnnot(a: Annot): Long = insert("INSERT INTO annots(file_id, page, type, data, text, note, color, created) VALUES(?,?,?,?,?,?,?,?)",
     a.fileId, a.page, a.type, a.data, a.text, a.note, a.color, System.currentTimeMillis())
 fun Store.updateNote(id: Long, note: String) = synchronized(this) { exec("UPDATE annots SET note=? WHERE id=?", note, id) }
+fun Store.updateAnnotData(id: Long, data: String) = synchronized(this) { exec("UPDATE annots SET data=? WHERE id=?", data, id) }
 fun Store.deleteAnnot(id: Long) = synchronized(this) { exec("DELETE FROM annots WHERE id=?", id) }
 fun Store.bookmarks(file: Long): List<Bookmark> = query("SELECT id, file_id, page, title FROM bookmarks WHERE file_id=? ORDER BY page", file) {
     Bookmark(it.getLong(1), it.getLong(2), it.getInt(3), it.getString(4) ?: "")

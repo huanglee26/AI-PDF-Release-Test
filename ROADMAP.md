@@ -20,7 +20,7 @@ Each step is built, tested on a real phone and PC, and released before the next 
 - Edit, delete, add your own; export for Anki or as a printable PDF
 - 💡 Tips for better questions, clearer-question suggestions, better answer formats, and a second careful look before saying "not found"
 
-## v1.3 — Word and EPUB layout, Windows catches up (this release)
+## v1.3 — Word and EPUB layout, Windows catches up (released as part of v1.4)
 - Word and EPUB books show as written: headings, bold and colour, bullet and numbered lists, tables and pictures (click or tap a picture to enlarge)
 - Windows now has what the phone has: chat history, saved answers, quizzes and flashcards, highlights and notes, pen and highlighter on PDF pages, bookmarks, contents with your own chapters, choosing books, comparing books, AI freedom, the number checks, and saving a PDF copy with your notes
 - Calculations: give a weight or age and the AI applies the book's formula and shows its working step by step; the app redoes every sum itself and corrects a wrong one, and warns if an answer isn't about the value you gave
@@ -41,23 +41,31 @@ Each step is built, tested on a real phone and PC, and released before the next 
 - The PDFium version is fixed, so an outside update can't change the app unexpectedly
 - Fixes: Back from a quiz's source page returns to the quiz; Contents button in portrait; "Case-based" label
 
-## v1.4 — Pen toolbar
-A clean toolbar with similar tools grouped. Tap a tool to use it; tap it again for its options.
+## v1.4 — Pen toolbar, search by meaning on Windows, longer quizzes (this release)
+Includes everything in v1.3.
+
+A new toolbar on PDF pages, the same on the phone and the PC. Tap a tool to use it; tap it again for its options.
 
 | Button | What's inside |
 |---|---|
-| **Pen** | Pen or fine pen, color, thickness, pressure (stylus), straight lines on hold, up to 3 saved presets |
-| **Highlighter** | Freehand or text (snaps to the lines of text), color, thickness |
-| **Eraser** | Whole stroke or part of a stroke, clear page |
-| **Shapes** | Line, arrow, rectangle, circle, diamond, plus draw roughly and it snaps to the shape |
-| **Select** | Lasso (move, resize, copy, delete handwriting) or text box (copy, ask AI, add to note) |
-| **Undo / Redo** | Tap to undo, hold to redo |
-| *More ⋯* | **Mask** (cover text, tap to reveal; show all / hide all), **Text and sticky notes**, toolbar settings |
+| **Pen** | Colour, three thicknesses; hold still at the end of a line to make it straight |
+| **Highlighter** | Colour, three thicknesses, freehand or level lines |
+| **Highlight text** | Drag over text to highlight it and keep its words, with a note |
+| **Eraser** | Rub over a mark to remove it; clear this page |
+| **Shapes** | Line, arrow, rectangle, circle, diamond, in any colour |
+| **Select** | Draw around marks, then drag them to move them |
+| **Mask** | Cover text to test yourself; tap a cover to show what's under it; show all / hide all |
+| **Sticky note** | Tap the page to put a note there; it's saved into "a copy with my notes" as a PDF comment |
+| **Undo / Redo** | |
 
-Toolbar settings:
-- Place it at the top, bottom, left or right, or floating anywhere
-- Choose which tools show and in what order
-- Collapse it to one pen button, or hide it
+Toolbar settings: put it at the top, bottom, left or right; choose which tools show and in what order; fold it to the current tool.
+
+Also in v1.4:
+- Windows: **Search by meaning** finds passages that say the same thing in other words (a small model, downloaded once, about 23 MB)
+- Quizzes and flashcards: choose up to 50, 100 or 200 per set in Settings, with a warning that big sets take long
+- The app opens smoothly: it reads the library only when books changed, reads at low priority, and loads the AI a moment later; "Getting ready…" no longer stays on screen
+
+Still to come for the pen: pressure, saved pen presets, rough shapes that snap, resizing and copying a selection, a floating toolbar.
 
 ## v1.5 — Notebooks
 - Separate notebooks for each topic, each with pages. Paper can be lined, grid or blank.
@@ -79,4 +87,4 @@ Toolbar settings:
 - Make a quiz or flashcards from a notebook
 
 ## Windows catch-up
-Caught up in v1.3. From now on, each new feature comes to both. Not on Windows: reading the meaning of words (the phone's extra word-matching search) and the stylus-only drawing mode.
+Caught up in v1.3. From now on, each new feature comes to both. Not on Windows: the stylus-only drawing mode (a mouse always draws while marking).

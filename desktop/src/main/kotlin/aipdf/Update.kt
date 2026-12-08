@@ -9,7 +9,7 @@ import java.net.http.HttpResponse
 import java.time.Duration
 
 /** This app's version; keep in step with packageVersion in build.gradle.kts. */
-const val APP_VERSION = "1.3"
+const val APP_VERSION = "1.4"
 
 /**
  * Updates from the app's GitHub releases: finds the newest release's Windows zip, downloads it, and lets a

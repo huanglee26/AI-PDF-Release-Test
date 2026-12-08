@@ -183,6 +183,10 @@ class AppState(private val scope: CoroutineScope) {
     fun annots(id: Long) = runCatching { store.annots(id) }.getOrDefault(emptyList())
     fun addAnnot(a: Annot) = store.addAnnot(a)
     fun deleteAnnot(id: Long) = store.deleteAnnot(id)
+    fun moveAnnot(id: Long, data: String) = store.updateAnnotData(id, data)
+    /** The pen toolbar's choices (one line of text). */
+    val penSaved: String? get() = prefs.get("pen", null)
+    fun savePen(v: String) = prefs.put("pen", v)
     fun updateNote(id: Long, note: String) = store.updateNote(id, note)
     fun bookmarks(id: Long) = runCatching { store.bookmarks(id) }.getOrDefault(emptyList())
     fun addBookmark(id: Long, page: Int, title: String) = store.addBookmark(id, page, title)

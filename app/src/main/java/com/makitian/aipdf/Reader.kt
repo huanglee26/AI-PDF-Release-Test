@@ -870,6 +870,8 @@ private fun PdfPage(
         if (plain != null && !terms.isNullOrEmpty())
             withContext(Dispatchers.IO) { doc.highlight(i, terms, plain) ?: doc.highlightPdfium(i, terms, plain) ?: highlightPage(ctx, Uri.parse(book.uri), i + 1, terms, plain) }?.let { value = it }
     }
+    val annotsNow by rememberUpdatedState(pageAnnots)
+    val pickedNow by rememberUpdatedState(picked)
     var live by remember { mutableStateOf<Ink.Stroke?>(null) }
     var area by remember { mutableStateOf<RectF?>(null) }
     var lasso by remember { mutableStateOf<List<Offset>?>(null) }
@@ -885,8 +887,9 @@ private fun PdfPage(
     val onRefNow by rememberUpdatedState(onRef)
     val onNoteNow by rememberUpdatedState(onTapNote)
     val gestures = when {
-        drawing -> Modifier.pointerInput(tool, finger, picked, pageAnnots) {
+        drawing -> Modifier.pointerInput(tool, finger) {
             awaitEachGesture {
+                val pageAnnots = annotsNow; val picked = pickedNow
                 val down = awaitFirstDown(requireUnconsumed = false)
                 val stylus = down.type == PointerType.Stylus || down.type == PointerType.Eraser
                 if (tool !in FINGER_TOOLS && !stylus && !finger) return@awaitEachGesture
@@ -903,12 +906,13 @@ private fun PdfPage(
                 val width = if (t == PenTool.ERASER) 0.01f else pen.width
                 val name = if (t == PenTool.ERASER) "er" else pen.inkName
                 while (true) {
-                    val ev = awaitPointerEvent()
+                    // pen: holding still for a moment makes the line straight
+                    val ev = if (t == PenTool.PEN && !straight && pts.size > 3) withTimeoutOrNull(600) { awaitPointerEvent() } else awaitPointerEvent()
+                    if (ev == null) { straight = true; live = Ink.Stroke(name, width, listOf(start, pts.last())); continue }
                     val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
                     if (!ch.pressed) break
                     val p = norm(ch.position); ch.consume()
                     if ((p - pts.last()).getDistance() > 0.004f) { lastMove = ch.uptimeMillis; pts += p }
-                    // pen: holding still at the end makes the line straight
                     if (t == PenTool.PEN && !straight && pts.size > 3 && ch.uptimeMillis - lastMove > 550) straight = true
                     when (t) {
                         PenTool.AREA, PenTool.MASK -> area = RectF(minOf(start.x, p.x), minOf(start.y, p.y), maxOf(start.x, p.x), maxOf(start.y, p.y))

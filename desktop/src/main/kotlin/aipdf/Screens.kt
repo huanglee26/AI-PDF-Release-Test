@@ -157,6 +157,15 @@ fun AnswerSettings(s: AppState) {
         }
         Switch(s.suggestClearer, { s.changeSuggestClearer(it) })
     }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Search by meaning")
+            Text("Also finds passages that say the same thing in other words (\"heart attack\" finds \"myocardial infarction\"). " +
+                "Downloads a small model once (about 23 MB), then works offline." + if (s.meaningInfo.isNotBlank()) "\n${s.meaningInfo}" else "",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(s.meaningOn, { s.changeMeaning(it) })
+    }
     Text("Most questions per quiz", fontWeight = FontWeight.Medium)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         StudyMaker.LIMITS.forEach { n -> FilterChip(s.studyMax == n, { s.changeStudyMax(n) }, { Text("$n") }) }

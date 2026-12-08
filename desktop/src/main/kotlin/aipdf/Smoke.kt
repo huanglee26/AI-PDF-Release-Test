@@ -1,5 +1,14 @@
 package aipdf
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -115,6 +124,43 @@ fun selfTest(args: List<String>) {
         check("copy with my notes", ex.getOrNull() == 2 && out.length() > File(b.path).length() &&
             Formats.openPdf(out).use { d -> d.getPage(1).annotations.any { it.contents == "remember this" } }, ex.exceptionOrNull()?.message)
         check("contents list read", runCatching { Formats.openPdf(File(b.path)).use { PdfNotes.outline(it) } }.isSuccess)
+        // the pen toolbar's marks: a study cover stays in the app, a sticky note becomes a PDF comment; marks move; the lasso finds them
+        run {
+            val O = { x: Float, y: Float -> androidx.compose.ui.geometry.Offset(x, y) }
+            val cover = Annot(4, b.id, 1, "mask", Ink.rectJson(androidx.compose.ui.geometry.Rect(0.3f, 0.3f, 0.5f, 0.35f)), "", "hidden", 0)
+            val sticky = Annot(5, b.id, 1, "sticky", Ink.rectJson(androidx.compose.ui.geometry.Rect(0.7f, 0.1f, 0.735f, 0.127f)), "", "sticky here", 0)
+            val out2 = File(work, "with-notes-2.pdf")
+            val ex2 = runCatching { PdfNotes.export(File(b.path), out2, marks + cover + sticky) }
+            val comments = runCatching { Formats.openPdf(out2).use { d -> d.getPage(0).annotations.mapNotNull { it.contents } } }.getOrDefault(emptyList())
+            check("sticky note saved as a PDF comment", ex2.isSuccess && "sticky here" in comments && "hidden" !in comments, ex2.exceptionOrNull()?.message ?: comments)
+            val m = Ink.rect(Ink.moved(cover, O(0.1f, 0.05f)))
+            check("a cover moves", m != null && kotlin.math.abs(m.left - 0.4f) < 1e-4f && kotlin.math.abs(m.bottom - 0.4f) < 1e-4f, m)
+            val line = Ink.decode(Ink.moved(marks[0], O(0.1f, 0f)))?.pts
+            check("a pen line moves", line != null && kotlin.math.abs(line[0].x - 0.2f) < 1e-4f, line)
+            val loop = listOf(O(0.05f, 0.05f), O(0.6f, 0.05f), O(0.6f, 0.5f), O(0.05f, 0.5f))
+            val inLoop = (marks.filter { it.page == 1 } + cover + sticky).filter { a -> Ink.points(a).let { it.isNotEmpty() && it.all { p -> PenGeometry.inside(loop, p) } } }.map { it.id }
+            check("lasso picks the marks inside it", inLoop == listOf(1L, 2L, 4L), inLoop)
+            check("eraser removes a cover", Ink.hit(cover, listOf(O(0.4f, 0.32f)), 0.02f))
+            check("an arrow is drawn as lines", PenGeometry.shape(PenShape.ARROW, O(0.1f, 0.1f), O(0.5f, 0.3f)).size == 5)
+            var saved = ""
+            PenState(null) { saved = it }.apply { tool = PenTool.MASK; place = "right"; store() }
+            check("pen toolbar choices are kept", PenState(saved) {}.let { it.tool == PenTool.MASK && it.place == "right" }, saved)
+            val shots = File(work, "shots")
+            check("pen toolbar draws", Shots.screen(shots, "pen-toolbar") {
+                val st = remember { PenState(null) {} }
+                Column {
+                    PenBar(st, false, canUndo = true, canRedo = false, onUndo = {}, onRedo = {}, onClearPage = {}, onMasks = {}, onDone = {})
+                    Row(Modifier.weight(1f)) {
+                        PenBar(st, true, canUndo = true, canRedo = true, onUndo = {}, onRedo = {}, onClearPage = {}, onMasks = {}, onDone = {})
+                        androidx.compose.foundation.Canvas(Modifier.padding(16.dp).size(420.dp, 560.dp).background(Color.White)) {
+                            Ink.draw(this, listOf(marks[0], marks[1], cover, cover.copy(id = 6, data = Ink.rectJson(androidx.compose.ui.geometry.Rect(0.3f, 0.45f, 0.6f, 0.5f))), sticky,
+                                Annot(7, b.id, 1, "ink", Ink.encode("pen", 0.004f, PenGeometry.shape(PenShape.OVAL, O(0.1f, 0.6f), O(0.5f, 0.8f))), "", "", Ink.COLORS[2])),
+                                null, 0, null, revealed = setOf(6L), selected = setOf(7L))
+                        }
+                    }
+                }
+            })
+        }
     }
 
     // ---- Word and EPUB keep their layout: headings, lists, tables, pictures ----
