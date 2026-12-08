@@ -70,4 +70,17 @@ class AnswerKitTest {
         assertTrue(p.contains("### Working") && p.contains("Remaining 7 km − 2 km = 5 km"))
         assertFalse(AnswerKit.prompt("what is dengue", listOf(Src("B", "p.", 1, book)), null, null, "detailed", 800).contains("### Working"))
     }
+
+    /** The phone answer from the report: a list's "- " was read as a minus (giving −24), and checking twice marked it twice. */
+    @Test fun bulletIsNotMinusAndMarkedOnce() {
+        val a = "### Working\n- 6 kg × 4 mL/kg/hr = 240 mL/hr$\n- 36 kg − 20 kg = 16 kg"
+        val once = AnswerKit.guard(a, listOf("4 mL/kg/h for the first 10 kg"), "maintenance fluid for 36kg", true)
+        val twice = AnswerKit.guard(once, listOf("4 mL/kg/h for the first 10 kg"), "maintenance fluid for 36kg", true)
+        assertTrue(once, once.contains("gives 24:"))
+        assertFalse(once, once.contains("-24") || once.contains("−24"))
+        assertEquals(1, Regex("working this out gives").findAll(twice).count())
+        assertFalse(once, once.contains("$"))
+        assertTrue(MathCheck.errors("- 36 kg − 20 kg = 16 kg").isEmpty())
+        assertEquals("VALUES FROM THE QUESTION (use exactly these, unchanged): 36 kg", AnswerKit.givenValues("maintenance fluid for 36kg child"))
+    }
 }

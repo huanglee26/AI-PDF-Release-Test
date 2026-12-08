@@ -68,6 +68,13 @@ Rules:
         "- Then give the result in bold with its unit and cite the source of the formula, for example: **Total: 1820 mL/day (about 76 mL/hour)** [1].\n" +
         "- If no source gives a formula for it, say so instead of calculating."
 
+    /** "VALUES FROM THE QUESTION: 36 kg, 4 years", so a small model can't misread "36kg" as 6 kg. */
+    fun givenValues(q: String): String? {
+        val vs = Regex("(\\d+(?:\\.\\d+)?)\\s*(kg|g|mg|mcg|ml|mL|L|years?|yrs?|y/o|yo|months?|mos?|weeks?|wks?|days?|hours?|hrs?|cm|m2|m²|%)(?![A-Za-z])", RegexOption.IGNORE_CASE)
+            .findAll(q).map { "${it.groupValues[1]} ${it.groupValues[2]}" }.distinct().toList()
+        return if (vs.isEmpty()) null else "VALUES FROM THE QUESTION (use exactly these, unchanged): " + vs.joinToString(", ")
+    }
+
     /** Match the answer's shape to what was asked. */
     private const val SHAPE = "FORMAT: If the question asks for criteria, steps, causes or a list, use a numbered list. " +
         "If it asks to compare, use a small table. For a dose, give the amount, unit, route and how often exactly as the source writes them."
@@ -79,14 +86,16 @@ Rules:
     fun plans(style: String) = style == "detailed" || style == "notes"
 
     /** The sources for the prompt, with a total size cap so long questions can't overload the model. */
-    private fun sources(hits: List<Src>, max: Int, firstMax: Int = max, cap: Int? = null) = buildString {
+    private fun sources(q: String, hits: List<Src>, max: Int, firstMax: Int = max, cap: Int? = null) = buildString {
+        val words = SearchKit.words(q)
         append("SOURCES:\n")
         // total text is capped: more passages means shorter ones (see Settings → Passages per answer)
         var budget = cap ?: (max * maxOf(5, hits.size) + (firstMax - max))
         hits.forEachIndexed { i, h ->
             val room = minOf(if (i == 0) firstMax else max, budget)
             if (room < 150) return@forEachIndexed
-            val text = h.text.take(room)
+            // a long page: the part around the question's words, not just its start
+            val text = (if (h.text.length > room) SearchKit.trim(h.text, words, room) else h.text).take(room)
             budget -= text.length
             val peds = if (h.pediatric) " — PEDIATRIC" else ""
             append("[${i + 1}] (${h.book}, ${h.unit} ${h.page}$peds) $text\n\n")
@@ -100,10 +109,10 @@ Rules:
             "(for a flowchart, give the steps in order with their Yes/No branches). Numbers must still match the sources.\n\n")
         if (plans(style)) append("First write NOTES: and, in a few short lines, list which source answers which part of the question. " +
             "Then write ANSWER: followed by the answer for the reader.\n\n")
-        if (q.any { it.isDigit() }) append(CALC).append("\n\n")
+        if (q.any { it.isDigit() }) { append(CALC).append("\n"); givenValues(q)?.let { append(it).append("\n") }; append("\n") }
         if (prevQ != null && prevA != null)
             append("EARLIER IN THIS CHAT (only to understand the question, not a source):\nQ: $prevQ\nA: ${prevA.take(500)}\n\n")
-        append(sources(hits, max, firstMax, cap))
+        append(sources(q, hits, max, firstMax, cap))
         append("QUESTION: $q")
     }
 
@@ -111,7 +120,7 @@ Rules:
         append(RULES).append("\n")
         append("Each SOURCE comes from a different book. Under a ### heading per book, give 1 to 3 bullet points on what it says about the QUESTION. ")
         append("Then add ### Agreements and ### Differences. If a book does not address the question, say so.\n\n")
-        append(sources(hits, max))
+        append(sources(q, hits, max))
         append("QUESTION: $q")
     }
 
@@ -124,7 +133,7 @@ Rules:
         append("and keep the same Markdown format and length. ")
         append("Keep any ### Working section: check that each step uses the source's formula and the QUESTION's values exactly, and keep every step. ")
         append("Output only the corrected answer.\n\n")
-        append(sources(hits, max, firstMax))
+        append(sources(q, hits, max, firstMax))
         append("QUESTION: $q\n\nDRAFT:\n$draft")
     }
 
@@ -135,7 +144,7 @@ Rules:
         append("\nRedo the working step by step from the formula in the SOURCES and the values in the QUESTION. Check that each step uses the right amount ")
         append("(for example the amount left over from the step before), that each result is right, and that the total adds up. ")
         append("Keep the rest of the answer and the [n] citations. Output only the corrected answer.\n\n")
-        append(sources(hits, max))
+        append(sources(q, hits, max))
         append("QUESTION: $q\n\nDRAFT:\n$draft")
     }
 
@@ -170,7 +179,9 @@ Rules:
     }
 
     /** Math written as LaTeX ($20 \\text{ mL} \\times 10$) turned into plain text (20 mL × 10), which the reader and the checks understand. */
-    fun delatex(t: String): String {
+    fun delatex(t0: String): String {
+        // a stray "$" left from math markup ("mL/hr$"); "$5" stays
+        val t = if (t0.contains('\\')) t0 else t0.replace(Regex("\\$(?!\\d)"), "")
         if (!t.contains('\\')) return t
         // $…$ and $$…$$ around math (only when it holds a LaTeX command, so "$5" stays)
         var s = t.replace(Regex("\\$\\$?([^$\\n]*?)\\$\\$?")) { m -> if (m.groupValues[1].contains('\\')) m.groupValues[1] else m.value }
@@ -183,7 +194,7 @@ Rules:
             "\\approx" to "≈", "\\leq" to "≤", "\\geq" to "≥", "\\le" to "≤", "\\ge" to "≥", "\\pm" to "±", "\\%" to "%", "\\quad" to " ",
             "\\degree" to "°", "^\\circ" to "°", "\\mu" to "µ", "\\to" to "→", "\\," to " ", "\\;" to " ", "\\ " to " ")
             .forEach { (a, b) -> s = s.replace(a, b) }
-        return s.replace(Regex("[ \\t]{2,}"), " ")
+        return s.replace(Regex("\\$(?!\\d)"), "").replace(Regex("[ \\t]{2,}"), " ")
     }
 
     /** Books for children (shown as PEDIATRIC so their doses aren't mistaken for adult ones). */
@@ -206,7 +217,10 @@ Rules:
     fun guard(answer0: String, sources: List<String>, question: String = "", whole: Boolean = true): String {
         fun norm(s: String) = s.replace(Regex("[\u2013\u2014\u2212]"), "-").replace(Regex("(?<=\\d),(?=\\d{3})"), "").replace('\u00A0', ' ')
         // the arithmetic in the answer is redone in code first; its results (and the question's own values) count as checked
-        val (answer, results) = MathCheck.fix(delatex(answer0))
+        // checked once already (while it was written): take off the old notes so they aren't added twice
+        val clean = answer0.replace(Regex("\\n*_⚠️ marks a number that isn't in the book page it cites\\. Check the original page before using it\\._"), "")
+            .replace(Regex("^_⚠️ This answer doesn't use the value you gave \\([^)]*\\)\\. Check it before using it\\._\\n*"), "")
+        val (answer, results) = MathCheck.fix(delatex(clean))
         val given = NUM_UNIT.findAll(norm(question)).map { it.groupValues[1] }.toSet()
         val texts = sources.map { norm(it) }
         val all = texts.joinToString(" ") + " " + (given + results + MathCheck.CONSTANTS).joinToString(" ")
@@ -219,7 +233,8 @@ Rules:
             val cited = Regex("\\[([\\d,\\s]+)\\]").findAll(line).flatMap { it.groupValues[1].split(',') }
                 .mapNotNull { it.trim().toIntOrNull() }.filter { it in 1..sources.size }.toSet()
             val src = if (cited.isEmpty()) all else cited.joinToString(" ") { texts[it - 1] }
-            val body = line.replace(Regex("\\[[\\d,\\s]+\\]"), "")
+            val body = line.replace(Regex("\\[[\\d,\\s]+\\]"), "").replace(Regex("\\(working this out gives [^)]*\\)"), "")
+            val calcLine = Regex("[=≈×÷]").containsMatchIn(body)
             fun has(src: String, n: String) = Regex("(?<![\\d./])${Regex.escape(n)}(?![\\d])(?!\\.\\d)(?!/\\d)").containsMatchIn(src)
             fun lev(a: String, b: String): Int {
                 val d = IntArray(b.length + 1) { it }
@@ -239,9 +254,11 @@ Rules:
                 val unit = Regex("[A-Za-zµ%]+").find(m.groupValues[2])?.value?.lowercase()
                 val dose = unit != null && unit in UNITS
                 if ((n.length == 1 && !dose) || has(src, n) || has(all, n)) return@forEach
+                // a step of a calculation is only marked, never changed: its numbers may be the patient's, not the book's
+                if (calcLine) { bad += n; return@forEach }
                 // the model slipped on a digit ("8775/125 mg" for the book's "875/125 mg", "1.1" for "11.1"):
                 // use the book's number when exactly one number in the sources is that close (and has the same unit)
-                val near = NUM_UNIT.findAll(all).map { it.groupValues[1] to Regex("[A-Za-zµ%]+").find(it.groupValues[2])?.value?.lowercase() }
+                val near = NUM_UNIT.findAll(texts.joinToString(" ")).map { it.groupValues[1] to Regex("[A-Za-zµ%]+").find(it.groupValues[2])?.value?.lowercase() }
                     .filter { (c, _) -> c != n && c.length >= 2 && (lev(n, c) <= 1 || squash(n) == squash(c) || (c.length >= 3 && (n.startsWith(c) || n.endsWith(c) || c.startsWith(n) || c.endsWith(n)))) }
                     .toList()
                 val sameUnit = if (unit != null) near.filter { it.second != null && (it.second!!.startsWith(unit) || unit.startsWith(it.second!!)) } else near
@@ -307,8 +324,9 @@ object MathCheck {
     private fun isUnit(w: String) = w.lowercase().split('/').all { it in UNIT_WORDS || it.isEmpty() }
 
     private fun tokens(line0: String): List<Tok> {
-        // **bold** and __bold__ marks are not multiplication (spaces keep the positions the same)
-        val line = line0.replace("**", "  ").replace("__", "  ")
+        // **bold** and __bold__ marks are not multiplication, and a list's "- " or "* " is not a minus
+        // (spaces keep the positions the same)
+        val line = line0.replace("**", "  ").replace("__", "  ").replace('⚠', ' ').replace('\uFE0F', ' ').replace(Regex("^(\\s*)[-*+•–−](\\s)")) { m -> m.groupValues[1] + " " + m.groupValues[2] }
         val out = ArrayList<Tok>()
         val rx = Regex("(\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?|\\d+(?:\\.\\d+)?)|([+\\-−–×*÷/()=≈])|([A-Za-zµ²%][A-Za-zµ²%/]*)|(\\S)")
         for (m in rx.findAll(line)) {
@@ -410,8 +428,8 @@ object MathCheck {
                         val good = fmt(value, stated.s)
                         val e0 = stated.at.last + 1 + shift
                         val rep = "⚠️ (working this out gives $good: check this step)"
-                        out = out.substring(0, e0) + rep + out.substring(e0)
-                        shift += rep.length
+                        // already marked (the answer is checked while it's written and again at the end)
+                        if (!out.substring(e0).trimStart().startsWith("⚠")) { out = out.substring(0, e0) + rep + out.substring(e0); shift += rep.length }
                         errors += line.trim().replace("**", "") + " — but working it out gives $good"
                     }
                 }

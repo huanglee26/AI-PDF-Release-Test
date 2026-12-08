@@ -1,0 +1,234 @@
+package com.makitian.aipdf
+
+import kotlin.math.exp
+
+/**
+ * Picking the passages that best answer a question (the same on the phone and the PC).
+ * Each platform finds candidates (words + meaning); this file decides which of them fit best:
+ * section titles, the kind of question, pages that only list words (index, contents, references),
+ * a second, sharper look by a small model, and keeping to the one book that clearly answers.
+ */
+object SearchKit {
+    /** A candidate passage: [score] from the word and meaning search, [label] its chapter › section (may be blank). */
+    data class Cand(val key: Long, val fileId: Long, val page: Int, val text: String, val label: String, val score: Double)
+
+    /** Which improvements to use (all on; the search check also runs with them off to compare). */
+    data class Opts(val junk: Boolean = true, val labels: Boolean = true, val type: Boolean = true, val focus: Boolean = true, val rerank: Boolean = true) {
+        companion object { val OFF = Opts(false, false, false, false, false) }
+    }
+
+    // ---------------- pages that list words rather than explain them ----------------
+
+    private val INDEX_ENTRY = Regex("[A-Za-z)]\\s*,\\s*\\d{1,4}\\b(?!\\s*(?:mg|ml|mL|kg|%|°|mm|mmol|g\\b|h\\b|hours|days|years|minutes))")
+    private val LEADER = Regex("\\.{4,}\\s*\\d{1,4}|…+\\s*\\d{1,4}")
+    private val REF = Regex("\\bet al\\b|\\bdoi\\s*:|\\b(?:19|20)\\d{2}\\s*;\\s*\\d+|\\bPMID\\b", RegexOption.IGNORE_CASE)
+    private val HEAD = Regex("^\\s*(index|contents|table of contents|references|bibliography|further reading)\\b", RegexOption.IGNORE_CASE)
+
+    /** 0 = an ordinary page; up to 1 = an index, contents or reference list (it has every word but answers nothing). */
+    fun junk(text: String): Double {
+        val t = text.take(3000)
+        if (t.length < 60) return 0.0
+        var s = 0.0
+        val idx = INDEX_ENTRY.findAll(t).count()
+        if (idx >= 6) s = maxOf(s, minOf(1.0, 0.35 + idx / 16.0))
+        val toc = LEADER.findAll(t).count()
+        if (toc >= 4) s = maxOf(s, minOf(1.0, 0.35 + toc / 10.0))
+        val refs = REF.findAll(t).count()
+        if (refs >= 5) s = maxOf(s, minOf(1.0, 0.35 + refs / 14.0))
+        if (HEAD.containsMatchIn(t.take(160)) && (idx >= 3 || toc >= 2 || refs >= 2)) s = maxOf(s, 0.85)
+        return s
+    }
+
+    // ---------------- the kind of question ----------------
+
+    enum class QType { DOSE, TREAT, DIAGNOSE, SIGNS, CAUSE, DEFINE, COMPARE, OTHER }
+
+    fun qtype(q: String): QType {
+        val t = q.lowercase()
+        return when {
+            Regex("\\bdos(e|es|age|ing)\\b|\\bhow much\\b|mg/kg|\\bmaintenance fluid|\\bfluid rate|\\bcalculat|\\brate for\\b|\\bregimen\\b|\\bhow many (mg|ml|tablets)").containsMatchIn(t) -> QType.DOSE
+            Regex("\\bdifference\\b|\\bvs\\.?\\b|\\bversus\\b|\\bcompare").containsMatchIn(t) -> QType.COMPARE
+            Regex("\\btreat|\\bmanag|\\btherap|drug of choice|first[- ]line|\\bantibiotic|\\bwhat to (do|give)\\b|\\bdrugs? (that|to|for)\\b|\\bfirst drug\\b").containsMatchIn(t) -> QType.TREAT
+            Regex("\\bdiagnos|\\btest(s)? for\\b|\\bwork-?up\\b|\\bcriteria\\b|\\bconfirm\\b|\\bdetect").containsMatchIn(t) -> QType.DIAGNOSE
+            Regex("\\bsymptom|\\bsigns?\\b|\\bpresent(s|ation)\\b|\\bmanifestation|\\bclinical features?").containsMatchIn(t) -> QType.SIGNS
+            Regex("\\bcause|\\betiolog|\\bwhy\\b|\\brisk factor|\\bpathophysiol|\\bmechanism").containsMatchIn(t) -> QType.CAUSE
+            Regex("^\\s*(what (is|are)|define|definition|meaning of|what does .* mean)\\b").containsMatchIn(t) -> QType.DEFINE
+            else -> QType.OTHER
+        }
+    }
+
+    private val CUES = mapOf(
+        QType.DOSE to Regex("(?i)\\b\\d+(?:\\.\\d+)?\\s*(?:to\\s*\\d+\\s*)?(?:mg|g|mcg|microgram|ml|mL|units?)(?:/kg)?\\b|\\bdos(?:e|age|ing)\\b|\\bevery \\d+|\\btwice daily|\\bonce daily|\\bthree times|/kg/h|/kg/day|\\bmL/kg\\b"),
+        QType.TREAT to Regex("(?i)\\btreat(?:ment|ed)?\\b|\\bmanagement\\b|\\btherapy\\b|first[- ]line|\\bgive\\b|\\brecommended\\b|\\bdrug of choice\\b|\\badmi(?:t|ssion)\\b"),
+        QType.DIAGNOSE to Regex("(?i)\\bdiagnos\\w*|\\bcriteria\\b|\\btest\\b|\\blaboratory\\b|\\bconfirm\\w*|\\bX-ray\\b|\\bsmear\\b|\\bculture"),
+        QType.SIGNS to Regex("(?i)\\bsigns?\\b|\\bsymptoms?\\b|\\bpresents? with\\b|\\bmanifestations?\\b|\\bfeatures\\b"),
+        QType.CAUSE to Regex("(?i)\\bcaus\\w*|\\betiolog\\w*|\\bpathogenesis\\b|\\brisk factors?\\b|\\bbecause\\b|\\bmechanism\\b"),
+        QType.DEFINE to Regex("(?i)\\b(?:is|are) (?:a|an|the)\\b|\\bis defined as\\b|\\brefers to\\b|\\bdefinition\\b|\\bmeans\\b"),
+    )
+
+    /** 0..1: how much the passage looks like the kind of answer asked for (a dose, a treatment, a definition…). */
+    fun typeFit(qt: QType, text: String, label: String): Double {
+        val cue = CUES[qt] ?: return 0.0
+        val inLabel = if (cue.containsMatchIn(label)) 0.5 else 0.0
+        val n = cue.findAll(text.take(2000)).count()
+        val inText = when (qt) { QType.DEFINE -> if (cue.containsMatchIn(text.take(300))) 0.5 else 0.0; else -> minOf(0.5, n * 0.12) }
+        return inLabel + inText
+    }
+
+    // ---------------- section titles ----------------
+
+    private fun stem(w: String) = w.lowercase().let { if (it.length > 5) it.take(it.length - 2) else it }
+
+    /** 0..1: how many of the question's main words are in the chapter or section title. */
+    fun labelFit(core: List<String>, label: String): Double {
+        if (label.isBlank() || core.isEmpty()) return 0.0
+        val l = label.lowercase()
+        val words = core.filter { it.length >= 3 }.distinct().ifEmpty { return 0.0 }
+        return words.count { l.contains(stem(it)) }.toDouble() / words.size
+    }
+
+    /** Section titles for each page from a book's contents list (page, title, depth): the two deepest levels, "Dengue › Treatment". */
+    fun labels(outline: List<Triple<Int, String, Int>>, pages: Int): Array<String?> {
+        val out = arrayOfNulls<String>(pages + 1)
+        if (outline.isEmpty()) return out
+        val sorted = outline.withIndex().sortedWith(compareBy({ it.value.first }, { it.index })).map { it.value }
+        val path = ArrayList<String>(); var k = 0
+        for (p in 1..pages) {
+            while (k < sorted.size && sorted[k].first <= p) {
+                val (_, title, depth) = sorted[k]
+                while (path.size > depth) path.removeAt(path.size - 1)
+                while (path.size < depth) path += ""
+                path += title.trim().take(90); k++
+            }
+            out[p] = path.filter { it.isNotBlank() }.takeLast(2).joinToString(" › ").ifBlank { null }
+        }
+        return out
+    }
+
+    // ---------------- putting it together ----------------
+
+    private fun sigmoid(x: Float) = 1.0 / (1.0 + exp(-x.toDouble()))
+
+    /** How many of the best candidates get the sharper second look. */
+    const val RERANK_TOP = 20
+
+    /**
+     * Orders the candidates, best first. [rerank] scores (question, passages) with the small model, or returns null
+     * when it isn't available; it is only asked about the best [RERANK_TOP].
+     */
+    fun rank(cands: List<Cand>, question: String, core: List<String>, o: Opts = Opts(),
+             rerank: ((List<String>) -> FloatArray?)? = null): List<Pair<Cand, Double>> {
+        if (cands.isEmpty()) return emptyList()
+        val max = cands.maxOf { it.score }.takeIf { it > 0 } ?: 1.0
+        val qt = qtype(question)
+        val junkOf = HashMap<Long, Double>()
+        val pre = cands.map { c ->
+            val base = c.score / max
+            val lb = if (o.labels) 0.12 * labelFit(core, c.label) else 0.0
+            val tb = if (o.type) 0.06 * typeFit(qt, c.text, c.label) else 0.0
+            val jk = if (o.junk) junk(c.text) else 0.0
+            junkOf[c.key] = jk
+            c to (base + lb + tb) * (1 - 0.75 * jk)
+        }.sortedByDescending { it.second }
+        if (!o.rerank || rerank == null) return pre
+        val top = pre.take(RERANK_TOP)
+        val rr = runCatching { rerank(top.map { (c, _) -> (if (c.label.isNotBlank()) c.label + ". " else "") + c.text.take(1400) }) }.getOrNull()
+        if (rr == null || rr.size != top.size) return pre
+        val maxPre = top.first().second.takeIf { it > 0 } ?: 1.0
+        val sharp = top.mapIndexed { i, (c, p) -> c to (0.7 * sigmoid(rr[i]) + 0.3 * p / maxPre) * (1 - 0.5 * (junkOf[c.key] ?: 0.0)) }
+        val rest = pre.drop(RERANK_TOP).map { (c, p) -> c to 0.3 * p / maxPre - 0.01 }
+        return (sharp + rest).sortedByDescending { it.second }
+    }
+
+    /**
+     * The passages to send: one per page. When one book clearly answers (most of the best passages are from it), keep to
+     * that book; otherwise let a few books have a say, but only with passages that fit nearly as well as the best.
+     */
+    fun pick(ranked: List<Pair<Cand, Double>>, limit: Int, o: Opts = Opts()): List<Cand> {
+        val seen = HashSet<Pair<Long, Int>>()
+        val pages = ranked.filter { seen.add(it.first.fileId to it.first.page) }
+        if (pages.isEmpty()) return emptyList()
+        val top = pages.first().second
+        val best = pages.groupBy { it.first.fileId }.mapValues { (_, v) -> v.first().second }
+        val lead = pages.first().first.fileId
+        val second = best.filterKeys { it != lead }.values.maxOrNull() ?: Double.NEGATIVE_INFINITY
+        val focused = o.focus && pages.take(5).count { it.first.fileId == lead } >= 3 && second < top * 0.85
+        val out = ArrayList<Cand>()
+        if (focused) {
+            pages.filter { it.first.fileId == lead }.take(limit).forEach { out += it.first }
+            pages.filter { it.first.fileId != lead && it.second >= top * 0.8 }.forEach { if (out.size < limit) out += it.first }
+            return out
+        }
+        // spread: each book's best page if it fits fairly well, then up to two per book, then anything
+        val per = HashMap<Long, Int>()
+        fun take(cap: Int, floor: Double) {
+            for ((c, s) in pages) {
+                if (out.size >= limit) return
+                if (c in out || s < floor || (per[c.fileId] ?: 0) >= cap) continue
+                out += c; per[c.fileId] = (per[c.fileId] ?: 0) + 1
+            }
+        }
+        take(1, if (o.focus) top * 0.6 else Double.NEGATIVE_INFINITY)
+        take(2, Double.NEGATIVE_INFINITY)
+        take(Int.MAX_VALUE, Double.NEGATIVE_INFINITY)
+        // best first
+        val order = pages.withIndex().associate { (i, p) -> p.first.key to i }
+        return out.sortedBy { order[it.key] ?: Int.MAX_VALUE }
+    }
+
+    // ---------------- what the AI reads ----------------
+
+    /**
+     * The part of a passage that matters: the sentences with the question's words and those around them, about [max]
+     * characters, instead of the whole page. Short passages and tables are kept whole.
+     */
+    fun trim(text: String, terms: List<String>, max: Int = 1000): String {
+        if (text.length <= max * 1.3) return text
+        val tableLike = Regex("(\\|.*){3,}|\\t.*\\t").findAll(text).count() >= 3
+        if (tableLike) return text.take(2400)
+        val stems = terms.filter { it.length >= 3 }.map { stem(it) }.distinct()
+        if (stems.isEmpty()) return text.take(max)
+        val sents = Regex("[^.!?\\n]+(?:[.!?]+|\\n|$)").findAll(text).map { it.value }.filter { it.isNotBlank() }.toList()
+        if (sents.size < 3) return text.take(max)
+        val sc = sents.map { s -> val l = s.lowercase(); stems.count { l.contains(it) } }
+        val bestI = sc.indices.maxByOrNull { sc[it] } ?: 0
+        var a = bestI; var b = bestI; var len = sents[bestI].length
+        while (len < max && (a > 0 || b < sents.lastIndex)) {
+            val left = if (a > 0) sc[a - 1] else -1; val right = if (b < sents.lastIndex) sc[b + 1] else -1
+            if (right >= left && b < sents.lastIndex) { b++; len += sents[b].length } else if (a > 0) { a--; len += sents[a].length } else break
+        }
+        val body = sents.subList(a, b + 1).joinToString("").trim()
+        return (if (a > 0) "… " else "") + body + (if (b < sents.lastIndex) " …" else "")
+    }
+
+    private val STOP = setOf("the", "and", "for", "with", "what", "which", "who", "how", "are", "is", "was", "can", "does", "should", "when", "why",
+        "that", "this", "from", "into", "about", "give", "take", "you", "your", "its", "not", "has", "have", "there", "their", "any", "all")
+
+    /** The question's own words (3+ letters, not little words like "what" or "the"). */
+    fun words(q: String) = Regex("[\\p{L}\\p{N}][\\p{L}\\p{N}-]+").findAll(q.lowercase()).map { it.value }.filter { it.length >= 3 && it !in STOP }.distinct().toList()
+
+    // ---------------- the search check ----------------
+
+    /** A question and the page(s) that answer it ([books] are names or parts of names). */
+    data class Probe(val question: String, val answers: List<Pair<String, Int>>)
+    /** Where the first right page came (1 = top; 0 = not in the results). */
+    data class ProbeResult(val probe: Probe, val rank: Int, val got: List<Pair<String, Int>>)
+
+    fun check(probes: List<Probe>, find: (String) -> List<Pair<String, Int>>): List<ProbeResult> = probes.map { p ->
+        val got = runCatching { find(p.question) }.getOrDefault(emptyList())
+        val r = got.indexOfFirst { (b, pg) -> p.answers.any { (ab, ap) -> ap == pg && b.contains(ab, ignoreCase = true) } } + 1
+        ProbeResult(p, r, got)
+    }
+
+    fun summary(rs: List<ProbeResult>): String {
+        val n = rs.size.coerceAtLeast(1)
+        val top1 = rs.count { it.rank == 1 }; val top3 = rs.count { it.rank in 1..3 }
+        return "Right page first: $top1 of ${rs.size} · in the top 3: $top3 of ${rs.size} (${top3 * 100 / n}%)"
+    }
+
+    /** One probe per line: question ⇥ book ⇥ page. */
+    fun encode(ps: List<Probe>) = ps.joinToString("\n") { p -> p.question.replace('\t', ' ').replace('\n', ' ') + "\t" + p.answers.first().first + "\t" + p.answers.first().second }
+    fun decode(s: String?): List<Probe> = (s ?: "").lines().mapNotNull { l ->
+        val f = l.split('\t'); if (f.size < 3) null else f[2].trim().toIntOrNull()?.let { Probe(f[0], listOf(f[1] to it)) }
+    }
+}
