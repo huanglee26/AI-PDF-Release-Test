@@ -40,6 +40,17 @@ object CrashLog {
     /** What this process is doing right now (written immediately, so it survives native crashes). */
     fun crumb(what: String?) = runCatching { if (what == null) f("crumb_$proc").delete() else f("crumb_$proc").writeText(what) }
 
+    /** True when the person closed the app themselves (swiped it away in Recent apps, or "Close all"). */
+    private fun closedByUser(process: String): Boolean {
+        if (Build.VERSION.SDK_INT < 30) return false
+        val name = app.packageName + if (process == "app") "" else ":$process"
+        val r = runCatching {
+            app.getSystemService(ActivityManager::class.java).getHistoricalProcessExitReasons(app.packageName, 0, 10)
+                .firstOrNull { it.processName == name }?.reason
+        }.getOrNull()
+        return r == ApplicationExitInfo.REASON_USER_REQUESTED || r == ApplicationExitInfo.REASON_USER_STOPPED
+    }
+
     /** Android's own reason for the last time a process of this app ended (out of memory, native crash…). */
     private fun exitReason(process: String): String? {
         if (Build.VERSION.SDK_INT < 30) return null
@@ -73,6 +84,7 @@ object CrashLog {
             val crumb = read("crumb_$p")
             val text = when {
                 full != null -> full
+                crumb != null && closedByUser(p) -> null   // swiped away from Recent apps: not a crash
                 crumb != null -> "$label closed while: $crumb\n${exitReason(p) ?: "(no error details)"}"
                 else -> null
             }

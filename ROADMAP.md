@@ -20,7 +20,11 @@ Each step is built, tested on a real phone and PC, and released before the next 
 - Edit, delete, add your own; export for Anki or as a printable PDF
 - 💡 Tips for better questions, clearer-question suggestions, better answer formats, and a second careful look before saying "not found"
 
-## v1.2.2 — Quiz maker fix (this release)
+## v1.2.3 — Fixes (this release)
+- Windows: when the AI can't look at a figure on this PC, it answers from the text instead of showing an error; errors are kept in errors.log for reporting
+- Android: closing the app from Recent apps is no longer reported as a crash
+
+## v1.2.2 — Quiz maker fix
 - Quizzes and flashcards are made reliably from books whose PDF text has joined letters (ﬁ, ﬂ) or words split across lines
 - The app reads the AI's questions even when it writes them in a slightly different layout
 - Case-based questions and true/false statements are no longer thrown out for an invented age or a deliberately changed number

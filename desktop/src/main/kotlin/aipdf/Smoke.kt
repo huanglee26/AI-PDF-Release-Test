@@ -135,7 +135,12 @@ fun selfTest(args: List<String>) {
             val t0 = System.currentTimeMillis()
             val a = ask("What is the usual dose of amoxicillin?", 1200)
             println("ANSWER (${(System.currentTimeMillis() - t0) / 1000}s):\n${a?.text}\n")
-            check("AI answers from the book", a != null && a.text.contains("875") && !a.text.startsWith("Error"), a?.text?.take(300))
+            check("AI answers from the book", a != null && a.text.contains("875") && !a.text.startsWith("Error") && !a.text.contains("stopped with an error"), a?.text?.take(300))
+            // a question that shows a page picture: the AI looks at it (or answers from the text if it can't)
+            val f = ask("Explain the figure about chlorophyll", 1200)
+            println("FIGURE ANSWER:\n${f?.text}\n")
+            check("AI answers with a figure", f != null && f.figure >= 0 && f.text.isNotBlank() && !f.text.contains("stopped with an error"), f?.text?.take(300))
+            File(APP_DIR, "errors.log").takeIf { it.exists() }?.let { println("errors.log:\n" + it.readText().takeLast(3000)) }
         }
     } else println("SKIP model (no model file given)")
 

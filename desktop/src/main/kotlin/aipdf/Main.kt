@@ -363,10 +363,19 @@ class AppState(private val scope: CoroutineScope) {
                         reply.status = if (see) "Reading the figure…" else if (Prompts.plans(st)) "Thinking…" else ""
                         var raw = ""
                         val firstMax = if (discuss) max * 2 else max
-                        model.generate(Prompts.answer(question, hits, prevQ, prevA, st, max, if (see) reply.figure else -1, firstMax), if (see) fig?.path else null) { t ->
-                            raw = t
-                            if (Prompts.plans(st)) { val i = t.indexOf("ANSWER:"); if (i >= 0) { reply.status = ""; reply.text = t.substring(i + 7).trimStart() } }
-                            else { reply.status = ""; reply.text = t }
+                        suspend fun write(withFigure: Boolean) =
+                            model.generate(Prompts.answer(question, hits, prevQ, prevA, st, max, if (withFigure) reply.figure else -1, firstMax),
+                                if (withFigure) Figures.forAi(fig!!)?.path else null) { t ->
+                                raw = t
+                                if (Prompts.plans(st)) { val i = t.indexOf("ANSWER:"); if (i >= 0) { reply.status = ""; reply.text = t.substring(i + 7).trimStart() } }
+                                else { reply.status = ""; reply.text = t }
+                            }
+                        try { write(see) } catch (e: CancellationException) { throw e } catch (e: Throwable) {
+                            // reading the picture failed on this PC: answer from the text alone (the figure is still shown)
+                            if (!see) throw e
+                            ErrorLog.add("answer with figure", e)
+                            reply.status = "Answering from the text…"; reply.text = ""; raw = ""
+                            write(false)
                         }
                         if (reply.text.isBlank()) reply.text = raw.substringAfter("ANSWER:").replace(Regex("(?s)^\\s*NOTES:.*?\\n\\n"), "").trim()
                         if (st != "quick" && !reply.text.trim().startsWith("Not found", true)) {
@@ -395,7 +404,11 @@ class AppState(private val scope: CoroutineScope) {
             } catch (e: CancellationException) {
                 reply.text = reply.text.trimEnd() + if (reply.text.isBlank()) "_(stopped)_" else "\n\n_(stopped)_"
             } catch (e: Throwable) {
-                reply.text = "Error: ${e.message}"
+                ErrorLog.add("answer: $question", e)
+                reply.text = (if (reply.text.isNotBlank()) reply.text.trimEnd() + "\n\n" else "") +
+                    "⚠️ The AI stopped with an error: ${e.message ?: e.javaClass.simpleName}\n\n" +
+                    "_Try again, or ask in fewer words. If it keeps happening, use **Send feedback** in Settings and paste the end of errors.log " +
+                    "(Settings → Open app data folder)._"
             } finally {
                 reply.status = ""; reply.done = true; generating = false
             }
@@ -426,6 +439,21 @@ object Figures {
             else -> -1
         }
     }
+
+    /** A smaller copy of the figure for the AI to look at (big page pictures can fail or be very slow). */
+    fun forAi(f: File): File? = runCatching {
+        val out = File(f.parentFile, f.nameWithoutExtension + "_ai.jpg")
+        if (out.exists()) return out
+        val img = ImageIO.read(f)
+        val k = minOf(1.0, 1024.0 / maxOf(img.width, img.height))
+        val w = (img.width * k).toInt().coerceAtLeast(1); val h = (img.height * k).toInt().coerceAtLeast(1)
+        val small = BufferedImage(w, h, BufferedImage.TYPE_INT_RGB)
+        small.createGraphics().apply {
+            setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+            color = java.awt.Color.WHITE; fillRect(0, 0, w, h); drawImage(img, 0, 0, w, h, null); dispose()
+        }
+        ImageIO.write(small, "jpg", out); out
+    }.getOrNull()
 
     fun file(h: Hit): File? = runCatching {
         val f = File(APP_DIR, "figs/${h.fileId}_${h.page}.png")
@@ -951,5 +979,15 @@ fun SettingsScreen(s: AppState) {
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Text("AI-PDF for Windows · works offline · your files never leave your computer", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         TextButton({ runCatching { Desktop.getDesktop().open(APP_DIR) } }) { Text("Open app data folder") }
+    }
+}
+
+
+/** Errors kept in errors.log in the app data folder (the newest at the end), so problems can be reported. */
+object ErrorLog {
+    private val f get() = File(APP_DIR, "errors.log")
+    @Synchronized fun add(what: String, e: Throwable) = runCatching {
+        if (f.length() > 512 * 1024) f.writeText(f.readText().takeLast(256 * 1024))
+        f.appendText("${java.time.LocalDateTime.now()} · AI-PDF $APP_VERSION · $what\n${e.stackTraceToString().take(4000)}\n\n")
     }
 }
