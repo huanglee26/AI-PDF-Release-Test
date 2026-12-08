@@ -15,6 +15,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.*
@@ -23,6 +25,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -35,12 +40,12 @@ import kotlin.math.hypot
 import kotlin.math.sin
 
 enum class PenTool(val label: String, val icon: ImageVector, val hint: String) {
-    PEN("Pen", Icons.Outlined.Draw, "Hold still at the end of a line to make it straight."),
+    PEN("Pen", Icons.Outlined.Draw, "Hold still at the end to tidy what you drew: a straight line, circle, rectangle, triangle or diamond."),
     HL("Highlighter", Icons.Outlined.BorderColor, "Turn on Straight to follow the lines of text."),
     AREA("Highlight text", Icons.Outlined.HighlightAlt, "Drag over text to highlight it and keep its words (you can add a note)."),
     ERASER("Eraser", Icons.Outlined.CleaningServices, "Rub over a mark to remove it."),
     SHAPE("Shapes", Icons.Outlined.Category, "Drag to draw the shape."),
-    LASSO("Select", Icons.Outlined.Gesture, "Draw around marks to select them, then drag them, copy or delete."),
+    LASSO("Select", Icons.Outlined.Gesture, "Draw around marks to select them. Drag inside the frame to move them, drag its corner to resize; Copy and Delete are above the page."),
     MASK("Mask", Icons.Outlined.VisibilityOff, "Drag over text to cover it. Tap a cover to show what's under it; cover it again with another tap."),
     NOTE("Sticky note", Icons.Outlined.StickyNote2, "Tap the page where the note should go."),
 }
@@ -64,9 +69,18 @@ class PenState(saved: String?, private val save: (String) -> Unit) {
     var tools by mutableStateOf(m["tl"]?.split(',')?.mapNotNull { t -> PenTool.entries.firstOrNull { it.name == t } }?.ifEmpty { null } ?: PenTool.entries.toList())
     /** Only the current tool's button shows (tap it to open the rest). */
     var collapsed by mutableStateOf(m["co"] == "1")
+    /** The pen gets thicker the harder the S Pen presses. */
+    var pressure by mutableStateOf(m["pp"] != "0")
+    /** Up to 3 saved pens: colour and thickness. */
+    var presets by mutableStateOf(m["pv"]?.split(',')?.mapNotNull { p -> p.split(':').takeIf { it.size == 2 }?.let { (c, z) ->
+        c.toIntOrNull()?.let { cc -> z.toIntOrNull()?.let { cc to it } } } } ?: emptyList())
+    /** Where a floating toolbar sits (0..1 across and down). */
+    var fx by mutableFloatStateOf(m["fx"]?.toFloatOrNull() ?: 0.5f)
+    var fy by mutableFloatStateOf(m["fy"]?.toFloatOrNull() ?: 0.9f)
 
     fun store() = save(listOf("tool" to tool.name, "pc" to penColor, "ps" to penSize, "hc" to hlColor, "hs" to hlSize, "sh" to (if (straightHl) 1 else 0),
-        "sp" to shape.name, "sc" to shapeColor, "pl" to place, "tl" to tools.joinToString(",") { it.name }, "co" to (if (collapsed) 1 else 0))
+        "sp" to shape.name, "sc" to shapeColor, "pl" to place, "tl" to tools.joinToString(",") { it.name }, "co" to (if (collapsed) 1 else 0),
+        "pp" to (if (pressure) 1 else 0), "pv" to presets.joinToString(",") { "${it.first}:${it.second}" }, "fx" to fx, "fy" to fy)
         .joinToString(";") { "${it.first}=${it.second}" })
 
     /** Colour and width (relative to the page width) for the current tool. */
@@ -123,6 +137,54 @@ object PenGeometry {
         return c
     }
 
+    /** A point moved and resized: scaled by [s] around [origin], then shifted by [d]. */
+    fun transform(p: Offset, origin: Offset, s: Float, d: Offset) = Offset(origin.x + (p.x - origin.x) * s + d.x, origin.y + (p.y - origin.y) * s + d.y)
+
+    /** Douglas–Peucker: the few points that keep a line's shape. */
+    private fun simplify(pts: List<Offset>, eps: Float): List<Offset> {
+        if (pts.size < 3) return pts
+        val a = pts.first(); val b = pts.last()
+        var far = -1f; var at = 0
+        for (i in 1 until pts.lastIndex) {
+            val p = pts[i]
+            val d = if (a == b) (p - a).getDistance() else kotlin.math.abs((b.x - a.x) * (a.y - p.y) - (a.x - p.x) * (b.y - a.y)) / (b - a).getDistance()
+            if (d > far) { far = d; at = i }
+        }
+        return if (far > eps) simplify(pts.subList(0, at + 1), eps).dropLast(1) + simplify(pts.subList(at, pts.size), eps) else listOf(a, b)
+    }
+
+    /**
+     * A rough drawing made neat (the pen held still at the end): an open stroke becomes a straight line; a closed one
+     * becomes a triangle, rectangle, diamond or circle, whichever it is closest to.
+     */
+    fun snap(pts: List<Offset>): List<Offset> {
+        if (pts.size < 3) return pts
+        val b = bounds(pts)
+        val diag = kotlin.math.hypot(b.width.toDouble(), b.height.toDouble()).toFloat().coerceAtLeast(1e-4f)
+        val closed = (pts.last() - pts.first()).getDistance() < diag * 0.25f && pts.size >= 8
+        if (!closed) return listOf(pts.first(), pts.last())
+        // corners: simplify the closed loop (from its farthest point, so no corner is lost at the seam)
+        val start = pts.indices.maxByOrNull { (pts[it] - pts[0]).getDistance() } ?: 0
+        val loop = pts.subList(start, pts.size) + pts.subList(0, start + 1)
+        var corners = simplify(loop, diag * 0.07f).dropLast(1)
+        // merge corners that are almost on the same spot
+        corners = corners.fold(ArrayList<Offset>()) { acc, p -> if (acc.isEmpty() || (p - acc.last()).getDistance() > diag * 0.12f) acc += p; acc }
+        if (corners.size > 2 && (corners.first() - corners.last()).getDistance() < diag * 0.12f) corners = corners.dropLast(1)
+        // how round is it: distance from the middle, compared with an ellipse that fills the bounds
+        val cx = b.center.x; val cy = b.center.y; val rx = (b.width / 2).coerceAtLeast(1e-4f); val ry = (b.height / 2).coerceAtLeast(1e-4f)
+        val dev = pts.map { p -> val dx = (p.x - cx) / rx; val dy = (p.y - cy) / ry; kotlin.math.abs(kotlin.math.sqrt(dx * dx + dy * dy) - 1f) }.average()
+        return when {
+            corners.size == 3 -> corners + corners.first()
+            corners.size == 4 && dev > 0.12 -> {
+                // corners near the middles of the sides: a diamond; otherwise a rectangle
+                val mids = listOf(Offset(cx, b.top), Offset(b.right, cy), Offset(cx, b.bottom), Offset(b.left, cy))
+                val diamond = corners.all { c -> mids.any { (it - c).getDistance() < diag * 0.15f } }
+                if (diamond) PenShape.DIAMOND.let { shape(it, b.topLeft, b.bottomRight) } else shape(PenShape.RECT, b.topLeft, b.bottomRight)
+            }
+            else -> shape(PenShape.OVAL, b.topLeft, b.bottomRight)
+        }
+    }
+
     fun bounds(pts: List<Offset>): Rect = Rect(pts.minOf { it.x }, pts.minOf { it.y }, pts.maxOf { it.x }, pts.maxOf { it.y })
 }
 
@@ -154,6 +216,23 @@ private fun ToolOptions(st: PenState, t: PenTool, onClearPage: () -> Unit, onMas
             PenTool.PEN -> {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { PenState.PEN_COLORS.forEach { c -> Swatch(c, st.penColor == c) { st.penColor = c; st.store() } } }
                 Sizes(st.penSize, st.penColor) { st.penSize = it; st.store() }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Pressure (S Pen)", Modifier.weight(1f)); Switch(st.pressure, { st.pressure = it; st.store() })
+                }
+                Text("Saved pens", style = MaterialTheme.typography.labelMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    st.presets.forEachIndexed { i, (c, z) ->
+                        val on = st.penColor == c && st.penSize == z
+                        Box(Modifier.size(36.dp).clip(CircleShape).border(if (on) 2.dp else 1.dp, if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, CircleShape)
+                            .clickable { st.penColor = c; st.penSize = z; st.store() }, contentAlignment = Alignment.Center) {
+                            Box(Modifier.size(listOf(8, 12, 18)[z.coerceIn(0, 2)].dp).clip(CircleShape).background(Color(c)))
+                        }
+                    }
+                    TextButton({
+                        val cur = st.penColor to st.penSize
+                        st.presets = (st.presets.filter { it != cur } + cur).takeLast(3); st.store()
+                    }) { Text("Save this pen") }
+                }
             }
             PenTool.HL -> {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { PenState.HL_COLORS.forEach { c -> Swatch(c, st.hlColor == c) { st.hlColor = c; st.store() } } }
@@ -184,7 +263,7 @@ private fun ToolOptions(st: PenState, t: PenTool, onClearPage: () -> Unit, onMas
  */
 @Composable
 fun PenBar(st: PenState, vertical: Boolean, canUndo: Boolean, canRedo: Boolean, onUndo: () -> Unit, onRedo: () -> Unit,
-           onClearPage: () -> Unit, onMasks: (Boolean) -> Unit, onDone: () -> Unit) {
+           onClearPage: () -> Unit, onMasks: (Boolean) -> Unit, onDone: () -> Unit, floating: Boolean = false) {
     var options by remember { mutableStateOf<PenTool?>(null) }
     var settings by remember { mutableStateOf(false) }
     var open by remember { mutableStateOf(!st.collapsed) }
@@ -224,8 +303,8 @@ fun PenBar(st: PenState, vertical: Boolean, canUndo: Boolean, canRedo: Boolean, 
             HorizontalDivider(Modifier.width(36.dp).padding(vertical = 4.dp))
             actions()
         }
-        else Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
+        else Row((if (floating) Modifier.widthIn(max = 620.dp) else Modifier.fillMaxWidth()).padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f, fill = !floating).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp)) { items() }
             VerticalDivider(Modifier.height(28.dp).padding(horizontal = 4.dp))
             actions()
@@ -243,7 +322,7 @@ fun PenSettings(st: PenState, onDismiss: () -> Unit) {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Place", fontWeight = FontWeight.Medium)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("top" to "Top", "bottom" to "Bottom", "left" to "Left", "right" to "Right").forEach { (k, l) ->
+                    listOf("top" to "Top", "bottom" to "Bottom", "left" to "Left", "right" to "Right", "float" to "Floating").forEach { (k, l) ->
                         FilterChip(st.place == k, { st.place = k; st.store() }, { Text(l) })
                     }
                 }
@@ -274,3 +353,59 @@ fun PenSettings(st: PenState, onDismiss: () -> Unit) {
         },
         confirmButton = { TextButton(onDismiss) { Text("Done") } })
 }
+
+
+/**
+ * The toolbar floating over the page: drag it by its handle to anywhere; it stays where you leave it.
+ * Put it inside the Box that holds the pages.
+ */
+@Composable
+fun BoxScope.FloatingPenBar(st: PenState, bar: @Composable () -> Unit) {
+    BoxWithConstraints(Modifier.matchParentSize()) {
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val wPx = with(density) { maxWidth.toPx() }; val hPx = with(density) { maxHeight.toPx() }
+        var size by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+        val x = ((wPx - size.width) * st.fx).coerceIn(0f, (wPx - size.width).coerceAtLeast(0f))
+        val y = ((hPx - size.height) * st.fy).coerceIn(0f, (hPx - size.height).coerceAtLeast(0f))
+        Surface(Modifier.offset { androidx.compose.ui.unit.IntOffset(x.toInt(), y.toInt()) }.onSizeChanged { size = it }.widthIn(max = maxWidth),
+            shape = RoundedCornerShape(16.dp), tonalElevation = 3.dp, shadowElevation = 6.dp) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.DragIndicator, "Move the toolbar", Modifier.padding(start = 6.dp).size(24.dp)
+                    .pointerInput(Unit) {
+                        detectDragGestures(onDragEnd = { st.store() }) { ch, d ->
+                            ch.consume()
+                            val spanX = (wPx - size.width).coerceAtLeast(1f); val spanY = (hPx - size.height).coerceAtLeast(1f)
+                            st.fx = (st.fx + d.x / spanX).coerceIn(0f, 1f); st.fy = (st.fy + d.y / spanY).coerceIn(0f, 1f)
+                        }
+                    }, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                bar()
+            }
+        }
+    }
+}
+
+/** What to do with marks picked with Select. */
+@Composable
+fun SelectionBar(count: Int, onCopy: () -> Unit, onDelete: () -> Unit, onDone: () -> Unit) {
+    Surface(tonalElevation = 3.dp) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("$count selected · drag to move, corner to resize", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+            TextButton(onCopy) { Text("Copy") }
+            TextButton(onDelete) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            IconButton(onDone) { Icon(Icons.Default.Close, "Clear selection") }
+        }
+    }
+}
+
+/** Draws a stroke whose width follows the pen's pressure (points relative to the page; [width] in pixels). */
+fun drawPressure(scope: androidx.compose.ui.graphics.drawscope.DrawScope, pts: List<Offset>, pr: List<Float>, width: Float, color: Color) = with(scope) {
+    if (pts.size < 2) return@with
+    for (i in 1 until pts.size) {
+        val p = ((pr.getOrElse(i - 1) { 0.5f } + pr.getOrElse(i) { 0.5f }) / 2f).coerceIn(0f, 1f)
+        drawLine(color, Offset(pts[i - 1].x * size.width, pts[i - 1].y * size.height), Offset(pts[i].x * size.width, pts[i].y * size.height),
+            width * pressureFactor(p), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+    }
+}
+
+/** Light touch: a thin line; firm: a little thicker than the chosen size. */
+fun pressureFactor(p: Float) = (0.3f + 1.2f * p).coerceIn(0.3f, 1.5f)

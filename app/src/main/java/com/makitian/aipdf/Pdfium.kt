@@ -108,6 +108,14 @@ object Pdfium {
                     list.forEach { a ->
                         when (a.type) {
                             "ink" -> Ink.decode(a.data)?.takeIf { it.pts.size >= 2 }?.let { st ->
+                                // a pressure line: short pieces, each as thick as the pen was pressed there
+                                if (st.tool != "hl" && st.pr != null && st.pr.size == st.pts.size) {
+                                    for (k in 1 until st.pts.size) {
+                                        lens += 2; widths += st.width * pressureFactor((st.pr[k - 1] + st.pr[k]) / 2f); colors += withAlpha(a.color, 1f)
+                                        pts += st.pts[k - 1].x; pts += st.pts[k - 1].y; pts += st.pts[k].x; pts += st.pts[k].y
+                                    }
+                                    return@let
+                                }
                                 lens += st.pts.size; widths += st.width
                                 colors += withAlpha(a.color, if (st.tool == "hl") 0.35f else 1f)
                                 st.pts.forEach { p -> pts += p.x; pts += p.y }

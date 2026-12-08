@@ -31,14 +31,18 @@ object Ink {
     const val HIGHLIGHT = 0xFFFFD600.toInt()
 
     /** Points are stored relative to the page (0..1), so strokes fit any zoom. */
-    fun encode(tool: String, width: Float, pts: List<Offset>) = JSONObject().put("tool", tool).put("w", width.toDouble())
-        .put("p", JSONArray().apply { pts.forEach { put(it.x.toDouble()); put(it.y.toDouble()) } }).toString()
+    fun encode(tool: String, width: Float, pts: List<Offset>, pr: List<Float>? = null) = JSONObject().put("tool", tool).put("w", width.toDouble())
+        .put("p", JSONArray().apply { pts.forEach { put(it.x.toDouble()); put(it.y.toDouble()) } })
+        .apply { if (pr != null && pr.size == pts.size) put("q", JSONArray().apply { pr.forEach { put(Math.round(it * 100) / 100.0) } }) }.toString()
 
-    data class Stroke(val tool: String, val width: Float, val pts: List<Offset>)
+    /** A pen or highlighter line; [pr] is the S Pen's pressure at each point (null: an even line). */
+    data class Stroke(val tool: String, val width: Float, val pts: List<Offset>, val pr: List<Float>? = null)
 
     fun decode(s: String): Stroke? = runCatching {
         val o = JSONObject(s); val a = o.getJSONArray("p")
-        Stroke(o.getString("tool"), o.getDouble("w").toFloat(), List(a.length() / 2) { Offset(a.getDouble(it * 2).toFloat(), a.getDouble(it * 2 + 1).toFloat()) })
+        val q = o.optJSONArray("q")
+        Stroke(o.getString("tool"), o.getDouble("w").toFloat(), List(a.length() / 2) { Offset(a.getDouble(it * 2).toFloat(), a.getDouble(it * 2 + 1).toFloat()) },
+            q?.let { List(it.length()) { i -> it.getDouble(i).toFloat() } })
     }.getOrNull()
 
     fun rect(s: String): RectF? = runCatching { JSONArray(s).let { RectF(it.getDouble(0).toFloat(), it.getDouble(1).toFloat(), it.getDouble(2).toFloat(), it.getDouble(3).toFloat()) } }.getOrNull()
@@ -64,11 +68,21 @@ object Ink {
         else -> (boxes(a) + listOfNotNull(box(a))).map { Offset(it.centerX(), it.centerY()) }
     }
 
+    /** The frame around picked marks (relative to the page). */
+    fun selBounds(annots: List<Annot>, selected: Set<Long>): androidx.compose.ui.geometry.Rect? {
+        val pts = annots.filter { it.id in selected }.flatMap { a -> if (a.type == "ink") points(a) else (boxes(a) + listOfNotNull(box(a))).flatMap { r -> listOf(Offset(r.left, r.top), Offset(r.right, r.bottom)) } }
+        return if (pts.isEmpty()) null else PenGeometry.bounds(pts)
+    }
+
     /** The mark's data moved by [d] (relative to the page). */
-    fun moved(a: Annot, d: Offset): String {
-        fun mv(r: RectF) = RectF(r.left + d.x, r.top + d.y, r.right + d.x, r.bottom + d.y)
+    fun moved(a: Annot, d: Offset): String = transformed(a, Offset.Zero, 1f, d)
+
+    /** The mark's data resized by [s] around [origin], then moved by [d]. */
+    fun transformed(a: Annot, origin: Offset, s: Float, d: Offset): String {
+        fun tf(p: Offset) = PenGeometry.transform(p, origin, s, d)
+        fun mv(r: RectF): RectF { val a1 = tf(Offset(r.left, r.top)); val b1 = tf(Offset(r.right, r.bottom)); return RectF(a1.x, a1.y, b1.x, b1.y) }
         return when (a.type) {
-            "ink" -> decode(a.data)?.let { encode(it.tool, it.width, it.pts.map { p -> p + d }) } ?: a.data
+            "ink" -> decode(a.data)?.let { encode(it.tool, it.width * s, it.pts.map { p -> tf(p) }, it.pr) } ?: a.data
             "hl" -> rectsJson(rects(a.data).map(::mv))
             "rect", "mask", "sticky" -> rect(a.data)?.let { rectJson(mv(it)) } ?: a.data
             else -> a.data
@@ -76,10 +90,12 @@ object Ink {
     }
 
     fun draw(scope: DrawScope, annots: List<Annot>, live: Stroke?, liveColor: Int, revealed: Set<Long> = emptySet(),
-             selected: Set<Long> = emptySet(), shift: Offset = Offset.Zero, liveBox: RectF? = null, liveBoxColor: Int = HIGHLIGHT, lasso: List<Offset>? = null) = with(scope) {
+             selected: Set<Long> = emptySet(), shift: Offset = Offset.Zero, liveBox: RectF? = null, liveBoxColor: Int = HIGHLIGHT, lasso: List<Offset>? = null,
+             scale: Float = 1f, origin: Offset = Offset.Zero) = with(scope) {
         fun stroke(st: Stroke, color: Int) {
             if (st.pts.isEmpty()) return
             val hl = st.tool == "hl"
+            if (!hl && st.pr != null && st.pr.size == st.pts.size) { drawPressure(this, st.pts, st.pr, st.width * size.width, Color(color)); return }
             val path = Path().apply {
                 moveTo(st.pts[0].x * size.width, st.pts[0].y * size.height)
                 st.pts.drop(1).forEach { lineTo(it.x * size.width, it.y * size.height) }
@@ -88,7 +104,7 @@ object Ink {
                 style = Stroke(width = st.width * size.width, cap = if (hl) StrokeCap.Square else StrokeCap.Round, join = StrokeJoin.Round))
         }
         annots.forEach { a0 ->
-            val a = if (a0.id in selected && shift != Offset.Zero) a0.copy(data = moved(a0, shift)) else a0
+            val a = if (a0.id in selected && (shift != Offset.Zero || scale != 1f)) a0.copy(data = transformed(a0, origin, scale, shift)) else a0
             when (a.type) {
                 "ink" -> decode(a.data)?.let { stroke(it, a.color) }
                 "mask" -> rect(a.data)?.let { r ->
@@ -119,14 +135,14 @@ object Ink {
             drawPath(path, Color(0xFF1565C0), style = Stroke(width = 1.5f * density, pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(10f, 8f))))
         }
         // the selected marks: a dashed frame around them
-        if (selected.isNotEmpty()) {
-            val pts = annots.filter { it.id in selected }.flatMap { a -> if (a.type == "ink") points(a) else (boxes(a) + listOfNotNull(box(a))).flatMap { r -> listOf(Offset(r.left, r.top), Offset(r.right, r.bottom)) } }
-            if (pts.isNotEmpty()) {
-                val b = PenGeometry.bounds(pts)
-                drawRect(Color(0xFF1565C0), Offset((b.left + shift.x) * size.width - 6f, (b.top + shift.y) * size.height - 6f),
-                    Size(b.width * size.width + 12f, b.height * size.height + 12f),
-                    style = Stroke(width = 1.5f * density, pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(10f, 8f))))
-            }
+        if (selected.isNotEmpty()) selBounds(annots, selected)?.let { b0 ->
+            val tl = PenGeometry.transform(b0.topLeft, origin, scale, shift); val br = PenGeometry.transform(b0.bottomRight, origin, scale, shift)
+            drawRect(Color(0xFF1565C0), Offset(tl.x * size.width - 6f, tl.y * size.height - 6f),
+                Size((br.x - tl.x) * size.width + 12f, (br.y - tl.y) * size.height + 12f),
+                style = Stroke(width = 1.5f * density, pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(10f, 8f))))
+            // the corner to drag to resize
+            val h = 14f * density
+            drawRect(Color(0xFF1565C0), Offset(br.x * size.width + 6f - h / 2, br.y * size.height + 6f - h / 2), Size(h, h))
         }
     }
 

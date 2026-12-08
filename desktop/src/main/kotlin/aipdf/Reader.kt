@@ -157,19 +157,36 @@ private fun ReaderBody(s: AppState, req: ReadReq, doc: Doc, onClose: () -> Unit,
         picked = null
         scope.launch(Dispatchers.IO) { list.forEach { s.deleteAnnot(it.id) }; reload() }
     }
+    /** Moves or resizes the marks picked with Select. */
+    fun reshape(f: (Annot) -> String) {
+        val ids = picked?.second ?: return
+        val changed = annots.map { a -> if (a.id in ids) a.copy(data = f(a)) else a }
+        annots = changed
+        scope.launch(Dispatchers.IO) { changed.filter { it.id in ids }.forEach { s.moveAnnot(it.id, it.data) } }
+    }
+    /** A copy of the picked marks, a little down and to the right; the copies are then the ones picked. */
+    fun copyPicked() {
+        val (pg, ids) = picked ?: return
+        val src = annots.filter { it.id in ids }
+        scope.launch(Dispatchers.IO) {
+            val saved = src.map { a -> a.copy(id = 0, data = Ink.moved(a, Offset(0.02f, 0.02f))).let { c -> c.copy(id = s.addAnnot(c)) } }
+            undo += saved; redo.clear(); reload()
+            picked = pg to saved.map { it.id }.toSet()
+        }
+    }
     val current = list.firstVisibleItemIndex + 1
     LaunchedEffect(list) { snapshotFlow { list.firstVisibleItemIndex }.collect { s.saveLastPage(book.id, it + 1) } }
     fun go(n: Int) { if (count > 0) scope.launch { list.scrollToItem((n - 1).coerceIn(0, count - 1)) } }
     val bookmarked = bookmarks.firstOrNull { it.page == current }
 
     val marking = annotate && doc is PdfDoc
-    val penBar: @Composable (Boolean) -> Unit = { vertical ->
+    val penBar: @Composable (Boolean, Boolean) -> Unit = { vertical, floating ->
         PenBar(pen, vertical, canUndo = undo.isNotEmpty(), canRedo = redo.isNotEmpty(),
             onUndo = { undo.removeLastOrNull()?.let { a -> redo += a; remove(listOf(a)) } },
             onRedo = { redo.removeLastOrNull()?.let { a -> add(a.copy(id = 0)) } },
             onClearPage = { remove(annots.filter { it.page == current && it.type in setOf("ink", "mask", "sticky") }) },
             onMasks = { show -> revealed.clear(); if (show) revealed.addAll(annots.filter { it.type == "mask" }.map { it.id }) },
-            onDone = { annotate = false; picked = null })
+            onDone = { annotate = false; picked = null }, floating = floating)
     }
     Column(Modifier.fillMaxSize().background(if (night) Color.Black else MaterialTheme.colorScheme.surface)) {
         Surface(tonalElevation = 2.dp) {
@@ -214,7 +231,8 @@ private fun ReaderBody(s: AppState, req: ReadReq, doc: Doc, onClose: () -> Unit,
                     }) { Text("Save a copy with my notes") }
                     exportMsg?.let { Text(it, Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.bodySmall) }
                 }
-                if (marking && pen.place == "top") penBar(false)
+                if (marking && pen.place == "top") penBar(false, false)
+                if (marking) picked?.let { (_, ids) -> SelectionBar(ids.size, { copyPicked() }, { remove(annots.filter { it.id in ids }) }, { picked = null }) }
             }
         }
         // what to do with selected text
@@ -258,7 +276,7 @@ private fun ReaderBody(s: AppState, req: ReadReq, doc: Doc, onClose: () -> Unit,
             }
         }
         Row(Modifier.weight(1f).fillMaxWidth()) {
-            if (marking && pen.place == "left") Surface(tonalElevation = 2.dp) { penBar(true) }
+            if (marking && pen.place == "left") Surface(tonalElevation = 2.dp) { penBar(true, false) }
             BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
                 val pageW = 820.dp * zoom
                 // PDF pages can be zoomed wider than the window (scroll sideways); text books always fit it
@@ -274,17 +292,13 @@ private fun ReaderBody(s: AppState, req: ReadReq, doc: Doc, onClose: () -> Unit,
                             when (doc) {
                                 is PdfDoc -> PdfPageView(doc, i, pageW, m, night, pageAnnots, marking, pen,
                                     revealed = revealed.toSet(), picked = picked?.takeIf { it.first == i + 1 }?.second ?: emptySet(),
-                                    onStroke = { st, c -> add(Annot(0, book.id, i + 1, "ink", Ink.encode(st.tool, st.width, st.pts), "", "", c)) },
+                                    onStroke = { st, c -> add(Annot(0, book.id, i + 1, "ink", Ink.encode(st.tool, st.width, st.pts, st.pr), "", "", c)) },
                                     onMask = { r -> add(Annot(0, book.id, i + 1, "mask", Ink.rectJson(r), "", "", 0xFFB0BEC5.toInt())) },
                                     onToggleMask = { a -> if (a.id in revealed) revealed.remove(a.id) else revealed.add(a.id) },
                                     onSticky = { p -> add(Annot(0, book.id, i + 1, "sticky", Ink.rectJson(Rect(p.x, p.y, p.x + 0.035f, p.y + 0.027f)), "", "", 0xFFFFD54F.toInt()), openNote = true) },
                                     onLasso = { poly -> picked = (i + 1 to pageAnnots.filter { a -> Ink.points(a).let { pts -> pts.isNotEmpty() && pts.all { PenGeometry.inside(poly, it) } } }.map { it.id }.toSet()).takeIf { it.second.isNotEmpty() } },
-                                    onMove = { d ->
-                                        val ids = picked?.second ?: emptySet()
-                                        val moved = annots.map { a -> if (a.id in ids) a.copy(data = Ink.moved(a, d)) else a }
-                                        annots = moved
-                                        scope.launch(Dispatchers.IO) { moved.filter { it.id in ids }.forEach { s.moveAnnot(it.id, it.data) } }
-                                    },
+                                    onMove = { d -> reshape { Ink.moved(it, d) } },
+                                    onScale = { o, k -> reshape { Ink.transformed(it, o, k, Offset.Zero) } },
                                     onErase = { pts -> remove(pageAnnots.filter { Ink.hit(it, pts, 0.02f) }) },
                                     onBox = { r ->
                                         scope.launch(Dispatchers.IO) {
@@ -305,6 +319,7 @@ private fun ReaderBody(s: AppState, req: ReadReq, doc: Doc, onClose: () -> Unit,
                         }
                     }
                 }
+                if (marking && pen.place == "float") FloatingPenBar(pen) { penBar(false, true) }
             }
             panel?.let { tab ->
                 Box(Modifier.width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
@@ -313,9 +328,9 @@ private fun ReaderBody(s: AppState, req: ReadReq, doc: Doc, onClose: () -> Unit,
                     onDeleteBookmark = { b -> scope.launch(Dispatchers.IO) { s.deleteBookmark(b.id); reload() } },
                     onStudy = { a, b, t -> studyAsk = Triple(a, b, t) })
             }
-            if (marking && pen.place == "right") Surface(tonalElevation = 2.dp) { penBar(true) }
+            if (marking && pen.place == "right") Surface(tonalElevation = 2.dp) { penBar(true, false) }
         }
-        if (marking && pen.place == "bottom") Surface(tonalElevation = 2.dp) { penBar(false) }
+        if (marking && pen.place == "bottom") Surface(tonalElevation = 2.dp) { penBar(false, false) }
     }
     noteFor?.let { a ->
         NoteDialog(a, onDismiss = { noteFor = null },
@@ -330,7 +345,8 @@ private fun ReaderBody(s: AppState, req: ReadReq, doc: Doc, onClose: () -> Unit,
 private fun PdfPageView(doc: PdfDoc, i: Int, pageW: androidx.compose.ui.unit.Dp, terms: List<String>, night: Boolean, pageAnnots: List<Annot>,
                         marking: Boolean, pen: PenState, onStroke: (Ink.Line, Int) -> Unit, onErase: (List<Offset>) -> Unit, onBox: (Rect) -> Unit, onTapNote: (Annot) -> Unit,
                         revealed: Set<Long> = emptySet(), picked: Set<Long> = emptySet(), onMask: (Rect) -> Unit = {}, onToggleMask: (Annot) -> Unit = {},
-                        onSticky: (Offset) -> Unit = {}, onLasso: (List<Offset>) -> Unit = {}, onMove: (Offset) -> Unit = {}) {
+                        onSticky: (Offset) -> Unit = {}, onLasso: (List<Offset>) -> Unit = {}, onMove: (Offset) -> Unit = {},
+                        onScale: (Offset, Float) -> Unit = { _, _ -> }) {
     val px = with(LocalDensity.current) { pageW.toPx() }
     val bmp by produceState<ImageBitmap?>(null, i, terms, pageW) {
         value = withContext(Dispatchers.IO) { doc.render(i, (px / doc.widthPt(i)).coerceIn(0.5f, 6f), terms) }
@@ -339,6 +355,8 @@ private fun PdfPageView(doc: PdfDoc, i: Int, pageW: androidx.compose.ui.unit.Dp,
     var box by remember { mutableStateOf<Rect?>(null) }
     var lasso by remember { mutableStateOf<List<Offset>?>(null) }
     var shift by remember { mutableStateOf(Offset.Zero) }
+    var scaleBy by remember { mutableFloatStateOf(1f) }
+    var scaleAt by remember { mutableStateOf(Offset.Zero) }
     val tool = pen.tool
     // read fresh on every gesture (the eraser removes marks mid-stroke)
     val annotsNow by rememberUpdatedState(pageAnnots)
@@ -358,23 +376,32 @@ private fun PdfPageView(doc: PdfDoc, i: Int, pageW: androidx.compose.ui.unit.Dp,
                     if (!marking) { waitForUpOrCancellation()?.let { up -> if ((norm(up.position) - start).getDistance() < 0.01f) click() }; return@awaitEachGesture }
                     down.consume()
                     val pts = arrayListOf(start)
-                    val moving = tool == PenTool.LASSO && picked.isNotEmpty() && pageAnnots.filter { it.id in picked }.flatMap { Ink.points(it) }
-                        .let { p -> p.isNotEmpty() && PenGeometry.bounds(p).inflate(0.03f).contains(start) }
+                    // a pen tablet's pressure at each point (a mouse has none)
+                    val usePr = tool == PenTool.PEN && pen.pressure && down.type == androidx.compose.ui.input.pointer.PointerType.Stylus
+                    val prs = arrayListOf(down.pressure)
+                    // picked marks: drag the frame's corner to resize them, inside the frame to move them
+                    val frame = if (tool == PenTool.LASSO && picked.isNotEmpty()) Ink.selBounds(pageAnnots, picked) else null
+                    val resizing = frame != null && (start - frame.bottomRight).getDistance() < 0.03f
+                    val moving = frame != null && !resizing && frame.inflate(0.03f).contains(start)
                     var straight = false
                     val width = if (tool == PenTool.ERASER) 0.01f else pen.width
                     while (true) {
                         // the pen: holding still for a moment makes the line straight
                         val ev = if (tool == PenTool.PEN && !straight && pts.size > 3) withTimeoutOrNull(600) { awaitPointerEvent() } else awaitPointerEvent()
-                        if (ev == null) { straight = true; live = Ink.Line(pen.inkName, width, listOf(start, pts.last())); continue }
+                        if (ev == null) { straight = true; live = Ink.Line(pen.inkName, width, PenGeometry.snap(pts)); continue }
                         val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
                         if (!ch.pressed) break
                         val p = norm(ch.position); ch.consume()
-                        if ((p - pts.last()).getDistance() > 0.003f) pts += p
+                        if ((p - pts.last()).getDistance() > 0.003f) { pts += p; prs += ch.pressure }
                         when (tool) {
                             PenTool.AREA, PenTool.MASK -> box = Rect(minOf(start.x, p.x), minOf(start.y, p.y), maxOf(start.x, p.x), maxOf(start.y, p.y))
                             PenTool.SHAPE -> live = Ink.Line("pen", width, PenGeometry.shape(pen.shape, start, p))
-                            PenTool.LASSO -> if (moving) shift = p - start else lasso = pts.toList()
-                            PenTool.PEN -> live = Ink.Line(pen.inkName, width, if (straight) listOf(start, p) else pts.toList())
+                            PenTool.LASSO -> when {
+                                resizing -> { val f = frame!!; scaleBy = ((p - f.topLeft).getDistance() / (f.bottomRight - f.topLeft).getDistance().coerceAtLeast(1e-4f)).coerceIn(0.2f, 5f); scaleAt = f.topLeft }
+                                moving -> shift = p - start
+                                else -> lasso = pts.toList()
+                            }
+                            PenTool.PEN -> if (!straight) live = Ink.Line(pen.inkName, width, pts.toList(), if (usePr) prs.toList() else null)
                             PenTool.HL -> live = Ink.Line(pen.inkName, width, if (pen.straightHl) PenGeometry.straighten(pts) else pts.toList())
                             PenTool.ERASER -> onErase(listOf(p))
                             else -> {}
@@ -387,14 +414,18 @@ private fun PdfPageView(doc: PdfDoc, i: Int, pageW: androidx.compose.ui.unit.Dp,
                         PenTool.AREA -> if (tap) click() else area?.takeIf { it.width > 0.01f && it.height > 0.005f }?.let(onBox)
                         PenTool.MASK -> if (tap || area == null || area.width < 0.015f) Ink.maskAt(pageAnnots, start)?.let(onToggleMask) else onMask(area)
                         PenTool.NOTE -> pageAnnots.lastOrNull { it.type == "sticky" && Ink.box(it)?.inflate(0.01f)?.contains(start) == true }?.let(onTapNote) ?: onSticky(start)
-                        PenTool.LASSO -> if (moving) { val d = shift; shift = Offset.Zero; if (d.getDistance() > 0.002f) onMove(d) } else onLasso(if (pts.size > 4) pts else emptyList())
+                        PenTool.LASSO -> when {
+                            resizing -> { val k = scaleBy; val o = scaleAt; scaleBy = 1f; if (kotlin.math.abs(k - 1f) > 0.02f) onScale(o, k) }
+                            moving -> { val d = shift; shift = Offset.Zero; if (d.getDistance() > 0.002f) onMove(d) }
+                            else -> onLasso(if (pts.size > 4) pts else emptyList())
+                        }
                         PenTool.ERASER -> if (tap) onErase(pts)
                         PenTool.SHAPE -> if (tap) click() else stroke?.let { onStroke(it, pen.shapeColor) }
                         else -> if (tap) click() else if (stroke != null && stroke.pts.size > 1) onStroke(stroke, pen.color)
                     }
                 }
             }) {
-            Ink.draw(this, pageAnnots, live, pen.color, box, revealed, picked, shift, lasso)
+            Ink.draw(this, pageAnnots, live, pen.color, box, revealed, picked, shift, lasso, scaleBy, scaleAt)
         }
     }
 }

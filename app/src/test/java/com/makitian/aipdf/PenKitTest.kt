@@ -78,6 +78,37 @@ class PenKitTest {
         assertFalse(PenGeometry.inside(loop, Offset(0.4f, 0.1f)))
     }
 
+    /** Rough hand drawings, held still at the end, become neat shapes. */
+    @Test fun roughShapesSnap() {
+        val rnd = java.util.Random(7)
+        fun wob(p: Offset) = Offset(p.x + (rnd.nextFloat() - 0.5f) * 0.01f, p.y + (rnd.nextFloat() - 0.5f) * 0.01f)
+        fun along(vararg c: Offset): List<Offset> = c.toList().zipWithNext().flatMap { (a, b) -> List(12) { k -> wob(a + (b - a) * (k / 12f)) } } + c.last()
+        val circle = List(60) { k -> val t = k * Math.PI * 2 / 59; wob(Offset((0.5 + 0.2 * Math.cos(t)).toFloat(), (0.5 + 0.15 * Math.sin(t)).toFloat())) }
+        assertEquals("circle", 49, PenGeometry.snap(circle).size)
+        val square = along(Offset(0.2f, 0.2f), Offset(0.6f, 0.21f), Offset(0.61f, 0.6f), Offset(0.2f, 0.59f), Offset(0.2f, 0.22f))
+        val sq = PenGeometry.snap(square)
+        assertEquals("rectangle", 5, sq.size); assertEquals(sq[0].y, sq[1].y)
+        val tri = PenGeometry.snap(along(Offset(0.5f, 0.2f), Offset(0.8f, 0.7f), Offset(0.2f, 0.7f), Offset(0.49f, 0.22f)))
+        assertEquals("triangle", 4, tri.size)
+        val dia = PenGeometry.snap(along(Offset(0.5f, 0.2f), Offset(0.8f, 0.5f), Offset(0.5f, 0.8f), Offset(0.2f, 0.5f), Offset(0.49f, 0.22f)))
+        assertEquals("diamond", 5, dia.size); assertEquals(0.5f, dia[0].x, 0.02f)
+        val line = PenGeometry.snap(along(Offset(0.1f, 0.1f), Offset(0.3f, 0.15f), Offset(0.7f, 0.2f)))
+        assertEquals("line", 2, line.size)
+        // resizing around a corner
+        assertEquals(Offset(0.3f, 0.3f), PenGeometry.transform(Offset(0.2f, 0.2f), Offset(0.1f, 0.1f), 2f, Offset.Zero))
+    }
+
+    @Test fun pressureIsKept() {
+        val st = Ink.decode(Ink.encode("pen", 0.004f, listOf(Offset(0.1f, 0.1f), Offset(0.2f, 0.2f)), listOf(0.2f, 0.9f)))!!
+        assertEquals(listOf(0.2f, 0.9f), st.pr)
+        assertEquals(null, Ink.decode(Ink.encode("pen", 0.004f, listOf(Offset(0.1f, 0.1f))))!!.pr)
+        val big = Ink.decode(Ink.transformed(Annot(1, 1, 1, "ink", Ink.encode("pen", 0.004f, listOf(Offset(0.1f, 0.1f), Offset(0.2f, 0.2f)), listOf(0.5f, 0.5f)), "", "", 0), Offset(0.1f, 0.1f), 2f, Offset.Zero))!!
+        assertEquals(0.008f, big.width, 1e-5f); assertEquals(0.3f, big.pts[1].x, 1e-5f); assertEquals(listOf(0.5f, 0.5f), big.pr)
+        val st2 = PenState(null) {}; st2.presets = listOf(1 to 0, 2 to 2); st2.pressure = false; var saved = ""
+        PenState(null) { saved = it }.apply { presets = st2.presets; pressure = false; fx = 0.25f; store() }
+        PenState(saved) {}.let { assertEquals(listOf(1 to 0, 2 to 2), it.presets); assertFalse(it.pressure); assertEquals(0.25f, it.fx, 1e-4f) }
+    }
+
     @Test fun marksMoveAndAreFound() {
         val ink = Annot(1, 1, 1, "ink", Ink.encode("pen", 0.003f, listOf(Offset(0.1f, 0.1f), Offset(0.2f, 0.2f))), "", "", 0)
         val mask = Annot(2, 1, 1, "mask", Ink.rectJson(RectF(0.3f, 0.3f, 0.5f, 0.35f)), "", "", 0)
@@ -128,10 +159,11 @@ class PenKitTest {
             Annot(4, 1, 1, "mask", Ink.rectJson(RectF(0.55f, 0.5f, 0.9f, 0.56f)), "", "", 0),
             Annot(5, 1, 1, "sticky", Ink.rectJson(RectF(0.8f, 0.05f, 0.84f, 0.08f)), "", "Remember", 0),
             Annot(6, 1, 1, "ink", Ink.encode("hl", 0.022f, listOf(Offset(0.1f, 0.75f), Offset(0.7f, 0.75f))), "", "", 0xFFFFD600.toInt()),
+            Annot(7, 1, 1, "ink", Ink.encode("pen", 0.006f, List(30) { k -> Offset(0.1f + k * 0.025f, 0.88f + 0.03f * kotlin.math.sin(k / 3.0).toFloat()) }, List(30) { k -> k / 29f }), "", "", 0xFF2E7D32.toInt()),
         )
         rule.setContent {
             Box(Modifier.size(360.dp, 480.dp).background(Color.White)) {
-                Canvas(Modifier.size(360.dp, 480.dp)) { Ink.draw(this, annots, null, 0, revealed = setOf(4L), selected = setOf(2L)) }
+                Canvas(Modifier.size(360.dp, 480.dp)) { Ink.draw(this, annots, null, 0, revealed = setOf(4L), selected = setOf(2L), scale = 0.7f, origin = Offset(0.1f, 0.35f)) }
             }
         }
         shot("pen-marks")

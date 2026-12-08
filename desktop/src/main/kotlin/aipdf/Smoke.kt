@@ -142,6 +142,15 @@ fun selfTest(args: List<String>) {
             check("lasso picks the marks inside it", inLoop == listOf(1L, 2L, 4L), inLoop)
             check("eraser removes a cover", Ink.hit(cover, listOf(O(0.4f, 0.32f)), 0.02f))
             check("an arrow is drawn as lines", PenGeometry.shape(PenShape.ARROW, O(0.1f, 0.1f), O(0.5f, 0.3f)).size == 5)
+            val circle = List(60) { k -> val t = k * Math.PI * 2 / 59; O((0.5 + 0.2 * Math.cos(t)).toFloat(), (0.5 + 0.15 * Math.sin(t)).toFloat()) }
+            check("a rough circle held still becomes a circle", PenGeometry.snap(circle).size == 49)
+            check("a rough line held still becomes straight", PenGeometry.snap(listOf(O(0.1f, 0.1f), O(0.2f, 0.12f), O(0.3f, 0.13f), O(0.5f, 0.2f))).size == 2)
+            val prLine = Annot(8, b.id, 1, "ink", Ink.encode("pen", 0.004f, listOf(O(0.1f, 0.5f), O(0.3f, 0.5f), O(0.5f, 0.55f)), listOf(0.1f, 0.6f, 1f)), "", "", Ink.COLORS[1])
+            check("pressure is kept", Ink.decode(prLine.data)?.pr == listOf(0.1f, 0.6f, 1f))
+            val big = Ink.decode(Ink.transformed(prLine, O(0.1f, 0.5f), 2f, O(0f, 0f)))
+            check("a selection resizes", big != null && kotlin.math.abs(big.pts[1].x - 0.5f) < 1e-4f && kotlin.math.abs(big.width - 0.008f) < 1e-5f, big)
+            val out3 = File(work, "with-notes-3.pdf")
+            check("a pressure line is saved into the PDF", runCatching { PdfNotes.export(File(b.path), out3, listOf(prLine)) }.getOrNull() == 1 && out3.length() > 0)
             var saved = ""
             PenState(null) { saved = it }.apply { tool = PenTool.MASK; place = "right"; store() }
             check("pen toolbar choices are kept", PenState(saved) {}.let { it.tool == PenTool.MASK && it.place == "right" }, saved)
