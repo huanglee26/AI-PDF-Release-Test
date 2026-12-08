@@ -23,6 +23,9 @@ jobs:
           m org/jetbrains/compose/material3/material3-desktop
           m org/jetbrains/compose/material/material-icons-extended-desktop
           g com/google/ai/edge/litertlm/litertlm-jvm
+          m org/robolectric/robolectric
+          g androidx/test/ext/junit
+          m io/github/takahirom/roborazzi/roborazzi-compose
           curl -fsSL https://services.gradle.org/versions/current | grep -o '"version" *: *"[^"]*"'
           ls $ANDROID_HOME/platforms; ls $ANDROID_HOME/build-tools
           gh release list -R bblanchon/pdfium-binaries -L 3 || true
