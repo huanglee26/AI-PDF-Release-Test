@@ -647,6 +647,7 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
             val drawing = annotate && isPdf
             // while drawing or selecting with a finger, one finger belongs to the pen, not to zoom/pan
             val penFinger by rememberUpdatedState(drawing && (vm.fingerDraw || pen.tool in FINGER_TOOLS))
+            val drawingNow by rememberUpdatedState(drawing)
             val selecting by rememberUpdatedState(sel != null)
             val flipNow by rememberUpdatedState(flip)
             var lastTap by remember { mutableStateOf(0L to Offset.Zero) }
@@ -656,18 +657,20 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
                 fun maxX() = (scale - 1f) * size.width / 2f
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                    val second = down.uptimeMillis - lastTap.first < viewConfiguration.doubleTapTimeoutMillis &&
+                    // while marking, the S Pen only draws: it never moves or zooms the page
+                    val stylus = drawingNow && (down.type == PointerType.Stylus || down.type == PointerType.Eraser)
+                    val second = !stylus && down.uptimeMillis - lastTap.first < viewConfiguration.doubleTapTimeoutMillis &&
                         (down.position - lastTap.second).getDistance() < 60.dp.toPx() && !penFinger
                     var moved = false; var multi = false; var quick = false; var upAt = down.uptimeMillis
                     do {
                         val ev = awaitPointerEvent(PointerEventPass.Initial)
                         val pressed = ev.changes.count { it.pressed }
-                        if (pressed >= 2) {
+                        if (pressed >= 2 && !stylus) {
                             multi = true
                             scale = (scale * ev.calculateZoom()).coerceIn(1f, 4f)
                             ox = (ox + ev.calculatePan().x).coerceIn(-maxX(), maxX())
                             ev.changes.forEach { it.consume() }
-                        } else if (pressed == 1 && !multi && !penFinger) {
+                        } else if (pressed == 1 && !multi && !penFinger && !stylus) {
                             val c = ev.changes.first { it.pressed }
                             val d = c.position - down.position
                             if (d.getDistance() > viewConfiguration.touchSlop) moved = true
