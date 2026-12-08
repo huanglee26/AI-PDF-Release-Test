@@ -38,6 +38,7 @@ fun Store.ensureTables() = synchronized(this) {
             "CREATE TABLE IF NOT EXISTS annots(id INTEGER PRIMARY KEY, file_id INTEGER, page INTEGER, type TEXT, data TEXT, text TEXT, note TEXT, color INTEGER, created INTEGER)",
             "CREATE TABLE IF NOT EXISTS bookmarks(id INTEGER PRIMARY KEY, file_id INTEGER, page INTEGER, title TEXT, created INTEGER)",
             "CREATE TABLE IF NOT EXISTS chapters(id INTEGER PRIMARY KEY, file_id INTEGER, page INTEGER, title TEXT)",
+            "CREATE TABLE IF NOT EXISTS vecs(id INTEGER PRIMARY KEY, file_id INTEGER, v BLOB)",
         ).forEach { s.executeUpdate(it) }
     }
 }

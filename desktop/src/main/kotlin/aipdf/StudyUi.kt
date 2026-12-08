@@ -149,9 +149,10 @@ fun MakeStudyDialog(vm: AppState, book: Book, from: Int, to: Int, title: String,
                     }
                 }
                 Text("How many", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(5, 10, 20, 30).forEach { n -> FilterChip(count == n, { count = n }, { Text("$n") }) }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StudyMaker.SIZES.filter { it <= vm.studyMax }.forEach { n -> FilterChip(count == n, { count = n }, { Text("$n") }) }
                 }
+                StudyMaker.bigSetWarning(count, true)?.let { Text("⚠️ " + it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary) }
                 Text("The AI writes from these pages only and keeps what it can check against them. About ${count / 3}–${count / 2 + 1} minutes on most PCs; " +
                     "you can start while the rest are written.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (!vm.aiReady) Text("Load an AI model first: Settings → AI model.", color = MaterialTheme.colorScheme.error,

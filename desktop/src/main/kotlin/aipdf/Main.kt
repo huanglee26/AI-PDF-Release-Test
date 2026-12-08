@@ -170,7 +170,8 @@ class AppState(private val scope: CoroutineScope) {
         refreshDownloaded()
         modelPath?.let { if (File(it).exists()) loadModel(it) }
         scope.launch(Dispatchers.IO) { gpus = LlamaAi.gpus() }
-        sync()
+        // reading starts a moment after the window opens, on low-priority threads, so the app stays smooth
+        scope.launch { delay(2500); sync() }
     }
 
     val vramMb get() = gpus.maxOfOrNull { it.second } ?: 0L
@@ -254,12 +255,52 @@ class AppState(private val scope: CoroutineScope) {
         syncStop = false
     }
 
+    /** Reading books and preparing search by meaning run on low-priority threads. */
+    private val background = java.util.concurrent.Executors.newFixedThreadPool(2) { r ->
+        Thread(r, "reader").apply { priority = Thread.MIN_PRIORITY; isDaemon = true }
+    }.asCoroutineDispatcher()
+
+    // ---------- search by meaning ----------
+    var meaningOn by mutableStateOf(prefs.getBoolean("meaning", true)); private set
+    var meaningInfo by mutableStateOf(""); private set
+    fun changeMeaning(on: Boolean) { meaningOn = on; prefs.putBoolean("meaning", on); if (on) sync() else meaningInfo = "Off: search matches words only." }
+
+    /** Downloads the small meaning model if needed, then prepares every passage that isn't ready yet. */
+    private fun prepareMeaning(stop: () -> Boolean) {
+        if (!meaningOn) return
+        if (!Meaning.present()) {
+            meaningInfo = "Downloading (about 23 MB)…"
+            if (!Meaning.download { meaningInfo = it }) { meaningInfo = "Couldn't download it (no internet?). It will try again next time."; return }
+        }
+        val enc = Meaning.encoder() ?: run { meaningInfo = "Couldn't start on this PC: search matches words only."; return }
+        var left = store.countMissingVecs()
+        while (left > 0 && !stop()) {
+            val batch = store.missingVecs(32)
+            if (batch.isEmpty()) break
+            val v = runCatching { enc.embed(batch.map { it.third }) }.getOrNull()
+            // a batch that fails is stored empty so it isn't retried forever
+            store.addVecs(batch.mapIndexed { i, (id, fid, _) -> Triple(id, fid, v?.getOrNull(i) ?: FloatArray(0)) })
+            left = store.countMissingVecs()
+            status = "Preparing search by meaning: ${"%,d".format(left)} passages left"
+            meaningInfo = "Preparing: ${"%,d".format(left)} passages left"
+        }
+        if (left == 0) meaningInfo = "Ready: ${"%,d".format(store.countVecs())} passages"
+    }
+
+    /** The question's meaning vector, if search by meaning is ready. */
+    private fun meaningOf(text: String): FloatArray? =
+        if (!meaningOn) null else runCatching { Meaning.encoder()?.embed(listOf(text), 64)?.firstOrNull() }.getOrNull()
+
     fun sync() {
         val f = folder ?: return
         if (busy) return
         busy = true; syncStop = false
-        syncJob = scope.launch(Dispatchers.IO) {
-            try { indexer.sync(File(f), { syncStop }) { status = it; books = store.books() } }
+        syncJob = scope.launch(background) {
+            try {
+                indexer.sync(File(f), { syncStop }) { status = it; books = store.books() }
+                prepareMeaning { syncStop }
+                if (!syncStop) status = "Library up to date"
+            }
             catch (e: Indexer.Stopped) { status = "Stopped" }
             catch (e: Throwable) { status = "Sync error: ${e.message}" }
             finally { runCatching { books = store.books() }; busy = false }
@@ -339,6 +380,9 @@ class AppState(private val scope: CoroutineScope) {
     fun changePassages(n: Int) { passages = n.coerceIn(3, 10); prefs.putInt("passages", passages) }
     fun changePreferNewest(on: Boolean) { preferNewest = on; prefs.putBoolean("newest", on) }
     fun changeSuggestClearer(on: Boolean) { suggestClearer = on; prefs.putBoolean("suggestclearer", on) }
+    /** Settings → Most questions per quiz (30 unless you choose more). */
+    var studyMax by mutableIntStateOf(prefs.getInt("studymax", 30)); private set
+    fun changeStudyMax(n: Int) { studyMax = n; prefs.putInt("studymax", n) }
     fun refreshLists() {
         chats = runCatching { store.chats() }.getOrDefault(chats); saved = runCatching { store.saved() }.getOrDefault(saved)
         decks = runCatching { store.decks() }.getOrDefault(decks)
@@ -391,7 +435,7 @@ class AppState(private val scope: CoroutineScope) {
         val prevA = msgs.lastOrNull { !it.user }?.text?.takeIf { ai != null && it.isNotBlank() }
         // "quiz me on …", "make flashcards on …", or the Quiz / Flashcards answer styles: make a study deck
         if (!compare && (st == "quiz" || st == "cards" || StudyMaker.isRequest(question))) {
-            val base = StudyMaker.fromQuestion(question)
+            val base = StudyMaker.fromQuestion(question, studyMax)
             val r = when (st) {
                 "cards" -> base.copy(kind = "cards", title = base.title.replaceFirst("Quiz: ", "Flashcards: "))
                 "quiz" -> base.copy(kind = "quiz", title = base.title.replaceFirst("Flashcards: ", "Quiz: "))
@@ -419,6 +463,7 @@ class AppState(private val scope: CoroutineScope) {
                 reply.status = "Searching your library…"
                 reply.terms = TextUtil.terms(rq + " " + aiWords)
                 val picked = chosenBooks.ifEmpty { null }
+                val qv = meaningOf(rq)
                 val n = passages
                 val max = if (compare) 800 else (5400 / n).coerceIn(450, 1600)
                 val sq = TextUtil.expand(rq) + " " + aiWords
@@ -427,14 +472,14 @@ class AppState(private val scope: CoroutineScope) {
                     .map { it.trim() }.filter { TextUtil.terms(it).isNotEmpty() }
                 val split = !compare && parts.size == 2 && (TextUtil.terms(parts[1]) - TextUtil.terms(parts[0]).toSet()).isNotEmpty()
                 var hits = when {
-                    compare -> store.search(sq, category, 40, TextUtil.terms(question), picked).distinctBy { it.fileId }.take(4)
+                    compare -> store.search(sq, category, 40, TextUtil.terms(question), picked, qv).distinctBy { it.fileId }.take(4)
                     split -> {
                         val q2 = parts[1] + " " + parts[0]
-                        val a = store.search(TextUtil.expand(parts[0]) + " " + aiWords, category, n, TextUtil.terms(parts[0]), picked)
-                        val b = store.search(TextUtil.expand(q2) + " " + aiWords, category, n, TextUtil.terms(q2), picked)
+                        val a = store.search(TextUtil.expand(parts[0]) + " " + aiWords, category, n, TextUtil.terms(parts[0]), picked, meaningOf(parts[0]))
+                        val b = store.search(TextUtil.expand(q2) + " " + aiWords, category, n, TextUtil.terms(q2), picked, meaningOf(q2))
                         (0 until n).flatMap { listOfNotNull(a.getOrNull(it), b.getOrNull(it)) }.distinctBy { it.fileId to it.page }.take(n)
                     }
-                    else -> store.search(sq, category, n, TextUtil.terms(question), picked)
+                    else -> store.search(sq, category, n, TextUtil.terms(question), picked, qv)
                 }
                 // relevance gate: if no passage contains any search word, don't let the AI guess
                 val own = TextUtil.terms(TextUtil.expand(rq) + " " + aiWords)
@@ -620,7 +665,7 @@ class AppState(private val scope: CoroutineScope) {
                 if (model == null) { studyStatus = "Load an AI model first: Settings → AI model."; onReply?.invoke(studyStatus!!); return@launch }
                 studyStatus = "Reading the pages…"
                 val pages: List<Triple<Long, Int, String>> = if (r.topic != null) {
-                    store.search(TextUtil.expand(r.topic), category, 12, TextUtil.terms(r.topic), chosenBooks.ifEmpty { null })
+                    store.search(TextUtil.expand(r.topic), category, 12, TextUtil.terms(r.topic), chosenBooks.ifEmpty { null }, meaningOf(r.topic))
                         .map { Triple(it.fileId, it.page, it.text) }
                 } else (r.from..r.to).map { p -> Triple(r.fileId, p, store.pageText(r.fileId, p)) }
                 val parts = StudyMaker.parts(pages)
@@ -629,7 +674,7 @@ class AppState(private val scope: CoroutineScope) {
                     onReply?.invoke(studyStatus!!); return@launch
                 }
                 val use = StudyMaker.spread(parts, r.count)
-                val per = kotlin.math.ceil(r.count / use.size.toDouble()).toInt().coerceIn(1, 5)
+                val per = kotlin.math.ceil(r.count / use.size.toDouble()).toInt().coerceIn(1, if (r.count > 30) 8 else 5)
                 deckId = store.addDeck(r.title, r.kind, pages.first().first, r.from, r.to)
                 studyMaking = deckId; decks = store.decks()
                 onReply?.invoke("Making ${r.count} $noun on **${r.topic ?: r.title}** from your books. They open as they're written; you'll also find them in **Saved → Study**.")

@@ -25,7 +25,7 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
     private class Entry(val uri: Uri, val name: String, val cat: String, val kind: String, val size: Long, val modified: Long)
 
     /** Fast folder scan: one query per folder (DocumentFile asks again for every file's size and date). */
-    private fun scan(tree: Uri, progress: (String) -> Unit): List<Entry> {
+    fun scan(tree: Uri, progress: (String) -> Unit): List<Entry> {
         val found = ArrayList<Entry>()
         val cr = ctx.contentResolver
         val cols = arrayOf(
@@ -62,7 +62,18 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
         return found
     }
 
-    suspend fun sync(tree: Uri, progress: (String) -> Unit) = withContext(Dispatchers.IO) {
+    /**
+     * True when nothing needs reading: the folder holds exactly the books already read, unchanged, and every passage
+     * can already be searched by meaning. Checked when the app opens, so it doesn't start the reader for nothing.
+     */
+    fun upToDate(tree: Uri): Boolean = runCatching {
+        val found = scan(tree) {}
+        val known = db.fileStates()
+        found.size == known.size && found.all { e -> known[e.uri.toString()]?.let { (mod, size, done) -> done && mod == e.modified && size == e.size } == true } &&
+            db.countMissingVecs() == 0 && db.needLabels().isEmpty() && db.needOffset().isEmpty()
+    }.getOrDefault(false)
+
+    suspend fun sync(tree: Uri, progress: (String) -> Unit) = withContext(Lib.background) {
         stop = false
         val found = scan(tree, progress)
         val removed = db.removeMissing(found.map { it.uri.toString() }.toSet())

@@ -50,7 +50,61 @@ class Store(dbFile: File) {
     @Synchronized fun removeMissing(keep: Set<String>) =
         books().filter { it.path !in keep }.forEach { clear(it.id); exec("DELETE FROM files WHERE id=?", it.id) }
 
-    @Synchronized private fun clear(id: Long) = exec("DELETE FROM chunks WHERE file_id=?", id)
+    @Synchronized private fun clear(id: Long) {
+        exec("DELETE FROM chunks WHERE file_id=?", id)
+        runCatching { exec("DELETE FROM vecs WHERE file_id=?", id) }; vecCache = null
+    }
+
+    // ---------- meaning vectors (search by meaning) ----------
+    @Synchronized fun countMissingVecs(): Int = c.createStatement().use { st ->
+        st.executeQuery("SELECT count(*) FROM chunks WHERE rowid NOT IN (SELECT id FROM vecs)").use { it.next(); it.getInt(1) }
+    }
+    @Synchronized fun countVecs(): Int = runCatching { c.createStatement().use { st -> st.executeQuery("SELECT count(*) FROM vecs").use { it.next(); it.getInt(1) } } }.getOrDefault(0)
+    @Synchronized fun missingVecs(limit: Int): List<Triple<Long, Long, String>> = c.prepareStatement(
+        "SELECT rowid, file_id, text FROM chunks WHERE rowid NOT IN (SELECT id FROM vecs) LIMIT ?").use { p ->
+        p.setInt(1, limit); p.executeQuery().use { r -> buildList { while (r.next()) add(Triple(r.getLong(1), r.getLong(2), r.getString(3))) } }
+    }
+    @Synchronized fun addVecs(rows: List<Triple<Long, Long, FloatArray>>) {
+        c.autoCommit = false
+        try {
+            c.prepareStatement("INSERT OR REPLACE INTO vecs(id, file_id, v) VALUES(?,?,?)").use { p ->
+                rows.forEach { (id, fid, v) ->
+                    val b = java.nio.ByteBuffer.allocate(v.size * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply { asFloatBuffer().put(v) }.array()
+                    p.setLong(1, id); p.setLong(2, fid); p.setBytes(3, b); p.addBatch()
+                }
+                p.executeBatch()
+            }
+            c.commit()
+        } catch (e: Exception) { c.rollback(); throw e } finally { c.autoCommit = true }
+        vecCache = null
+    }
+
+    /** Vectors kept in memory as small whole numbers (-127..127): 4x less memory, same ranking. */
+    private class VecCache(val ids: LongArray, val files: LongArray, val dim: Int, val data: ByteArray) {
+        val index = HashMap<Long, Int>(ids.size * 2).also { m -> ids.forEachIndexed { i, id -> m[id] = i } }
+    }
+    @Volatile private var vecCache: VecCache? = null
+    private fun vecs(): VecCache? {
+        vecCache?.let { return it }
+        val ids = ArrayList<Long>(); val files = ArrayList<Long>(); val rows = ArrayList<ByteArray>(); var dim = 0
+        runCatching {
+            c.createStatement().use { st -> st.executeQuery("SELECT id, file_id, v FROM vecs").use { r ->
+                while (r.next()) {
+                    val bytes = r.getBytes(3) ?: continue; if (bytes.isEmpty()) continue
+                    val fb = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+                    if (dim == 0) dim = fb.remaining()
+                    if (fb.remaining() != dim) continue
+                    rows += ByteArray(dim) { j -> Math.round(fb.get(j) * 127f).coerceIn(-127, 127).toByte() }
+                    ids += r.getLong(1); files += r.getLong(2)
+                }
+            } }
+        }
+        if (rows.isEmpty()) return null
+        val data = ByteArray(rows.size * dim)
+        rows.forEachIndexed { i, row -> row.copyInto(data, i * dim) }
+        return VecCache(ids.toLongArray(), files.toLongArray(), dim, data).also { vecCache = it }
+    }
+    private fun cosine(qv: FloatArray, vc: VecCache, i: Int): Float { var s = 0f; val o = i * vc.dim; for (j in 0 until vc.dim) s += qv[j] * vc.data[o + j]; return s / 127f }
 
     @Synchronized fun addPages(id: Long, pages: List<Pair<Int, List<String>>>) {
         c.autoCommit = false
@@ -100,27 +154,42 @@ class Store(dbFile: File) {
 
     /** Best passages across the library (BM25 + fit to the question), one per page. */
     /** Best passages for a search; [only] limits it to chosen books. */
-    @Synchronized fun search(q: String, category: String?, limit: Int = 5, core: List<String> = emptyList(), only: Set<Long>? = null): List<Hit> {
-        val t = TextUtil.terms(q); if (t.isEmpty()) return emptyList()
+    @Synchronized fun search(q: String, category: String?, limit: Int = 5, core: List<String> = emptyList(), only: Set<Long>? = null,
+                             qv: FloatArray? = null): List<Hit> {
+        val t = TextUtil.terms(q); if (t.isEmpty() && qv == null) return emptyList()
         val books = books().associateBy { it.id }
-        val sql = "SELECT file_id, page, text FROM chunks WHERE chunks MATCH ?" +
+        val sql = "SELECT file_id, page, text, rowid FROM chunks WHERE chunks MATCH ?" +
             (if (category != null && only == null) " AND file_id IN (SELECT id FROM files WHERE category=?)" else "") +
             (if (only != null) " AND file_id IN (" + only.joinToString(",") { it.toString() }.ifEmpty { "-1" } + ")" else "") +
             " ORDER BY bm25(chunks) LIMIT " + (if (limit > 20) 200 else 80)
-        return c.prepareStatement(sql).use { p ->
+        fun hit(fid: Long, pg: Int, text: String): Hit? = books[fid]?.let { b -> Hit(b.id, b.name, b.path, pg, text, b.kind, if (b.poffset != 0 && pg - b.poffset > 0) pg - b.poffset else 0) }
+        val kw = if (t.isEmpty()) emptyList() else c.prepareStatement(sql).use { p ->
             p.setString(1, t.joinToString(" OR ")); if (category != null && only == null) p.setString(2, category)
-            p.executeQuery().use { r ->
-                buildList {
-                    while (r.next()) { val b = books[r.getLong(1)] ?: continue
-                        val pg = r.getInt(2)
-                        add(Hit(b.id, b.name, b.path, pg, r.getString(3), b.kind, if (b.poffset != 0 && pg - b.poffset > 0) pg - b.poffset else 0)) }
+            p.executeQuery().use { r -> buildList { while (r.next()) hit(r.getLong(1), r.getInt(2), r.getString(3))?.let { add(r.getLong(4) to it) } } }
+        }
+        // search by meaning: the passages closest to the question, merged with the keyword ranking (reciprocal-rank fusion)
+        val vc = if (qv != null) vecs()?.takeIf { it.dim == qv.size } else null
+        val allowed = only ?: category?.let { cat -> books.values.filter { it.category == cat }.map { it.id }.toSet() }
+        val byMeaning = if (vc == null) emptyList() else {
+            val scored = ArrayList<Pair<Int, Float>>()
+            for (i in vc.ids.indices) { if (allowed != null && vc.files[i] !in allowed) continue; scored += i to cosine(qv!!, vc, i) }
+            scored.sortedByDescending { it.second }.take(60).mapNotNull { (i, _) ->
+                c.prepareStatement("SELECT file_id, page, text FROM chunks WHERE rowid=?").use { p ->
+                    p.setLong(1, vc.ids[i]); p.executeQuery().use { r -> if (r.next()) hit(r.getLong(1), r.getInt(2), r.getString(3))?.let { vc.ids[i] to it } else null }
                 }
             }
-        }.let { list ->
-            // re-rank: index/contents pages down; passages with the question's own words, phrase or title up
-            val fit = TextUtil.Fit(core)
-            list.withIndex().sortedByDescending { (i, h) -> 1.0 / (60 + i) + fit.bonus(h.text) }.map { it.value }
-        }.distinctBy { it.fileId to it.page }.take(limit).map { h ->
+        }
+        val fit = TextUtil.Fit(core)
+        val score = HashMap<Long, Double>(); val all = HashMap<Long, Hit>()
+        kw.forEachIndexed { r, (id, h) -> score[id] = (score[id] ?: 0.0) + 1.0 / (60 + r); all[id] = h }
+        byMeaning.forEachIndexed { r, (id, h) -> score[id] = (score[id] ?: 0.0) + 1.0 / (60 + r); all[id] = h }
+        return score.entries.map { (id, sc) ->
+            val vi = vc?.index?.get(id)
+            val cos = if (vi != null) cosine(qv!!, vc, vi).toDouble() else 0.0
+            // passages of books not yet prepared for meaning search keep their keyword score twice, so they aren't pushed down
+            val fair = if (vc != null && vi == null) kw.indexOfFirst { it.first == id }.takeIf { it >= 0 }?.let { 1.0 / (60 + it) } ?: 0.0 else 0.0
+            all[id]!! to sc + fair + 0.03 * cos + fit.bonus(all[id]!!.text)
+        }.sortedByDescending { it.second }.map { it.first }.distinctBy { it.fileId to it.page }.take(limit).map { h ->
             // add the rest of the page for fuller context
             val more = c.prepareStatement("SELECT text FROM chunks WHERE file_id=? AND page=? LIMIT 3").use { p ->
                 p.setLong(1, h.fileId); p.setInt(2, h.page)

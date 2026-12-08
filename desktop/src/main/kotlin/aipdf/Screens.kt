@@ -157,4 +157,12 @@ fun AnswerSettings(s: AppState) {
         }
         Switch(s.suggestClearer, { s.changeSuggestClearer(it) })
     }
+    Text("Most questions per quiz", fontWeight = FontWeight.Medium)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        StudyMaker.LIMITS.forEach { n -> FilterChip(s.studyMax == n, { s.changeStudyMax(n) }, { Text("$n") }) }
+    }
+    Text(if (s.studyMax <= 30) "Up to 30 questions or cards per set. Choose more for longer sets." else
+        "⚠️ Sets of up to ${s.studyMax}. A big set takes long (about a minute for every 2–3 questions on most PCs) and needs the app open. " +
+        "The AI keeps only what it can check against the pages, so a short chapter may give fewer.",
+        style = MaterialTheme.typography.bodySmall, color = if (s.studyMax <= 30) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.tertiary)
 }

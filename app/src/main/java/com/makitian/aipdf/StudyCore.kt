@@ -234,12 +234,22 @@ object StudyMaker {
     private val INTENT = Regex("(?i)\\b(quiz|mcqs?|multiple[- ]choice|flash ?cards?|practice questions?|exam questions?|test me|true or false|true/false)\\b")
     fun isRequest(q: String) = INTENT.containsMatchIn(q)
 
+    /** Settings → Most questions per quiz: the choices, and how long a set takes. */
+    val LIMITS = listOf(30, 50, 100, 200)
+    val SIZES = listOf(5, 10, 20, 30, 50, 100, 200)
+
+    /** A plain warning for big sets (null for 30 or fewer). */
+    fun bigSetWarning(count: Int, pc: Boolean): String? = if (count <= 30) null else
+        "$count ${if (pc) "takes about ${count / 3}–${count / 2} minutes on most PCs" else "takes about ${count / 2}–$count minutes on a phone"}. " +
+        "Keep the app open while they're written${if (pc) "" else " (the phone may get warm)"}. " +
+        "The AI only keeps what it can check against the pages, so a short chapter may give fewer, and some may be alike."
+
     /** "draft 5 multiple choice questions on myocardial infarction" → (quiz, mcq, 5, "myocardial infarction"). */
-    fun fromQuestion(q: String): StudyReq {
+    fun fromQuestion(q: String, max: Int = 30): StudyReq {
         val cards = Regex("(?i)flash ?cards?").containsMatchIn(q)
         val tf = Regex("(?i)true or false|true/false").containsMatchIn(q)
         val case = Regex("(?i)\\b(case|vignette|clinical scenario)").containsMatchIn(q)
-        val n = Regex("\\b(\\d{1,2})\\b").find(q)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(1, 30) ?: if (cards) 10 else 5
+        val n = Regex("\\b(\\d{1,3})\\b").find(q)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(1, max) ?: if (cards) 10 else 5
         val topic = q.replace(Regex("(?i)^.*?\\b(on|about|regarding|covering|for)\\s+"), "")
             .replace(Regex("(?i)\\b(please|draft|make|create|give me|write|generate|quiz me|test me|\\d+|multiple[- ]choice|mcqs?|questions?|quiz|flash ?cards?|true or false|true/false|case[- ]based|vignettes?|practice|exam)\\b"), " ")
             .replace(Regex("\\s+"), " ").trim(' ', '?', '.', ':').ifBlank { q }

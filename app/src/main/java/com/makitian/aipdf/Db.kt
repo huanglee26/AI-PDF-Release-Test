@@ -144,6 +144,11 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 13) {
         }) to 1
     }
 
+    /** uri → (modified, size, finished) for every book (finished includes books that couldn't be read). */
+    fun fileStates(): Map<String, Triple<Long, Long, Boolean>> = readableDatabase.rawQuery("SELECT uri, modified, size, done FROM files", null).use { c ->
+        buildMap { while (c.moveToNext()) put(c.getString(0), Triple(c.getLong(1), c.getLong(2), c.getInt(3) == 1)) }
+    }
+
     fun setTotal(id: Long, pages: Int) = writableDatabase.execSQL("UPDATE files SET pages=? WHERE id=?", arrayOf<Any>(pages, id))
     fun setProgress(w: SQLiteDatabase, id: Long, page: Int) = w.execSQL("UPDATE files SET progress=? WHERE id=?", arrayOf<Any>(page, id))
 

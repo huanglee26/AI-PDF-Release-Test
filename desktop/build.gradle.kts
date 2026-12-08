@@ -17,6 +17,8 @@ dependencies {
     implementation("org.apache.pdfbox:pdfbox:3.0.3")
     implementation("org.xerial:sqlite-jdbc:3.46.1.3")
     implementation("org.jsoup:jsoup:1.18.1")
+    // search by meaning (a small sentence model)
+    implementation("com.microsoft.onnxruntime:onnxruntime:1.32.0")
 }
 
 kotlin { jvmToolchain(25) }

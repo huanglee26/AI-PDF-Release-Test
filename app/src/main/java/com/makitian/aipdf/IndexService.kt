@@ -13,6 +13,7 @@ import android.os.PowerManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -36,6 +37,15 @@ object Lib {
     fun exportFile(ctx: Context) = java.io.File(ctx.filesDir, "export_status")
 
     /** (busy, status) from the background reader; busy only if it reported in the last 15 s. */
+    /**
+     * Reading runs on low-priority threads, so opening the app and scrolling stay smooth while books are read.
+     */
+    val background: kotlinx.coroutines.CoroutineDispatcher by lazy {
+        java.util.concurrent.Executors.newFixedThreadPool(2) { r ->
+            Thread({ android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND); r.run() }, "reader").apply { isDaemon = true }
+        }.asCoroutineDispatcher()
+    }
+
     fun readStatus(ctx: Context): Pair<Boolean, String>? = runCatching {
         val l = statusFile(ctx).readText().split("\n", limit = 3)
         val fresh = System.currentTimeMillis() - l[0].toLong() < 15_000

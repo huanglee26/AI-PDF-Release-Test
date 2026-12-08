@@ -88,6 +88,15 @@ fun SettingsScreen(vm: MainVM, onClose: () -> Unit) {
                 }
                 Switch(vm.suggestClearer, { vm.changeSuggestClearer(it) })
             }
+            HorizontalDivider()
+            Text("Most questions per quiz")
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                StudyMaker.LIMITS.forEach { n -> FilterChip(vm.studyMax == n, { vm.changeStudyMax(n) }, { Text("$n") }) }
+            }
+            Text(if (vm.studyMax <= 30) "Up to 30 questions or cards per set. Choose more for longer sets." else
+                "⚠️ Sets of up to ${vm.studyMax}. A big set takes long (about a minute for every 1–2 questions), keeps the phone busy and warm, and needs the app open. " +
+                "The AI keeps only what it can check against the pages, so a short chapter may give fewer.",
+                style = MaterialTheme.typography.bodySmall, color = if (vm.studyMax <= 30) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.tertiary)
             Text("Reading", style = MaterialTheme.typography.titleLarge)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Text size: ${(vm.textScale * 100).toInt()}%", Modifier.weight(1f))

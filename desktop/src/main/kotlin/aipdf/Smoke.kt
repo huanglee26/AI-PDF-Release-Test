@@ -62,7 +62,9 @@ fun selfTest(args: List<String>) {
             "<w:p><w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr><w:r><w:t>Maintenance fluids in children</w:t></w:r></w:p>" +
             "<w:p><w:r><w:t>Holliday-Segar method for maintenance fluids: 100 mL/kg/day for the first 10 kg, 50 mL/kg/day for the next 10 kg, " +
             "and 20 mL/kg/day for each kg over 20 kg. The 4-2-1 rule gives the hourly rate: 4 mL/kg/h for the first 10 kg, " +
-            "2 mL/kg/h for the next 10 kg, and 1 mL/kg/h for each kg above 20 kg.</w:t></w:r></w:p></w:body></w:document>").toByteArray())
+            "2 mL/kg/h for the next 10 kg, and 1 mL/kg/h for each kg above 20 kg.</w:t></w:r></w:p>" +
+            "<w:p><w:r><w:t>Myocardial infarction is treated with aspirin and urgent reperfusion of the blocked coronary artery.</w:t></w:r></w:p>" +
+            "</w:body></w:document>").toByteArray())
     }
     ZipOutputStream(File(books, "Ocean.epub").outputStream()).use { z ->
         fun put(n: String, s: String) { z.putNextEntry(ZipEntry(n)); z.write(s.toByteArray()) }
@@ -82,6 +84,18 @@ fun selfTest(args: List<String>) {
     check("library read", waitFor("library", 120) { !s.busy && s.status.contains("up to date") }, s.status)
     val lib = s.books
     check("all 4 books read", lib.size == 4 && lib.all { it.done && it.pages > 0 }, lib.map { "${it.name}:${it.pages}" })
+    // ---- search by meaning: "heart attack" finds the page about myocardial infarction (no shared words) ----
+    check("search by meaning ready", Meaning.present() && s.meaningInfo.startsWith("Ready"), s.meaningInfo)
+    Meaning.encoder()?.let { enc ->
+        val v = enc.embed(listOf("heart attack", "myocardial infarction", "merchants traded silk"))
+        fun cos(a: FloatArray, b: FloatArray) = a.indices.sumOf { (a[it] * b[it]).toDouble() }
+        println("MEANING: heart attack~MI=${"%.2f".format(cos(v[0], v[1]))} heart attack~silk=${"%.2f".format(cos(v[0], v[2]))}")
+        check("meaning: heart attack is close to myocardial infarction", cos(v[0], v[1]) > cos(v[0], v[2]) + 0.1)
+        val st = Store(File(APP_DIR, "library.db"))
+        val hits = st.search("heart attack", null, 3, emptyList(), null, enc.embed(listOf("heart attack"))[0])
+        check("search by meaning finds it", hits.any { it.text.contains("Myocardial infarction") }, hits.map { it.text.take(60) })
+        check("words alone don't find it", st.search("heart attack", null, 3).none { it.text.contains("Myocardial infarction") })
+    }
     check("subfolder becomes a category", lib.any { it.category == "Science" }, lib.map { it.category }.distinct())
     val pdf = lib.firstOrNull { it.kind == "pdf" }
     check("PDF has 2 pages", pdf?.pages == 2, pdf?.pages)

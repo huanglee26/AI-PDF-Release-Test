@@ -121,7 +121,8 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
     init {
         PDFBoxResourceLoader.init(app)
         viewModelScope.launch(Dispatchers.IO) { books = db.books() }
-        modelPath?.let { if (File(it).exists()) loadModel(it) }
+        // the AI model loads a moment after the app opens, so the first screen appears smoothly
+        modelPath?.let { if (File(it).exists()) loadModel(it, delayMs = 1500) }
         refreshDownloaded()
         // resume watching a download that was running when the app closed
         val id = prefs.getLong("dl", -1)
@@ -129,7 +130,8 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
             if (id >= 0) { dlText = "Downloading ${m.name}…"; viewModelScope.launch(Dispatchers.IO) { watch(id, m) } }
         }
         viewModelScope.launch(Dispatchers.IO) { refreshLists() }
-        sync() // picks up new / changed / deleted books on every start
+        // picks up new / changed / deleted books on every start, but only starts the reader if something changed
+        startupSync()
         // follow the background reader (it runs in its own process)
         viewModelScope.launch(Dispatchers.IO) {
             var wasBusy = false
@@ -138,7 +140,8 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                 readExport()
                 if (localRun || System.currentTimeMillis() - startedAt < 12_000) continue
                 val (b, s) = Lib.readStatus(app) ?: (false to "")
-                if (b || wasBusy) { books = db.books(); if (s.isNotBlank()) status = s }
+                // also when the reader finished before the app looked (quick syncs): don't leave "Getting ready…" showing
+                if (b || wasBusy || (busy && !b)) { books = db.books(); status = s.ifBlank { "Library up to date" }.let { if (!b && it == "Getting ready…") "Library up to date" else it } }
                 busy = b; wasBusy = b
             }
         }
@@ -377,6 +380,18 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
      * Reads new/changed books. [fresh] (the Sync button) also restarts a reading that's already running,
      * with a new scan of the folder, so removed or added books are picked up straight away.
      */
+    /** On opening: a quick look at the folder; the reader only starts if books were added, changed or removed. */
+    private fun startupSync() {
+        val f = folder ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            kotlinx.coroutines.delay(2500)
+            if (busy) return@launch
+            if (Lib.readStatus(app)?.first == true) return@launch   // already reading in the background
+            if (lib.indexer.upToDate(Uri.parse(f))) { status = "Library up to date"; books = db.books() }
+            else kotlinx.coroutines.withContext(Dispatchers.Main) { sync() }
+        }
+    }
+
     fun sync(fresh: Boolean = false) {
         val f = folder ?: return
         if (busy && !fresh) return
@@ -455,8 +470,9 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
         if (asleep) { asleep = false; modelPath?.let { if (File(it).exists()) loadModel(it) } }
     }
 
-    private fun loadModel(path: String) {
+    private fun loadModel(path: String, delayMs: Long = 0) {
         loadJob = viewModelScope.launch(Dispatchers.IO) {
+            if (delayMs > 0) kotlinx.coroutines.delay(delayMs)
             modelInfo = "Loading…"
             try { llm.load(path, useGpu); modelInfo = "${File(path).name} (${llm.backend})" }
             catch (e: Throwable) { modelInfo = "Failed to load: ${e.message}" }
@@ -494,6 +510,9 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
     val cardSessions = HashMap<Long, CardSession>()
     fun closeStudy(id: Long) { studyOpen = null; quizStates.remove(id); cardSessions.remove(id) }
     var suggestClearer by mutableStateOf(prefs.getBoolean("suggestclearer", true)); private set
+    /** Settings → Most questions per quiz (30 unless you choose more). */
+    var studyMax by mutableIntStateOf(prefs.getInt("studymax", 30)); private set
+    fun changeStudyMax(n: Int) { studyMax = n; prefs.edit().putInt("studymax", n).apply() }
     fun changeSuggestClearer(on: Boolean) { suggestClearer = on; prefs.edit().putBoolean("suggestclearer", on).apply() }
     fun refreshDecks() = viewModelScope.launch(Dispatchers.IO) { decks = db.decks() }
     fun studyItems(deckId: Long) = db.studyItems(deckId)
@@ -520,6 +539,11 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
         CrashLog.crumb("making ${r.kind}: ${r.title}")
         genJob = viewModelScope.launch(Dispatchers.IO) {
             var deckId = 0L; var made = 0; var written = 0
+            // a big set takes long: keep the phone from sleeping until it's done (screen may turn off)
+            val wake = if (r.count > 30) runCatching {
+                (app.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager)
+                    .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "aipdf:study").apply { acquire(3 * 60 * 60 * 1000L) }
+            }.getOrNull() else null
             val noun = if (r.kind == "cards") "cards" else "questions"
             try {
                 loadJob?.let { if (it.isActive) { studyStatus = "Getting the AI model ready…"; it.join() } }
@@ -535,7 +559,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                     onReply?.invoke(studyStatus!!); return@launch
                 }
                 val use = StudyMaker.spread(parts, r.count)
-                val per = kotlin.math.ceil(r.count / use.size.toDouble()).toInt().coerceIn(1, 5)
+                val per = kotlin.math.ceil(r.count / use.size.toDouble()).toInt().coerceIn(1, if (r.count > 30) 8 else 5)
                 deckId = db.addDeck(r.title, r.kind, pages.first().first, r.from, r.to)
                 studyMaking = deckId; decks = db.decks()
                 onReply?.invoke("Making ${r.count} $noun on **${r.topic ?: r.title}** from your books. They open as they're written; you'll also find them in **Saved → Study**.")
@@ -571,6 +595,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
             } catch (e: Throwable) {
                 studyStatus = "Stopped: ${e.message}"
             } finally {
+                runCatching { wake?.release() }
                 decks = runCatching { db.decks() }.getOrDefault(decks)
                 studyMaking = null; generating = false; studyTick++
                 CrashLog.crumb(null)
@@ -652,7 +677,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
         val prevQ = msgs.lastOrNull { it.user }?.text
         val prevA = msgs.lastOrNull { !it.user }?.text?.takeIf { llm.ready && it.isNotBlank() }
         if (!compare && (st == "quiz" || st == "cards" || StudyMaker.isRequest(question))) {
-            val base = StudyMaker.fromQuestion(question)
+            val base = StudyMaker.fromQuestion(question, studyMax)
             val r = when (st) {
                 "cards" -> base.copy(kind = "cards", title = base.title.replaceFirst("Quiz: ", "Flashcards: "))
                 "quiz" -> base.copy(kind = "quiz", title = base.title.replaceFirst("Flashcards: ", "Quiz: "))
