@@ -5,6 +5,10 @@ on:
     paths: ["desktop/**", ".github/workflows/windows.yml"]
     tags: ["*"]
   workflow_dispatch:
+    inputs:
+      calc_runs:
+        description: "Calculation check: how many times to ask each question (0 = skip)"
+        default: "0"
 permissions:
   contents: write
 jobs:
@@ -73,8 +77,9 @@ jobs:
           $exe = Resolve-Path "desktop/build/compose/binaries/main/app/AI-PDF/AI-PDF.exe"
           $work = Join-Path $env:RUNNER_TEMP "selftest"
           $model = Resolve-Path "testmodel/gemma-4-E2B-it.litertlm"
+          $env:CALC_RUNS = "${{ github.event.inputs.calc_runs }}"
           $p = Start-Process -FilePath $exe -ArgumentList "--self-test", "`"$work`"", "`"$model`"" -PassThru
-          if (-not $p.WaitForExit(1800000)) { Stop-Process -Id $p.Id -Force; Write-Host "Self-test timed out" }
+          if (-not $p.WaitForExit(7200000)) { Stop-Process -Id $p.Id -Force; Write-Host "Self-test timed out" }
           Get-Content (Join-Path $work "selftest.log") -ErrorAction SilentlyContinue
           Get-Content (Join-Path $env:LOCALAPPDATA "AI-PDF/model.log") -ErrorAction SilentlyContinue
           Write-Host "Exit code: $($p.ExitCode)"

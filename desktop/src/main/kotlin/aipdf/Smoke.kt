@@ -307,6 +307,30 @@ fun selfTest(args: List<String>) {
             val f = ask("Explain the figure about chlorophyll", 1200)
             println("FIGURE ANSWER:\n${f?.text}\n")
             check("AI answers with a figure", f != null && f.figure >= 0 && f.text.isNotBlank() && !f.text.contains("stopped with an error"), f?.text?.take(300))
+            // the calculation check (only when asked for: it takes a while)
+            val runs = System.getenv("CALC_RUNS")?.trim()?.toIntOrNull() ?: 0
+            if (runs > 0) {
+                val dir = File(work, "calc-books").apply { mkdirs() }
+                CalcCheck.writeBook(File(dir, "Dengue HighYield Reviewer.docx"))
+                s.useFolder(dir.path)
+                Thread.sleep(500)
+                check("calculation check library read", waitFor("calc library", 400) { !s.busy && s.status.contains("up to date") }, s.status)
+                var ok = 0; var total = 0; var secs = 0L
+                CalcCheck.PROBES.forEachIndexed { i, p ->
+                    repeat(runs) { r ->
+                        s.newChat()
+                        val t0 = System.currentTimeMillis()
+                        val a = ask(p.question, 900)
+                        val took = (System.currentTimeMillis() - t0) / 1000; secs += took
+                        val good = a != null && CalcCheck.right(p, a.text)
+                        total++; if (good) ok++
+                        println("CALC ${if (good) "RIGHT" else "WRONG"} q${i + 1} run ${r + 1} (${took}s): ${p.question}")
+                        if (!good) println("    ANSWER: " + (a?.text ?: "(none)").replace("\n", " ⏎ ").take(900))
+                        if (!good) println("    SOURCES: " + (a?.sources?.joinToString(" || ") { it.text.replace("\n", " ⏎ ").take(400) } ?: ""))
+                    }
+                }
+                println("CALC CHECK: $ok of $total right (${if (total > 0) ok * 100 / total else 0}%) · average ${if (total > 0) secs / total else 0}s per answer")
+            }
             File(APP_DIR, "errors.log").takeIf { it.exists() }?.let { println("errors.log:\n" + it.readText().takeLast(3000)) }
 
             // ---- saved answers and chat history ----
