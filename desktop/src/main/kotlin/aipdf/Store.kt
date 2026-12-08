@@ -125,6 +125,9 @@ class Store(dbFile: File) : NoteStore {
         } catch (e: Exception) { c.rollback(); throw e } finally { c.autoCommit = true }
     }
 
+    /** Word and EPUB books are read again (once, after an update that reads them better). */
+    @Synchronized fun rereadText() { exec("UPDATE files SET done=0 WHERE kind IN ('docx','epub')") }
+
     // ---------- notebooks ----------
     @Synchronized override fun notebooks(): List<Notebook> = c.prepareStatement(
         "SELECT n.id, n.name, n.paper, (SELECT count(*) FROM npages p WHERE p.notebook=n.id) FROM notebooks n ORDER BY n.created DESC").use { p ->

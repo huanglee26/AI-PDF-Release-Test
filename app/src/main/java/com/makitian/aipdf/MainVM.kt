@@ -442,6 +442,8 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
             kotlinx.coroutines.delay(2500)
             if (busy) return@launch
             if (Lib.readStatus(app)?.first == true) return@launch   // already reading in the background
+            // v1.5.1 reads tables in Word and EPUB books row by row: read those books again, once
+            if (prefs.getInt("textv", 1) < 2) { db.rereadText(); prefs.edit().putInt("textv", 2).apply() }
             if (lib.indexer.upToDate(Uri.parse(f))) { status = "Library up to date"; books = db.books() }
             else kotlinx.coroutines.withContext(Dispatchers.Main) { sync() }
             prepareRerank()
@@ -569,6 +571,9 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
     /** Settings → Most questions per quiz (30 unless you choose more). */
     var studyMax by mutableIntStateOf(prefs.getInt("studymax", 30)); private set
     fun changeStudyMax(n: Int) { studyMax = n; prefs.edit().putInt("studymax", n).apply() }
+    /** Sums the app works out itself (maintenance fluids, mg/kg and mL/kg amounts), shown above the AI's answer. */
+    var calcOn by mutableStateOf(prefs.getBoolean("calc", true)); private set
+    fun changeCalc(on: Boolean) { calcOn = on; prefs.edit().putBoolean("calc", on).apply() }
 
     // ---------- sharper source picking (a small model reads the question with each of the best passages) ----------
     var rerankOn by mutableStateOf(prefs.getBoolean("rerank", true)); private set
@@ -869,8 +874,11 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                         // keep the whole request inside the model's memory: a page picture takes room too
                         val cap = if (safe) 2600 else if (seeFig) 3800 else 5400
                         llm.temperature = when (freedom) { "open" -> 0.5; "balanced" -> 0.35; else -> 0.25 }
+                        // sums the app works out itself (maintenance fluids, per-kg amounts from the sources)
+                        val calcLines = if (calcOn && !compare) runCatching { Calc.work(question, hits.map { it.text }) }.getOrDefault(emptyList()) else emptyList()
+                        val calcText = Calc.block(calcLines)
                         val prompt = if (compare) Llm.comparePrompt(question, hits, max)
-                            else Llm.prompt(question, hits, prevQ, prevA, st, max, if (seeFig) reply.figure else -1, firstMax, freedom, cap)
+                            else Llm.prompt(question, hits, prevQ, prevA, st, max, if (seeFig) reply.figure else -1, firstMax, freedom, cap, Calc.forAi(calcLines))
                         reply.status = if (!compare && Llm.plans(st)) "Thinking…" else ""
                         var raw = ""
                         if (seeFig) reply.status = "Reading the figure…"
@@ -881,7 +889,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                             val cut = t.lastIndexOf('\n')
                             if (cut < 0) return t
                             val done = t.substring(0, cut).lines().joinToString("\n") { l ->
-                                if (l.none { it.isDigit() }) l else lineFix.getOrPut(l) { runCatching { guard(l, hits, question, whole = false).substringBefore("\n\n_⚠️") }.getOrDefault(l) }
+                                if (l.none { it.isDigit() }) l else lineFix.getOrPut(l) { runCatching { guard(l, hits, question, whole = false, extra = calcText).substringBefore("\n\n_⚠️") }.getOrDefault(l) }
                             }
                             return done + t.substring(cut)
                         }
@@ -936,9 +944,10 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                                 maxChars = reply.text.length + 800) { redone = it } }
                             if (redone.trim().length >= reply.text.length * 0.4 && MathCheck.errors(redone).size < wrong.size) reply.text = redone.trim()
                         }
-                        reply.text = guard(Db.tidy(reply.text), hits, question)
+                        reply.text = guard(Db.tidy(reply.text), hits, question, extra = calcText)
                         if (reply.text.trim().startsWith("Not found", true))
                             reply.text = reply.text.trim() + "\n\nThe closest passages are linked below. Tap a source to check them yourself."
+                        if (calcText.isNotEmpty()) reply.text = calcText + "\n\n" + reply.text
                         reply.status = ""
                         // follow-up suggestions
                         if (!reply.text.startsWith("Not found")) runCatching {
@@ -987,8 +996,8 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
     }
 
     /** Number and citation check (shared with the PC app: AnswerKit.guard). */
-    private fun guard(answer: String, hits: List<Hit>, question: String = "", whole: Boolean = true): String =
-        AnswerKit.guard(answer, hits.map { it.text }, question, whole)
+    private fun guard(answer: String, hits: List<Hit>, question: String = "", whole: Boolean = true, extra: String = ""): String =
+        AnswerKit.guard(answer, hits.map { it.text }, question, whole, extra)
 
     override fun onCleared() { llm.close() }
 }

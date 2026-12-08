@@ -30,7 +30,31 @@ sealed class RichBlock {
     class Cell(val span: Int, val back: Int?, val paras: MutableList<Para> = ArrayList())
 }
 
-class RichSection(val text: String, val styles: List<RichStyle>, val blocks: List<RichBlock>)
+class RichSection(val text: String, val styles: List<RichStyle>, val blocks: List<RichBlock>) {
+    /**
+     * The section's text for searching and for the AI: paragraphs as they are, and each table row on one line with its
+     * column names ("| Weight (kg): <10 kg | Hourly: 4 mL/kg/hr | Daily: 100 mL/kg/day |"), so a row's numbers stay together.
+     */
+    fun indexText(): String = buildString {
+        fun para(p: RichBlock.Para) = text.substring(p.start.coerceIn(0, text.length), p.end.coerceIn(0, text.length)).trim()
+        for (b in blocks) when (b) {
+            is RichBlock.Para -> { val t = para(b); if (t.isNotEmpty()) append(t).append('\n') }
+            is RichBlock.Table -> {
+                val rows = b.rows.map { r -> r.cells.map { c -> c.paras.joinToString(" ") { para(it) }.replace(Regex("\\s+"), " ").trim() } }.filter { r -> r.any { it.isNotEmpty() } }
+                if (rows.isEmpty()) continue
+                // the first row names the columns when it's marked as a header or has no numbers
+                val head = rows.first().takeIf { h -> b.rows.first().header || (rows.size > 1 && h.none { c -> c.any { it.isDigit() } } && h.all { it.length <= 40 }) }
+                append('\n')
+                for (r in if (head != null) rows.drop(1) else rows) {
+                    append("| ")
+                    append(r.mapIndexedNotNull { i, c -> if (c.isEmpty()) null else head?.getOrNull(i)?.takeIf { it.isNotEmpty() }?.let { "$it: $c" } ?: c }.joinToString(" | "))
+                    append(" |\n")
+                }
+                append('\n')
+            }
+        }
+    }.trim()
+}
 
 object RichDoc {
     // ====================================================================================

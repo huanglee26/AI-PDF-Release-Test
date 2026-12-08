@@ -43,7 +43,8 @@ class Indexer(private val store: Store) {
                         runCatching { store.setLabels(id, SearchKit.labels(PdfNotes.outline(doc), n)) }
                     }
                     else -> {
-                        val sections = when (kind) { "epub" -> Formats.epubChapters(f); "docx" -> Formats.docxSections(f); else -> Formats.txtParts(f) }
+                        // Word and EPUB: the reader's sections, with each table row on one line with its column names
+                        val sections = when (kind) { "epub" -> Formats.epubIndex(f); "docx" -> Formats.docxIndex(f); else -> Formats.txtParts(f) }
                         store.addPages(id, sections.mapIndexed { k, s -> (k + 1) to TextUtil.chunk(s) })
                         store.markDone(id, sections.size)
                         runCatching { store.setLabels(id, sectionLabels(sections)) }

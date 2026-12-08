@@ -366,9 +366,14 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
     /** EPUB chapters / TXT parts: each one is a "page" in the index. */
     private fun indexText(id: Long, uri: Uri, kind: String, label: String, progress: (String) -> Unit) {
         progress(label)
+        // Word and EPUB: the same sections the reader shows, with each table row kept on one line with its column names
         val sections = when (kind) {
-            "epub" -> Formats.epubChapters(ctx, uri).map { Formats.htmlToText(it) }
-            "docx" -> Formats.docxSections(ctx, uri).map { it.toString() }
+            "epub" -> runCatching { Formats.epubChapterFiles(ctx, uri).map { (_, html) -> RichDoc.html(html, "").indexText() }.takeIf { it.isNotEmpty() }!! }
+                .getOrElse { Formats.epubChapters(ctx, uri).map { Formats.htmlToText(it) } }
+            "docx" -> runCatching {
+                val parts = Formats.zipFiles(ctx, uri) { it.startsWith("word/") && !it.startsWith("word/media/") }
+                RichDoc.docx { parts[it] }.map { it.indexText() }.takeIf { it.isNotEmpty() }!!
+            }.getOrElse { Formats.docxSections(ctx, uri).map { it.toString() } }
             else -> Formats.txtParts(ctx, uri)
         }
         val w = db.writableDatabase

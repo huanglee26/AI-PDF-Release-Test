@@ -97,7 +97,7 @@ class Llm(private val ctx: Context) {
         fun plans(style: String) = AnswerKit.plans(style)
         fun src(hits: List<Hit>) = hits.map { Src(it.book, Formats.unit(it.kind), it.page, it.text, Db.pediatric(it.book)) }
         fun prompt(q: String, hits: List<Hit>, prevQ: String?, prevA: String?, style: String, max: Int, figure: Int = -1, firstMax: Int = max,
-                   freedom: String = "strict", cap: Int? = null) = AnswerKit.prompt(q, src(hits), prevQ, prevA, style, max, figure, firstMax, freedom, cap)
+                   freedom: String = "strict", cap: Int? = null, calc: String = "") = AnswerKit.prompt(q, src(hits), prevQ, prevA, style, max, figure, firstMax, freedom, cap, calc)
         fun comparePrompt(q: String, hits: List<Hit>, max: Int) = AnswerKit.comparePrompt(q, src(hits), max)
         fun checkPrompt(q: String, hits: List<Hit>, draft: String, max: Int, firstMax: Int = max, freedom: String = "strict") =
             AnswerKit.checkPrompt(q, src(hits), draft, max, firstMax, freedom)

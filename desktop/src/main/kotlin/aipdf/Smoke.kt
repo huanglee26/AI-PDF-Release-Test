@@ -315,6 +315,10 @@ fun selfTest(args: List<String>) {
                 s.useFolder(dir.path)
                 Thread.sleep(500)
                 check("calculation check library read", waitFor("calc library", 400) { !s.busy && s.status.contains("up to date") }, s.status)
+                // first the AI alone (the app's own sums off), then with them on
+                for (mode in listOf(false, true)) {
+                s.changeCalc(mode)
+                val tag = if (mode) "with the app's sums" else "AI alone"
                 var ok = 0; var total = 0; var secs = 0L
                 CalcCheck.PROBES.forEachIndexed { i, p ->
                     repeat(runs) { r ->
@@ -324,12 +328,14 @@ fun selfTest(args: List<String>) {
                         val took = (System.currentTimeMillis() - t0) / 1000; secs += took
                         val good = a != null && CalcCheck.right(p, a.text)
                         total++; if (good) ok++
-                        println("CALC ${if (good) "RIGHT" else "WRONG"} q${i + 1} run ${r + 1} (${took}s): ${p.question}")
+                        println("CALC [$tag] ${if (good) "RIGHT" else "WRONG"} q${i + 1} run ${r + 1} (${took}s): ${p.question}")
                         if (!good) println("    ANSWER: " + (a?.text ?: "(none)").replace("\n", " ⏎ ").take(900))
                         if (!good) println("    SOURCES: " + (a?.sources?.joinToString(" || ") { it.text.replace("\n", " ⏎ ").take(400) } ?: ""))
                     }
                 }
-                println("CALC CHECK: $ok of $total right (${if (total > 0) ok * 100 / total else 0}%) · average ${if (total > 0) secs / total else 0}s per answer")
+                println("CALC CHECK ($tag): $ok of $total right (${if (total > 0) ok * 100 / total else 0}%) · average ${if (total > 0) secs / total else 0}s per answer")
+                }
+                s.changeCalc(true)
             }
             File(APP_DIR, "errors.log").takeIf { it.exists() }?.let { println("errors.log:\n" + it.readText().takeLast(3000)) }
 

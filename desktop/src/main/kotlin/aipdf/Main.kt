@@ -313,6 +313,10 @@ class AppState(private val scope: CoroutineScope) {
     private fun rerankFor(question: String): ((List<String>) -> FloatArray?)? =
         if (!rerankOn) null else Reranker.get(rerankDir, 2)?.let { r -> { ps: List<String> -> runCatching { r.score(question, ps) }.onFailure { ErrorLog.add("rerank", it) }.getOrNull() } }
 
+    /** Sums the app works out itself (maintenance fluids, mg/kg and mL/kg amounts), shown above the AI's answer. */
+    var calcOn by mutableStateOf(prefs.getBoolean("calc", true)); private set
+    fun changeCalc(on: Boolean) { calcOn = on; prefs.putBoolean("calc", on) }
+
     // ---------- notebooks ----------
     val notes: NoteStore get() = store
     /** The pen toolbar's choices, shared by books and notebooks. */
@@ -398,6 +402,8 @@ class AppState(private val scope: CoroutineScope) {
         busy = true; syncStop = false
         syncJob = scope.launch(background) {
             try {
+                // v1.5.1 reads tables in Word and EPUB books row by row: read those books again, once
+                if (prefs.getInt("textv", 1) < 2) { store.rereadText(); prefs.putInt("textv", 2) }
                 indexer.sync(File(f), { syncStop }) { status = it; books = store.books() }
                 prepareMeaning { syncStop }
                 if (!syncStop) prepareRerank()
@@ -623,10 +629,13 @@ class AppState(private val scope: CoroutineScope) {
                         val firstMax = if (discuss) max * 2 else max
                         val temp = when (freedom) { "open" -> 0.5; "balanced" -> 0.35; else -> 0.25 }
                         val texts = hits.map { it.text }
-                        val live = AnswerKit.LiveFix(texts, question)
+                        // sums the app works out itself (maintenance fluids, per-kg amounts from the sources)
+                        val calcLines = if (calcOn && !compare) runCatching { Calc.work(question, texts) }.getOrDefault(emptyList()) else emptyList()
+                        val calcText = Calc.block(calcLines)
+                        val live = AnswerKit.LiveFix(texts, question, calcText)
                         fun prompt(withFigure: Boolean) = if (compare) AnswerKit.comparePrompt(question, srcs(hits), max)
                             else AnswerKit.prompt(question, srcs(hits), prevQ, prevA, st, max, if (withFigure) reply.figure else -1, firstMax, freedom,
-                                if (withFigure) 3800 else 5400)
+                                if (withFigure) 3800 else 5400, Calc.forAi(calcLines))
                         var raw = ""
                         val show: (String) -> Unit = { t ->
                             raw = t
@@ -682,8 +691,9 @@ class AppState(private val scope: CoroutineScope) {
                                 maxChars = reply.text.length + 800) { redone = it } }
                             if (redone.trim().length >= reply.text.length * 0.4 && MathCheck.errors(redone).size < wrong.size) reply.text = redone.trim()
                         }
-                        reply.text = AnswerKit.guard(AnswerKit.tidy(reply.text), texts, question)
+                        reply.text = AnswerKit.guard(AnswerKit.tidy(reply.text), texts, question, extra = calcText)
                         if (reply.text.trim().startsWith("Not found", true)) reply.text = reply.text.trim() + "\n\nThe closest passages are listed below. Click one to check it yourself."
+                        if (calcText.isNotEmpty()) reply.text = calcText + "\n\n" + reply.text
                         reply.status = ""
                         if (!reply.text.startsWith("Not found")) runCatching {
                             var f = ""

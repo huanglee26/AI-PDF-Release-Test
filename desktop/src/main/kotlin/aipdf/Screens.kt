@@ -177,6 +177,14 @@ fun AnswerSettings(s: AppState) {
         }
         Switch(s.rerankOn, { s.changeRerank(it) })
     }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Work out doses and fluids in the app")
+            Text("For a question with a weight, the app does the sum itself (maintenance fluids, mg/kg and mL/kg from your books) " +
+                "and shows it above the AI's answer.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(s.calcOn, { s.changeCalc(it) })
+    }
     var checkOpen by remember { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {

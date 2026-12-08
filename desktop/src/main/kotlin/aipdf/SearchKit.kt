@@ -184,7 +184,7 @@ object SearchKit {
      */
     fun trim(text: String, terms: List<String>, max: Int = 1000): String {
         if (text.length <= max * 1.3) return text
-        val tableLike = Regex("(\\|.*){3,}|\\t.*\\t").findAll(text).count() >= 3
+        val tableLike = text.lines().count { it.trimStart().startsWith("| ") } >= 2 || Regex("(\\|.*){3,}|\\t.*\\t").findAll(text).count() >= 3
         if (tableLike) return text.take(2400)
         val stems = terms.filter { it.length >= 3 }.map { stem(it) }.distinct()
         if (stems.isEmpty()) return text.take(max)

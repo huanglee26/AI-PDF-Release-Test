@@ -86,13 +86,21 @@ Rules:
     fun plans(style: String) = style == "detailed" || style == "notes"
 
     /** The sources for the prompt, with a total size cap so long questions can't overload the model. */
+    /** How tables reach the AI (see RichSection.indexText). */
+    const val TABLE_ROWS = "Tables in the sources are written one row per line: | Column: value | Column: value |. " +
+        "Take the numbers for a patient only from the row whose range fits them (for example the >20 kg row for 36 kg), and keep each number with its own column."
+
+    private fun isTable(t: String) = t.lines().count { it.trimStart().startsWith("| ") } >= 2
+
     private fun sources(q: String, hits: List<Src>, max: Int, firstMax: Int = max, cap: Int? = null) = buildString {
         val words = SearchKit.words(q)
         append("SOURCES:\n")
         // total text is capped: more passages means shorter ones (see Settings → Passages per answer)
         var budget = cap ?: (max * maxOf(5, hits.size) + (firstMax - max))
         hits.forEachIndexed { i, h ->
-            val room = minOf(if (i == 0) firstMax else max, budget)
+            // a table is never cut: half a table gives wrong numbers
+            val table = isTable(h.text)
+            val room = if (table) maxOf(minOf(if (i == 0) firstMax else max, budget), minOf(h.text.length, 2400)) else minOf(if (i == 0) firstMax else max, budget)
             if (room < 150) return@forEachIndexed
             // a long page: the part around the question's words, not just its start
             val text = (if (h.text.length > room) SearchKit.trim(h.text, words, room) else h.text).take(room)
@@ -102,14 +110,20 @@ Rules:
         }
     }
 
-    fun prompt(q: String, hits: List<Src>, prevQ: String?, prevA: String?, style: String, max: Int, figure: Int = -1, firstMax: Int = max,
-               freedom: String = "strict", cap: Int? = null) = buildString {
+    fun prompt(q0: String, hits: List<Src>, prevQ: String?, prevA: String?, style: String, max: Int, figure: Int = -1, firstMax: Int = max,
+               freedom: String = "strict", cap: Int? = null, calc: String = "") = buildString {
+        // "36kg" → "36 kg": small models misread numbers stuck to units
+        val q = Calc.spaced(q0)
         append(RULES).append("\n").append(freedomRule(freedom)).append("\n").append(styleRule(style)).append("\n\n")
         if (figure >= 0) append("The attached image is the page of source [${figure + 1}]. Use it to follow flowcharts, boxes, arrows, tables and figures " +
             "(for a flowchart, give the steps in order with their Yes/No branches). Numbers must still match the sources.\n\n")
         if (plans(style)) append("First write NOTES: and, in a few short lines, list which source answers which part of the question. " +
             "Then write ANSWER: followed by the answer for the reader.\n\n")
-        if (q.any { it.isDigit() }) { append(CALC).append("\n"); givenValues(q)?.let { append(it).append("\n") }; append("\n") }
+        if (q.any { it.isDigit() }) {
+            append(CALC).append("\n").append(TABLE_ROWS).append("\n"); givenValues(q)?.let { append(it).append("\n") }
+            if (calc.isNotBlank()) append(calc).append("\n")
+            append("\n")
+        }
         if (prevQ != null && prevA != null)
             append("EARLIER IN THIS CHAT (only to understand the question, not a source):\nQ: $prevQ\nA: ${prevA.take(500)}\n\n")
         append(sources(q, hits, max, firstMax, cap))
@@ -214,7 +228,7 @@ Rules:
     private val UNITS = setOf("mg", "mcg", "µg", "g", "kg", "ml", "l", "dl", "mmol", "meq", "iu", "u", "units", "unit", "%", "mmhg", "mm", "cm", "h", "hr", "min")
     private val NUM_UNIT = Regex("(?<![\\d./])(\\d+(?:\\.\\d+)?(?:/\\d+(?:\\.\\d+)?)?)(?![\\d])(?!\\.\\d)(\\s*(?:%|[A-Za-zµ][A-Za-zµ/]*))?")
 
-    fun guard(answer0: String, sources: List<String>, question: String = "", whole: Boolean = true): String {
+    fun guard(answer0: String, sources: List<String>, question: String = "", whole: Boolean = true, extra: String = ""): String {
         fun norm(s: String) = s.replace(Regex("[\u2013\u2014\u2212]"), "-").replace(Regex("(?<=\\d),(?=\\d{3})"), "").replace('\u00A0', ' ')
         // the arithmetic in the answer is redone in code first; its results (and the question's own values) count as checked
         // checked once already (while it was written): take off the old notes so they aren't added twice
@@ -223,7 +237,8 @@ Rules:
         val (answer, results) = MathCheck.fix(delatex(clean))
         val given = NUM_UNIT.findAll(norm(question)).map { it.groupValues[1] }.toSet()
         val texts = sources.map { norm(it) }
-        val all = texts.joinToString(" ") + " " + (given + results + MathCheck.CONSTANTS).joinToString(" ")
+        // also the app's own calculation (Calc), whose numbers are right by construction
+        val all = texts.joinToString(" ") + " " + (given + results + MathCheck.CONSTANTS).joinToString(" ") + " " + norm(extra)
         var flagged = false
         val fixed = answer.replace(Regex("\\[(\\d+(?:\\s*,\\s*\\d+)*)\\]")) { m ->
             val ok = m.groupValues[1].split(',').mapNotNull { it.trim().toIntOrNull() }.filter { it in 1..sources.size }
@@ -234,19 +249,7 @@ Rules:
                 .mapNotNull { it.trim().toIntOrNull() }.filter { it in 1..sources.size }.toSet()
             val src = if (cited.isEmpty()) all else cited.joinToString(" ") { texts[it - 1] }
             val body = line.replace(Regex("\\[[\\d,\\s]+\\]"), "").replace(Regex("\\(working this out gives [^)]*\\)"), "")
-            val calcLine = Regex("[=≈×÷]").containsMatchIn(body)
             fun has(src: String, n: String) = Regex("(?<![\\d./])${Regex.escape(n)}(?![\\d])(?!\\.\\d)(?!/\\d)").containsMatchIn(src)
-            fun lev(a: String, b: String): Int {
-                val d = IntArray(b.length + 1) { it }
-                for (i in 1..a.length) {
-                    var prev = d[0]; d[0] = i
-                    for (j in 1..b.length) { val t = d[j]; d[j] = minOf(d[j] + 1, d[j - 1] + 1, prev + if (a[i - 1] == b[j - 1]) 0 else 1); prev = t }
-                }
-                return d[b.length]
-            }
-            // the model stutters on digits ("4111%" for "41%", "8775" for "875"): compare with repeats squashed
-            fun squash(x: String) = x.replace(Regex("(\\d)\\1+"), "$1")
-            val repair = HashMap<String, String>()
             val bad = LinkedHashSet<String>()
             // every number (also ratios like 875/125), with the unit after it: a dose is checked even if it's one digit
             NUM_UNIT.findAll(body).forEach { m ->
@@ -254,23 +257,14 @@ Rules:
                 val unit = Regex("[A-Za-zµ%]+").find(m.groupValues[2])?.value?.lowercase()
                 val dose = unit != null && unit in UNITS
                 if ((n.length == 1 && !dose) || has(src, n) || has(all, n)) return@forEach
-                // a step of a calculation is only marked, never changed: its numbers may be the patient's, not the book's
-                if (calcLine) { bad += n; return@forEach }
-                // the model slipped on a digit ("8775/125 mg" for the book's "875/125 mg", "1.1" for "11.1"):
-                // use the book's number when exactly one number in the sources is that close (and has the same unit)
-                val near = NUM_UNIT.findAll(texts.joinToString(" ")).map { it.groupValues[1] to Regex("[A-Za-zµ%]+").find(it.groupValues[2])?.value?.lowercase() }
-                    .filter { (c, _) -> c != n && c.length >= 2 && (lev(n, c) <= 1 || squash(n) == squash(c) || (c.length >= 3 && (n.startsWith(c) || n.endsWith(c) || c.startsWith(n) || c.endsWith(n)))) }
-                    .toList()
-                val sameUnit = if (unit != null) near.filter { it.second != null && (it.second!!.startsWith(unit) || unit.startsWith(it.second!!)) } else near
-                val fits = sameUnit.map { it.first }.distinct()
-                if (fits.size == 1 && (unit != null || n.length >= 3)) repair[n] = fits[0] else bad += n
+                // never changed, only marked: a "near" book number may belong to another row or another patient
+                bad += n
             }
             var out = line
-            repair.forEach { (n, r) -> out = out.replace(Regex("(?<![\\d./])${Regex.escape(n)}(?![\\d])(?!\\.\\d)(?!/\\d)"), r) }
             if (bad.isNotEmpty()) flagged = true
             // mark the number itself, so it's clear which one to check
             out = bad.fold(out) { acc, n -> acc.replace(Regex("(?<![\\d./])${Regex.escape(n)}(?![\\d])(?!\\.\\d)(?!/\\d)(?!\\s*\\**⚠)"), "$n⚠️") }
-            if (repair.isEmpty() && bad.isEmpty()) raw else out
+            if (bad.isEmpty()) raw else out
         }
         // the answer should be about the patient asked about: warn if a weight or age from the question is missing
         val missing = if (!whole || fixed.trimStart().startsWith("Not found", true)) emptyList() else
@@ -286,13 +280,13 @@ Rules:
      * Numbers are checked against the books line by line while the answer is written, so a slipped digit
      * is fixed on screen within a line instead of at the very end. Keep one [LiveFix] per answer.
      */
-    class LiveFix(private val sources: List<String>, private val question: String = "") {
+    class LiveFix(private val sources: List<String>, private val question: String = "", private val extra: String = "") {
         private val lineFix = HashMap<String, String>()
         fun apply(t: String): String {
             val cut = t.lastIndexOf('\n')
             if (cut < 0) return t
             val done = t.substring(0, cut).lines().joinToString("\n") { l ->
-                if (l.none { it.isDigit() }) l else lineFix.getOrPut(l) { runCatching { guard(l, sources, question, whole = false).substringBefore("\n\n_⚠️") }.getOrDefault(l) }
+                if (l.none { it.isDigit() }) l else lineFix.getOrPut(l) { runCatching { guard(l, sources, question, whole = false, extra = extra).substringBefore("\n\n_⚠️") }.getOrDefault(l) }
             }
             return done + t.substring(cut)
         }

@@ -175,6 +175,9 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 14), NoteStor
         }) to 1
     }
 
+    /** Word and EPUB books are read again (once, after an update that reads them better). */
+    fun rereadText() = writableDatabase.execSQL("UPDATE files SET done=0 WHERE kind IN ('docx','epub')")
+
     /** uri → (modified, size, finished) for every book (finished includes books that couldn't be read). */
     fun fileStates(): Map<String, Triple<Long, Long, Boolean>> = readableDatabase.rawQuery("SELECT uri, modified, size, done FROM files", null).use { c ->
         buildMap { while (c.moveToNext()) put(c.getString(0), Triple(c.getLong(1), c.getLong(2), c.getInt(3) == 1)) }

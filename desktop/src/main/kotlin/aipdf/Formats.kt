@@ -43,6 +43,11 @@ object Formats {
      */
     fun docxSections(f: File): List<String> = docxRich(f).map { it.text }
 
+    /** The text to search and give the AI: tables row by row (see [RichSection.indexText]). */
+    fun docxIndex(f: File): List<String> = runCatching { docxRich(f).map { it.indexText() }.takeIf { it.isNotEmpty() }!! }.getOrElse { docxSections(f) }
+    fun epubIndex(f: File): List<String> = runCatching { epubChapterFiles(f).map { (dir, html) -> RichDoc.html(html, dir).indexText() }.takeIf { it.isNotEmpty() }!! }
+        .getOrElse { epubChapters(f) }
+
     /** The Word file with its layout: headings, lists, tables, pictures. */
     fun docxRich(f: File): List<RichSection> = ZipFile(f).use { z ->
         RichDoc.docx { name -> if (name.startsWith("word/media/")) null else z.getEntry(name)?.let { e -> z.getInputStream(e).use { it.readBytes() } } }
