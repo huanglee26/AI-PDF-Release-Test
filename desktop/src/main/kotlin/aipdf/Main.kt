@@ -178,6 +178,17 @@ class AppState(private val scope: CoroutineScope) {
     fun lastPage(id: Long) = prefs.getInt("page_$id", 1)
     fun saveLastPage(id: Long, p: Int) = prefs.putInt("page_$id", p)
     fun findInBook(id: Long, q: String) = runCatching { store.findInBook(id, q) }.getOrDefault(emptyList())
+    // your notes in books
+    fun annots(id: Long) = runCatching { store.annots(id) }.getOrDefault(emptyList())
+    fun addAnnot(a: Annot) = store.addAnnot(a)
+    fun deleteAnnot(id: Long) = store.deleteAnnot(id)
+    fun updateNote(id: Long, note: String) = store.updateNote(id, note)
+    fun bookmarks(id: Long) = runCatching { store.bookmarks(id) }.getOrDefault(emptyList())
+    fun addBookmark(id: Long, page: Int, title: String) = store.addBookmark(id, page, title)
+    fun deleteBookmark(id: Long) = store.deleteBookmark(id)
+    fun chapters(id: Long) = runCatching { store.chapters(id) }.getOrDefault(emptyList())
+    fun addChapter(id: Long, page: Int, title: String) = store.addChapter(id, page, title)
+    fun deleteChapter(id: Long) = store.deleteChapter(id)
     fun toggleNight() { night = !night; prefs.putBoolean("night", night) }
     fun setThemeMode(t: String) { theme = t; prefs.put("theme", t) }
     fun setAnswerStyle(v: String) { style = v; prefs.put("style", v) }
@@ -873,11 +884,11 @@ fun App(s: AppState) {
                     Box(Modifier.weight(1f).fillMaxHeight()) {
                         val r = reading
                         when {
-                            r != null -> Reader(s, r) {
+                            r != null -> Reader(s, r, onClose = {
                                 reading = null
                                 // came from a quiz's source page: back to that quiz
                                 s.studyReturn?.let { id -> s.studyReturn = null; if (s.decks.any { it.id == id }) s.studyOpen = id }
-                            }
+                            }, onAsk = { q -> reading = null; tab = 0; s.newChat(); s.ask(q) })
                             tab == 0 -> AskScreen(s, open)
                             tab == 1 -> LibraryScreen(s) { reading = ReadReq(it, null, emptyList(), null) }
                             tab == 2 -> SavedScreen(s, open)

@@ -72,7 +72,7 @@ private object Pictures {
 }
 
 /** The section's text with the book's formatting (and search marks) as Compose styles. */
-fun richText(sec: RichSection, page: Int, terms: List<String>, mark: Color): AnnotatedString = buildAnnotatedString {
+fun richText(sec: RichSection, page: Int, terms: List<String>, mark: Color, highlights: List<IntRange> = emptyList()): AnnotatedString = buildAnnotatedString {
     append(sec.text)
     val n = sec.text.length
     fun style(s: SpanStyle, a: Int, b: Int) { val x = a.coerceIn(0, n); val y = b.coerceIn(0, n); if (y > x) addStyle(s, x, y) }
@@ -100,6 +100,8 @@ fun richText(sec: RichSection, page: Int, terms: List<String>, mark: Color): Ann
             is RichBlock.Table -> b.rows.forEach { r -> r.cells.forEach { c -> c.paras.forEach(::heading) } }
         }
     }
+    // your highlights, then search words
+    highlights.forEach { r -> style(SpanStyle(background = Color(0x77FFD600)), r.first, r.last + 1) }
     if (terms.isNotEmpty()) Regex("[A-Za-z0-9]+").findAll(sec.text).forEach { w ->
         if (terms.any { TextUtil.matches(w.value, it) }) style(SpanStyle(background = mark), w.range.first, w.range.last + 1)
     }
@@ -191,7 +193,7 @@ private fun Picture(img: RichImage, zip: ZipFile, maxW: Int) {
  * [onSelect] gets selections as positions in the section's text.
  */
 @Composable
-fun RichSectionView(sec: RichSection, text: AnnotatedString, page: Int, fg: Int, zip: ZipFile, width: Dp,
+fun RichSectionView(sec: RichSection, text: AnnotatedString, page: Int, fg: Int, zip: ZipFile?, width: Dp,
                     onSelect: (Int, Int) -> Unit = { _, _ -> }) {
     val line = Color(RichColors.mix(page, RichColors.ink(page), 0.3f))
     val maxPx = (width.value * 1.5f).toInt().coerceAtLeast(400)
@@ -201,7 +203,7 @@ fun RichSectionView(sec: RichSection, text: AnnotatedString, page: Int, fg: Int,
                 is RichBlock.Para -> {
                     if (bl.end > bl.start) ParaView(bl, text, fg, 16f, onSelect)
                     else if (bl.images.isEmpty()) Spacer(Modifier.height(8.dp))
-                    bl.images.forEach { im -> Picture(im, zip, maxPx) }
+                    if (zip != null) bl.images.forEach { im -> Picture(im, zip, maxPx) }
                 }
                 is RichBlock.Table -> RichTable(bl, text, page, fg, zip, line, maxPx, onSelect)
             }
@@ -225,7 +227,7 @@ private fun ParaView(p: RichBlock.Para, text: AnnotatedString, fg: Int, fs: Floa
 private fun RichBlock.Para.copyNoIndent() = RichBlock.Para(start, end, heading, marker, 0, align, back, quote, images)
 
 @Composable
-private fun RichTable(t: RichBlock.Table, text: AnnotatedString, page: Int, fg: Int, zip: ZipFile, line: Color, maxPx: Int,
+private fun RichTable(t: RichBlock.Table, text: AnnotatedString, page: Int, fg: Int, zip: ZipFile?, line: Color, maxPx: Int,
                       onSelect: (Int, Int) -> Unit) {
     val cols = t.rows.maxOfOrNull { r -> r.cells.sumOf { it.span } } ?: 1
     val weights = if (t.widths.size == cols) t.widths else List(cols) { 1f / cols }
@@ -256,7 +258,7 @@ private fun RichTable(t: RichBlock.Table, text: AnnotatedString, page: Int, fg: 
                                             listOf(Triple(p.start, p.end, p.copyNoIndent())), onSelect, Modifier.weight(1f))
                                     }
                                 }
-                                p.images.forEach { im -> Picture(im, zip, maxPx / 2) }
+                                if (zip != null) p.images.forEach { im -> Picture(im, zip, maxPx / 2) }
                             }
                         }
                     }

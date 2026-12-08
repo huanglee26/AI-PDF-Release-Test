@@ -85,6 +85,18 @@ fun selfTest(args: List<String>) {
         check("find in book", s.findInBook(b.id, "mitochondria").any { it.first == 2 }, s.findInBook(b.id, "mitochondria").map { it.first })
         val img = runCatching { Formats.openPdf(File(b.path)).use { Formats.renderPage(it, 0, 1f, listOf("chlorophyll")) } }
         check("PDF page renders", img.getOrNull()?.let { it.width > 100 } == true, img.exceptionOrNull()?.message)
+        // marks on a PDF page: text under a highlighted area, and a copy of the book with the marks drawn in
+        val under = runCatching { Formats.openPdf(File(b.path)).use { PdfNotes.textIn(it, 1, androidx.compose.ui.geometry.Rect(0.05f, 0.05f, 0.95f, 0.2f)) } }
+        check("text under a highlight", under.getOrNull()?.contains("Chlorophyll") == true, under.getOrNull() ?: under.exceptionOrNull()?.message)
+        val marks = listOf(
+            Annot(1, b.id, 1, "ink", Ink.encode("pen", 0.004f, listOf(androidx.compose.ui.geometry.Offset(0.1f, 0.1f), androidx.compose.ui.geometry.Offset(0.5f, 0.2f))), "", "", Ink.COLORS[1]),
+            Annot(2, b.id, 1, "ink", Ink.encode("hl", 0.02f, listOf(androidx.compose.ui.geometry.Offset(0.1f, 0.3f), androidx.compose.ui.geometry.Offset(0.6f, 0.3f))), "", "", Ink.HIGHLIGHT),
+            Annot(3, b.id, 2, "rect", Ink.rectJson(androidx.compose.ui.geometry.Rect(0.1f, 0.1f, 0.6f, 0.15f)), "Mitochondria", "remember this", Ink.HIGHLIGHT))
+        val out = File(work, "with-notes.pdf")
+        val ex = runCatching { PdfNotes.export(File(b.path), out, marks) }
+        check("copy with my notes", ex.getOrNull() == 2 && out.length() > File(b.path).length() &&
+            Formats.openPdf(out).use { d -> d.getPage(1).annotations.any { it.contents == "remember this" } }, ex.exceptionOrNull()?.message)
+        check("contents list read", runCatching { Formats.openPdf(File(b.path)).use { PdfNotes.outline(it) } }.isSuccess)
     }
 
     // ---- Word and EPUB keep their layout: headings, lists, tables, pictures ----
