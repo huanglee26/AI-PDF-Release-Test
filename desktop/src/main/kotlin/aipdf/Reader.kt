@@ -254,7 +254,8 @@ private fun ReaderBody(s: AppState, req: ReadReq, doc: Doc, onClose: () -> Unit,
         Row(Modifier.weight(1f).fillMaxWidth()) {
             BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
                 val pageW = 820.dp * zoom
-                val colW = maxOf(maxWidth, pageW + 32.dp)
+                // PDF pages can be zoomed wider than the window (scroll sideways); text books always fit it
+                val colW = if (doc is PdfDoc) maxOf(maxWidth, pageW + 32.dp) else maxWidth
                 val textW = minOf(pageW, 820.dp, (maxWidth - 24.dp).coerceAtLeast(320.dp))
                 Box(Modifier.fillMaxHeight().horizontalScroll(rememberScrollState())) {
                     LazyColumn(Modifier.width(colW).fillMaxHeight(), state = list, horizontalAlignment = Alignment.CenterHorizontally,
