@@ -23,6 +23,7 @@ Each step is built, tested on a real phone and PC, and released before the next 
 ## v1.3 — Word and EPUB layout, Windows catches up (this release)
 - Word and EPUB books show as written: headings, bold and colour, bullet and numbered lists, tables and pictures (click or tap a picture to enlarge)
 - Windows now has what the phone has: chat history, saved answers, quizzes and flashcards, highlights and notes, pen and highlighter on PDF pages, bookmarks, contents with your own chapters, choosing books, comparing books, AI freedom, the number checks, and saving a PDF copy with your notes
+- Calculations: give a weight or age and the AI applies the book's formula and shows its working step by step; the app redoes every sum itself and corrects a wrong one, and warns if an answer isn't about the value you gave
 - The phone and the PC now share the same code for answers, quizzes and Word/EPUB layout, so they stay alike
 
 ## v1.2.3 — Fixes

@@ -474,7 +474,7 @@ class AppState(private val scope: CoroutineScope) {
                         val firstMax = if (discuss) max * 2 else max
                         val temp = when (freedom) { "open" -> 0.5; "balanced" -> 0.35; else -> 0.25 }
                         val texts = hits.map { it.text }
-                        val live = AnswerKit.LiveFix(texts)
+                        val live = AnswerKit.LiveFix(texts, question)
                         fun prompt(withFigure: Boolean) = if (compare) AnswerKit.comparePrompt(question, srcs(hits), max)
                             else AnswerKit.prompt(question, srcs(hits), prevQ, prevA, st, max, if (withFigure) reply.figure else -1, firstMax, freedom,
                                 if (withFigure) 3800 else 5400)
@@ -524,7 +524,7 @@ class AppState(private val scope: CoroutineScope) {
                                 temp = 0.3, maxChars = draft.length + 600) { checked = it } }
                             if (checked.trim().length >= draft.length * 0.4) reply.text = checked.trim()
                         }
-                        reply.text = AnswerKit.guard(AnswerKit.tidy(reply.text), texts)
+                        reply.text = AnswerKit.guard(AnswerKit.tidy(reply.text), texts, question)
                         if (reply.text.trim().startsWith("Not found", true)) reply.text = reply.text.trim() + "\n\nThe closest passages are listed below. Click one to check it yourself."
                         reply.status = ""
                         if (!reply.text.startsWith("Not found")) runCatching {

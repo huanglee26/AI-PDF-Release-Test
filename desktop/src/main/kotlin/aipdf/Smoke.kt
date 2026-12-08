@@ -58,7 +58,11 @@ fun selfTest(args: List<String>) {
         z.putNextEntry(ZipEntry("[Content_Types].xml")); z.write("<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"/>".toByteArray())
         z.putNextEntry(ZipEntry("word/document.xml")); z.write(("<?xml version=\"1.0\"?><w:document xmlns:w=\"w\"><w:body>" +
             "<w:p><w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr><w:r><w:t>The Silk Road</w:t></w:r></w:p>" +
-            "<w:p><w:r><w:t>Merchants carried silk, spices and paper between China and Rome.</w:t></w:r></w:p></w:body></w:document>").toByteArray())
+            "<w:p><w:r><w:t>Merchants carried silk, spices and paper between China and Rome.</w:t></w:r></w:p>" +
+            "<w:p><w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr><w:r><w:t>Maintenance fluids in children</w:t></w:r></w:p>" +
+            "<w:p><w:r><w:t>Holliday-Segar method for maintenance fluids: 100 mL/kg/day for the first 10 kg, 50 mL/kg/day for the next 10 kg, " +
+            "and 20 mL/kg/day for each kg over 20 kg. The 4-2-1 rule gives the hourly rate: 4 mL/kg/h for the first 10 kg, " +
+            "2 mL/kg/h for the next 10 kg, and 1 mL/kg/h for each kg above 20 kg.</w:t></w:r></w:p></w:body></w:document>").toByteArray())
     }
     ZipOutputStream(File(books, "Ocean.epub").outputStream()).use { z ->
         fun put(n: String, s: String) { z.putNextEntry(ZipEntry(n)); z.write(s.toByteArray()) }
@@ -202,6 +206,13 @@ fun selfTest(args: List<String>) {
             println("ANSWER (${(System.currentTimeMillis() - t0) / 1000}s):\n${a?.text}\n")
             check("AI answers from the book", a != null && a.text.contains("875") && !a.text.startsWith("Error") && !a.text.contains("stopped with an error"), a?.text?.take(300))
             // a question that shows a page picture: the AI looks at it (or answers from the text if it can't)
+            // a calculation from the book's formula, for the weight asked about
+            s.newChat()
+            val calc = ask("maintenance fluids for a 36 kg child", 1500)
+            println("CALC ANSWER:\n${calc?.text}\n")
+            check("calculation answer uses the weight asked about", calc != null && calc.text.contains("36") && !calc.text.contains("doesn't use the value you gave"), calc?.text?.take(300))
+            println("CALC RESULT: " + (if (calc != null && (calc.text.contains("1820") || calc.text.contains("1,820") || calc.text.contains("76"))) "right total" else "no right total"))
+            s.newChat()
             val f = ask("Explain the figure about chlorophyll", 1200)
             println("FIGURE ANSWER:\n${f?.text}\n")
             check("AI answers with a figure", f != null && f.figure >= 0 && f.text.isNotBlank() && !f.text.contains("stopped with an error"), f?.text?.take(300))

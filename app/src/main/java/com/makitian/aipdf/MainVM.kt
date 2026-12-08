@@ -758,7 +758,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                             val cut = t.lastIndexOf('\n')
                             if (cut < 0) return t
                             val done = t.substring(0, cut).lines().joinToString("\n") { l ->
-                                if (l.none { it.isDigit() }) l else lineFix.getOrPut(l) { runCatching { guard(l, hits).substringBefore("\n\n_⚠️") }.getOrDefault(l) }
+                                if (l.none { it.isDigit() }) l else lineFix.getOrPut(l) { runCatching { guard(l, hits, question, whole = false).substringBefore("\n\n_⚠️") }.getOrDefault(l) }
                             }
                             return done + t.substring(cut)
                         }
@@ -804,7 +804,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                                 maxChars = draft.length + 600) { checked = it } }
                             if (checked.trim().length >= draft.length * 0.4) reply.text = checked.trim()
                         }
-                        reply.text = guard(Db.tidy(reply.text), hits)
+                        reply.text = guard(Db.tidy(reply.text), hits, question)
                         if (reply.text.trim().startsWith("Not found", true))
                             reply.text = reply.text.trim() + "\n\nThe closest passages are linked below. Tap a source to check them yourself."
                         reply.status = ""
@@ -855,7 +855,8 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
     }
 
     /** Number and citation check (shared with the PC app: AnswerKit.guard). */
-    private fun guard(answer: String, hits: List<Hit>): String = AnswerKit.guard(answer, hits.map { it.text })
+    private fun guard(answer: String, hits: List<Hit>, question: String = "", whole: Boolean = true): String =
+        AnswerKit.guard(answer, hits.map { it.text }, question, whole)
 
     override fun onCleared() { llm.close() }
 }

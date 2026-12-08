@@ -31,11 +31,11 @@ Rules:
 - Answer the question directly first, in 1 to 2 sentences. Then combine what ALL the relevant sources say into one answer; do not just list what each source mentions.
 - Each source starts with its book section in [square brackets], e.g. [Roseola › Treatment]. A passage is about its section's topic even when it doesn't repeat the name.
 - Put the source number in square brackets after each point or sentence, like [2]. Cite once per point, not after every phrase.
-- Never invent numbers, doses or units: every number must come from the sources.
+- Never invent numbers, doses or units: every number must come from the sources, from the QUESTION (such as the patient's weight or age), or from a calculation you show.
 - Say that something is not covered only if no source addresses it. Never say the sources don't cover a topic when they give relevant information.
 - Sources marked PEDIATRIC are about children: say so when you give their doses or values.
 - If something is not in the sources, say so plainly.
-- Copy numbers, doses, units, formulas and names exactly as written. Write everything else in your own clear words, in complete sentences with correct grammar.
+- Copy numbers, doses, units, formulas and names exactly as written (use the values in the QUESTION exactly as given). Write everything else in your own clear words, in complete sentences with correct grammar.
 - Write the books' short forms in full words (e.g. childn → children, overwt → overweight, w/ → with, pts → patients, yr → years).
 - Books often name things differently from the question. If the sources describe the steps of a process, a flowchart, boxes (Box A, Box B...) or a recommended approach, that IS the algorithm or procedure asked for: present it as numbered steps, with "If yes →" / "If no →" branches where the source has them.
 - If the sources only partly answer the question, answer that part and say what is missing. If none of the sources is relevant, reply only: Not found in your library.
@@ -57,6 +57,13 @@ Rules:
         "simple" -> "STYLE: Explain simply, as to a first-year student, under 220 words. Main idea first, short sentences, and explain any technical term in plain words. Never repeat a point."
         else -> "STYLE: Start with a one-sentence direct answer. Then explain the key points as a list of at most 6 bullet points, each a full sentence, under 320 words in total. Never repeat a point. Only if part of the question is not covered, say so in one short line at the end."
     } + " " + SHAPE
+
+    /** When the question gives values (a weight, an age…), the AI applies the book's formula and shows its working. */
+    private const val CALC = "CALCULATION: The QUESTION gives values (such as a weight, age or dose). If a source gives a formula, rule or per-kg amount for this, apply it to those values:\n" +
+        "- Write a short section \"### Working\" with one step per line, each as an equation with units, for example: \"First 10 kg × 100 mL/kg = 1000 mL\". " +
+        "Use only + − × ÷, the source's numbers and the question's values, exactly as given; do not change the question's values.\n" +
+        "- Then give the result in bold with its unit and cite the source of the formula, for example: **Total: 1820 mL/day (about 76 mL/hour)** [1].\n" +
+        "- If no source gives a formula for it, say so instead of calculating."
 
     /** Match the answer's shape to what was asked. */
     private const val SHAPE = "FORMAT: If the question asks for criteria, steps, causes or a list, use a numbered list. " +
@@ -90,6 +97,7 @@ Rules:
             "(for a flowchart, give the steps in order with their Yes/No branches). Numbers must still match the sources.\n\n")
         if (plans(style)) append("First write NOTES: and, in a few short lines, list which source answers which part of the question. " +
             "Then write ANSWER: followed by the answer for the reader.\n\n")
+        if (q.any { it.isDigit() }) append(CALC).append("\n\n")
         if (prevQ != null && prevA != null)
             append("EARLIER IN THIS CHAT (only to understand the question, not a source):\nQ: $prevQ\nA: ${prevA.take(500)}\n\n")
         append(sources(hits, max, firstMax, cap))
@@ -110,7 +118,9 @@ Rules:
             "but remove numbers or doses from them that the sources don't give. Check everything else as below.\n")
         append("Rewrite the draft so that every statement is supported by the sources: remove or correct anything that is not, ")
         append("keep the [n] citations pointing to the right source, keep all numbers exactly as in the sources, fix grammar, ")
-        append("and keep the same Markdown format and length. Output only the corrected answer.\n\n")
+        append("and keep the same Markdown format and length. ")
+        append("Keep any ### Working section: check that each step uses the source's formula and the QUESTION's values exactly, and keep every step. ")
+        append("Output only the corrected answer.\n\n")
         append(sources(hits, max, firstMax))
         append("QUESTION: $q\n\nDRAFT:\n$draft")
     }
@@ -162,10 +172,13 @@ Rules:
     private val UNITS = setOf("mg", "mcg", "µg", "g", "kg", "ml", "l", "dl", "mmol", "meq", "iu", "u", "units", "unit", "%", "mmhg", "mm", "cm", "h", "hr", "min")
     private val NUM_UNIT = Regex("(?<![\\d./])(\\d+(?:\\.\\d+)?(?:/\\d+(?:\\.\\d+)?)?)(?![\\d])(?!\\.\\d)(\\s*(?:%|[A-Za-zµ][A-Za-zµ/]*))?")
 
-    fun guard(answer: String, sources: List<String>): String {
+    fun guard(answer0: String, sources: List<String>, question: String = "", whole: Boolean = true): String {
         fun norm(s: String) = s.replace(Regex("[\u2013\u2014\u2212]"), "-").replace(Regex("(?<=\\d),(?=\\d{3})"), "").replace('\u00A0', ' ')
+        // the arithmetic in the answer is redone in code first; its results (and the question's own values) count as checked
+        val (answer, results) = MathCheck.fix(answer0)
+        val given = NUM_UNIT.findAll(norm(question)).map { it.groupValues[1] }.toSet()
         val texts = sources.map { norm(it) }
-        val all = texts.joinToString(" ")
+        val all = texts.joinToString(" ") + " " + (given + results + MathCheck.CONSTANTS).joinToString(" ")
         var flagged = false
         val fixed = answer.replace(Regex("\\[(\\d+(?:\\s*,\\s*\\d+)*)\\]")) { m ->
             val ok = m.groupValues[1].split(',').mapNotNull { it.trim().toIntOrNull() }.filter { it in 1..sources.size }
@@ -211,20 +224,27 @@ Rules:
             out = bad.fold(out) { acc, n -> acc.replace(Regex("(?<![\\d./])${Regex.escape(n)}(?![\\d])(?!\\.\\d)(?!/\\d)"), "$n⚠️") }
             if (repair.isEmpty() && bad.isEmpty()) raw else out
         }
-        return if (flagged) "$fixed\n\n_⚠️ marks a number that isn't in the book page it cites. Check the original page before using it._" else fixed
+        // the answer should be about the patient asked about: warn if a weight or age from the question is missing
+        val missing = if (!whole || fixed.trimStart().startsWith("Not found", true)) emptyList() else
+            Regex("(?i)(\\d+(?:\\.\\d+)?)\\s*(kg|kilos?|years?|yrs?|y/o|months?|mos?|weeks?|wks?|days?)\\b").findAll(norm(question))
+                .filter { m -> !Regex("(?<![\\d.])${Regex.escape(m.groupValues[1])}(?![\\d])").containsMatchIn(norm(fixed)) }
+                .map { it.value.trim() }.toList()
+        val warned = if (missing.isEmpty()) fixed else
+            "_⚠️ This answer doesn't use the value you gave (${missing.joinToString(", ")}). Check it before using it._\n\n$fixed"
+        return if (flagged) "$warned\n\n_⚠️ marks a number that isn't in the book page it cites. Check the original page before using it._" else warned
     }
 
     /**
      * Numbers are checked against the books line by line while the answer is written, so a slipped digit
      * is fixed on screen within a line instead of at the very end. Keep one [LiveFix] per answer.
      */
-    class LiveFix(private val sources: List<String>) {
+    class LiveFix(private val sources: List<String>, private val question: String = "") {
         private val lineFix = HashMap<String, String>()
         fun apply(t: String): String {
             val cut = t.lastIndexOf('\n')
             if (cut < 0) return t
             val done = t.substring(0, cut).lines().joinToString("\n") { l ->
-                if (l.none { it.isDigit() }) l else lineFix.getOrPut(l) { runCatching { guard(l, sources).substringBefore("\n\n_⚠️") }.getOrDefault(l) }
+                if (l.none { it.isDigit() }) l else lineFix.getOrPut(l) { runCatching { guard(l, sources, question, whole = false).substringBefore("\n\n_⚠️") }.getOrDefault(l) }
             }
             return done + t.substring(cut)
         }
@@ -236,4 +256,126 @@ Rules:
         "(synonyms, abbreviations, drug or brand names). If any source answers the question or part of it, answer that part with citations. " +
         "Only if truly nothing is relevant, start with \"Not found\"."
     const val NO_REPEAT = "\n\nWrite each point only once. Do not repeat any sentence."
+}
+
+/**
+ * Redoes the arithmetic in an answer ("10 kg × 100 mL/kg = 1000 mL", "1820 ÷ 24 = 76"): small AI models slip on sums,
+ * so every step written as an equation is recalculated and a wrong result is replaced (marked "recalculated").
+ */
+object MathCheck {
+    /** Numbers a calculation may use without a source: hours, minutes, days, and metric conversions. */
+    val CONSTANTS = setOf("24", "60", "100", "1000", "7", "12", "365", "30")
+
+    private val UNIT_WORDS = setOf("kg", "g", "mg", "mcg", "µg", "ug", "ml", "l", "dl", "h", "hr", "hrs", "hour", "hours", "d", "day", "days",
+        "min", "mins", "minute", "minutes", "m", "m2", "m²", "cm", "kcal", "cal", "meq", "mmol", "mol", "iu", "u", "units", "unit", "drops", "drop",
+        "gtt", "tab", "tabs", "tablet", "tablets", "dose", "doses", "week", "weeks", "wk", "month", "months", "year", "years", "yr", "yrs", "%",
+        "per", "bsa", "kg/m2", "kg/m²", "times", "puffs", "vials", "vial", "amp", "amps")
+
+    private sealed class Tok { data class N(val v: Double, val s: String, val at: IntRange) : Tok(); data class Op(val c: Char) : Tok(); data object Eq : Tok(); data object U : Tok(); data object Stop : Tok() }
+
+    private fun isUnit(w: String) = w.lowercase().split('/').all { it in UNIT_WORDS || it.isEmpty() }
+
+    private fun tokens(line: String): List<Tok> {
+        val out = ArrayList<Tok>()
+        val rx = Regex("(\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?|\\d+(?:\\.\\d+)?)|([+\\-−–×*÷/()=≈])|([A-Za-zµ²%][A-Za-zµ²%/]*)|(\\S)")
+        for (m in rx.findAll(line)) {
+            val g = m.groupValues
+            out += when {
+                g[1].isNotEmpty() -> Tok.N(g[1].replace(",", "").toDouble(), g[1], m.range)
+                g[2].isNotEmpty() -> when (g[2][0]) { '=', '≈' -> Tok.Eq; '−', '–' -> Tok.Op('-'); '×', '*' -> Tok.Op('*'); '÷' -> Tok.Op('/'); else -> Tok.Op(g[2][0]) }
+                g[3].isNotEmpty() -> if (g[3] == "x" || g[3] == "X") Tok.Op('*') else if (isUnit(g[3])) Tok.U else Tok.Stop
+                else -> Tok.Stop
+            }
+        }
+        return out
+    }
+
+    /** Value of an expression of numbers and + − × ÷ ( ); null if it isn't one. */
+    private fun eval(t: List<Tok>): Double? {
+        val x = t.filter { it !is Tok.U }
+        if (x.count { it is Tok.N } < 2 || x.none { it is Tok.Op && it.c != '(' && it.c != ')' }) return null
+        var i = 0
+        fun peek() = x.getOrNull(i)
+        fun expr(): Double? {
+            fun atom(): Double? = when (val k = peek()) {
+                is Tok.N -> { i++; k.v }
+                is Tok.Op -> when (k.c) {
+                    '(' -> { i++; val v = expr(); if ((peek() as? Tok.Op)?.c == ')') { i++; v } else null }
+                    '-' -> { i++; atom()?.let { -it } }
+                    else -> null
+                }
+                else -> null
+            }
+            fun term(): Double? {
+                var v = atom() ?: return null
+                while (true) {
+                    val o = (peek() as? Tok.Op)?.c ?: break
+                    if (o != '*' && o != '/') break
+                    i++; val r = atom() ?: return null
+                    v = if (o == '*') v * r else { if (r == 0.0) return null; v / r }
+                }
+                return v
+            }
+            var v = term() ?: return null
+            while (true) {
+                val o = (peek() as? Tok.Op)?.c ?: break
+                if (o != '+' && o != '-') break
+                i++; val r = term() ?: return null
+                v = if (o == '+') v + r else v - r
+            }
+            return v
+        }
+        val v = expr() ?: return null
+        return if (i == x.size) v else null
+    }
+
+    private fun fmt(v: Double, like: String): String {
+        val dec = like.substringAfter('.', "").length
+        val r = if (dec == 0) Math.round(v).toDouble() else Math.round(v * Math.pow(10.0, dec.toDouble())) / Math.pow(10.0, dec.toDouble())
+        val s = if (dec == 0) r.toLong().toString() else String.format(java.util.Locale.US, "%.${dec}f", r)
+        return if (like.contains(',')) s.substringBefore('.').reversed().chunked(3).joinToString(",").reversed() + (if (dec > 0) "." + s.substringAfter('.') else "") else s
+    }
+
+    /** The answer with wrong results replaced, and every result (as written) so the number check accepts it. */
+    fun fix(text: String): Pair<String, Set<String>> {
+        val results = HashSet<String>()
+        val lines = text.lines().map { line ->
+            if (!line.contains('=') && !line.contains('≈')) return@map line
+            val toks = tokens(line)
+            var out = line
+            var shift = 0
+            // each run: expression = number (= number …)
+            var k = 0
+            while (k < toks.size) {
+                if (toks[k] !is Tok.Eq) { k++; continue }
+                var a = k - 1
+                while (a >= 0 && (toks[a] is Tok.N || toks[a] is Tok.Op || toks[a] is Tok.U)) a--
+                val left = toks.subList(a + 1, k)
+                // the stated result: the first number after "=", if it stands alone (not the start of another expression)
+                var b = k + 1
+                while (b < toks.size && toks[b] is Tok.U) b++
+                val stated = toks.getOrNull(b) as? Tok.N
+                val next = toks.drop(b + 1).firstOrNull { it !is Tok.U }
+                val value = eval(left)
+                if (stated != null && value != null && !(next is Tok.Op && next.c != '(' && next.c != ')')) {
+                    // a result is often quoted rounded later ("75.8 mL/hour … about 76 mL/hour")
+                    results += Math.round(value).toString(); results += String.format(java.util.Locale.US, "%.1f", value)
+                    val dec = stated.s.substringAfter('.', "").length
+                    val tol = maxOf(0.5 * Math.pow(10.0, -dec.toDouble()), Math.abs(value) * 0.005)
+                    if (Math.abs(value - stated.v) <= tol) results += stated.s.replace(",", "")
+                    else {
+                        val good = fmt(value, stated.s)
+                        val s0 = stated.at.first + shift; val e0 = stated.at.last + 1 + shift
+                        val rep = "$good (recalculated)"
+                        out = out.substring(0, s0) + rep + out.substring(e0)
+                        shift += rep.length - (e0 - s0)
+                        results += good.replace(",", "")
+                    }
+                }
+                k++
+            }
+            out
+        }
+        return lines.joinToString("\n") to results
+    }
 }
