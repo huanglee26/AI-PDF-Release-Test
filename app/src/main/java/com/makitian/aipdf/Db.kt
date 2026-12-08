@@ -773,7 +773,10 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 13) {
             val words = Regex("\\p{L}{3,}").findAll(t).count().coerceAtLeast(1)
             val lists = Regex("\\d+\\s*[,\u2013-]\\s*\\d+").findAll(t).count()
             val sentences = Regex("[a-z]{3,}[.;:]\\s").findAll(t).count()
-            return (nums.toDouble() / words > 0.3 && sentences < 3) || lists >= 8 ||
+            // a dosing paragraph is full of numbers too, but they come with units: that's an answer, not an index
+        val doses = Regex("(?i)\\b\\d+(?:\\.\\d+)?\\s*(?:mg|ml|g|mcg|units?|mmol|meq|%|kg|hours?|days?)\\b").findAll(t).count()
+        if (doses >= 3) return SearchKit.junk(t) >= 0.6
+        return (nums.toDouble() / words > 0.3 && sentences < 3) || lists >= 8 ||
                 (Regex("(?i)\\b(index|contents)\\b").containsMatchIn(t.take(80)) && nums > 10)
         }
 
