@@ -109,12 +109,12 @@ fun Reader(s: AppState, req: ReadReq, onClose: () -> Unit, onAsk: (String) -> Un
         }
         return
     }
-    ReaderBody(s, req, doc, onClose, onAsk, startPanel)
+    ReaderBody(s, req, doc, onClose, onAsk, startPanel, onSource)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ReaderBody(s: AppState, req: ReadReq, doc: Doc, onClose: () -> Unit, onAsk: (String) -> Unit, startPanel: Int?) {
+private fun ReaderBody(s: AppState, req: ReadReq, doc: Doc, onClose: () -> Unit, onAsk: (String) -> Unit, startPanel: Int?, onSource: (Hit) -> Unit = {}) {
     val book = req.book
     val count = doc.count
     val unit = Formats.unit(book.kind)

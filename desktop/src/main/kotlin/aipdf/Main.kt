@@ -331,7 +331,8 @@ class AppState(private val scope: CoroutineScope) {
                 val box = org.apache.pdfbox.pdmodel.common.PDRectangle.A4
                 val pg = org.apache.pdfbox.pdmodel.PDPage(box); doc.addPage(pg)
                 val w = box.width; val h = box.height
-                fun x(v: Float) = v * w; fun y(v: Float) = h - v * h
+                fun x(v: Float) = v * w
+                fun y(v: Float) = h - v * h
                 org.apache.pdfbox.pdmodel.PDPageContentStream(doc, pg).use { cs ->
                     val gap = NoteKit.GAP * w
                     cs.setStrokingColor(java.awt.Color(0x2F, 0x80, 0xED, 0x55)); cs.setLineWidth(0.5f)

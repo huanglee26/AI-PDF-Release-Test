@@ -263,12 +263,12 @@ fun Reader(vm: MainVM, req: ReadReq, onAsk: (String) -> Unit = {}, onSource: (Hi
         }
         return
     }
-    ReaderBody(vm, req, doc, onAsk, onClose)
+    ReaderBody(vm, req, doc, onAsk, onClose, onSource)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Unit, onClose: () -> Unit) {
+private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Unit, onClose: () -> Unit, onSource: (Hit) -> Unit = {}) {
     val ctx = LocalContext.current
     val book = req.book
     val count = doc.count
