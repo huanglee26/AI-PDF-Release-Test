@@ -208,16 +208,28 @@ fun PenBar(st: PenState, vertical: Boolean, canUndo: Boolean, canRedo: Boolean, 
             }
         }
         if (st.collapsed && open) IconButton({ open = false }) { Icon(Icons.Outlined.UnfoldLess, "Fold the toolbar") }
+        IconButton({ settings = true }) { Icon(Icons.Outlined.Tune, "Toolbar settings") }
+    }
+    // undo, redo and Done stay in view; the tools scroll if they don't fit
+    val actions: @Composable () -> Unit = {
         IconButton(onUndo, enabled = canUndo) { Icon(Icons.AutoMirrored.Filled.Undo, "Undo") }
         IconButton(onRedo, enabled = canRedo) { Icon(Icons.AutoMirrored.Filled.Redo, "Redo") }
-        IconButton({ settings = true }) { Icon(Icons.Outlined.Tune, "Toolbar settings") }
-        FilledTonalButton(onDone, contentPadding = PaddingValues(horizontal = 14.dp)) { Text("Done", maxLines = 1) }
+        if (vertical) IconButton(onDone) { Icon(Icons.Outlined.Check, "Done") }
+        else FilledTonalButton(onDone, contentPadding = PaddingValues(horizontal = 14.dp)) { Text("Done", maxLines = 1) }
     }
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 2.dp) {
-        if (vertical) Column(Modifier.fillMaxHeight().verticalScroll(rememberScrollState()).padding(4.dp),
-            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) { items() }
-        else Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) { items() }
+        if (vertical) Column(Modifier.fillMaxHeight().padding(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp)) { items() }
+            HorizontalDivider(Modifier.width(36.dp).padding(vertical = 4.dp))
+            actions()
+        }
+        else Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)) { items() }
+            VerticalDivider(Modifier.height(28.dp).padding(horizontal = 4.dp))
+            actions()
+        }
     }
     if (settings) PenSettings(st) { settings = false }
 }
