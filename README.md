@@ -131,6 +131,7 @@ Open a book from the **Library** tab. At the top there's a **Read | Edit** switc
 - **Use the book's words:** "STEMI" or "acute coronary syndrome" finds more than "heart attack".
 - **Pick the books** with **Choose books** to answer from one trusted guideline.
 - **Pick the style:** Quick for one fact, Detailed to understand, Quiz or Flashcards to study.
+- **Doses and fluids:** give the weight ("maintenance fluid for a 36 kg child", "paracetamol dose for a 20 kg child"). The app works out the sum itself and shows it at the top as **Calculated by the app**, with the source it used; the AI explains below it. If the AI's own total differs, the answer says so. Always check against your book.
 - The app shows these under **💡 Tips** above the question box. It also offers clearer versions of one-word questions (you can turn that off in Settings).
 
 ### On a Windows PC

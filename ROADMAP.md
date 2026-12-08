@@ -70,7 +70,15 @@ Also in v1.4:
 - Calculations: a list's "- " isn't read as a minus, notes aren't doubled, working steps are flagged but never changed, the question's values are spelled out for the AI
 - Pages of doses are no longer mistaken for an index and pushed down the results
 
-## v1.5 — Notebooks, sharper source picking, pen extras (test build)
+## v1.5.1 — Calculations you can trust (this release; includes v1.5)
+- Tables in Word and EPUB books are read row by row with their column names ("| Weight (kg): >20 kg | Daily: 1500 mL + 20 mL/kg/day … |"), so a row's numbers stay together. Word and EPUB books are read again once after updating.
+- A table is never cut in half when a page is shortened for the AI
+- Numbers that aren't in the book are marked ⚠️ but never changed
+- "36kg" is read as "36 kg"
+- **Work out doses and fluids in the app** (Settings, on): for a question with a weight, the app does the sum itself (maintenance fluids by Holliday–Segar and 4-2-1, and mg/kg or mL/kg amounts from your book's table or text) and shows it above the AI's answer; if the AI's own total differs, the answer says so
+- Calculation check (20 questions, real AI, twice each): right answers went from 28 of 40 to 36 of 40 with the AI alone, and 40 of 40 with the app's sums
+
+## v1.5 — Notebooks, sharper source picking, pen extras
 **Notebooks**
 - A notebook for each topic, with pages; paper can be lined, grid or blank (Saved → Notebooks)
 - Typing and drawing on the same page (Type | Draw)
