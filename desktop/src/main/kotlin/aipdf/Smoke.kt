@@ -232,7 +232,16 @@ fun selfTest(args: List<String>) {
                     s.exportDeck(deck, anki, false); s.exportDeck(deck, pdfOut, true)
                     waitFor("export", 30) { anki.length() > 0 && pdfOut.length() > 0 }
                     check("quiz exports (Anki and PDF)", anki.length() > 0 && pdfOut.length() > 500, "${anki.length()} / ${pdfOut.length()}")
+                    check("quiz screen draws", Shots.screen(File(work, "shots"), "quiz") { StudyScreen(s, deck.id, { _, _, _ -> }) {} })
                 }
+                // screens: Ask with the answer, Saved, and a PDF page with marks and the Notes panel
+                val shots = File(work, "shots")
+                check("Ask screen draws", Shots.screen(shots, "ask") { AskScreen(s) { _, _ -> } })
+                check("Saved screen draws", Shots.screen(shots, "saved") { SavedScreen(s) { _, _ -> } })
+                s.addAnnot(Annot(0, bio.id, 1, "rect", Ink.rectJson(androidx.compose.ui.geometry.Rect(0.08f, 0.08f, 0.7f, 0.12f)), "Chlorophyll absorbs red and blue light", "Remember the colours", Ink.HIGHLIGHT))
+                s.addAnnot(Annot(0, bio.id, 1, "ink", Ink.encode("pen", 0.004f, listOf(androidx.compose.ui.geometry.Offset(0.1f, 0.2f), androidx.compose.ui.geometry.Offset(0.4f, 0.25f), androidx.compose.ui.geometry.Offset(0.6f, 0.2f))), "", "", Ink.COLORS[1]))
+                check("Reader with notes draws", Shots.screen(shots, "reader-notes") { Reader(s, ReadReq(bio, 1, emptyList(), null), {}, {}, startPanel = 2) })
+                s.books.firstOrNull { it.kind == "epub" }?.let { e -> Shots.screen(shots, "reader-epub") { Reader(s, ReadReq(e, 1, emptyList(), null), {}, {}, startPanel = 0) } }
             }
         }
     } else println("SKIP model (no model file given)")

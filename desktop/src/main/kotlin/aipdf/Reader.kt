@@ -88,7 +88,7 @@ private val INVERT by lazy { ColorFilter.colorMatrix(ColorMatrix(floatArrayOf(
 enum class Tool(val label: String) { NONE("Read"), PEN("Pen"), HL("Highlighter"), BOX("Highlight area"), ERASER("Eraser") }
 
 @Composable
-fun Reader(s: AppState, req: ReadReq, onClose: () -> Unit, onAsk: (String) -> Unit) {
+fun Reader(s: AppState, req: ReadReq, onClose: () -> Unit, onAsk: (String) -> Unit, startPanel: Int? = null) {
     val res by produceState<Result<Doc>?>(null, req.book.id) {
         val r = withContext(Dispatchers.IO) {
             runCatching {
@@ -109,12 +109,12 @@ fun Reader(s: AppState, req: ReadReq, onClose: () -> Unit, onAsk: (String) -> Un
         }
         return
     }
-    ReaderBody(s, req, doc, onClose, onAsk)
+    ReaderBody(s, req, doc, onClose, onAsk, startPanel)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ReaderBody(s: AppState, req: ReadReq, doc: Doc, onClose: () -> Unit, onAsk: (String) -> Unit) {
+private fun ReaderBody(s: AppState, req: ReadReq, doc: Doc, onClose: () -> Unit, onAsk: (String) -> Unit, startPanel: Int?) {
     val book = req.book
     val count = doc.count
     val unit = Formats.unit(book.kind)
@@ -125,7 +125,7 @@ private fun ReaderBody(s: AppState, req: ReadReq, doc: Doc, onClose: () -> Unit,
     var results by remember { mutableStateOf<List<Pair<Int, String>>?>(null) }
     var jump by remember { mutableStateOf("") }
     var zoom by remember { mutableFloatStateOf(1f) }
-    var panel by remember { mutableStateOf<Int?>(null) }
+    var panel by remember { mutableStateOf(startPanel) }
     var tool by remember { mutableStateOf(Tool.NONE) }
     var color by remember { mutableIntStateOf(Ink.COLORS[2]) }
     var noteFor by remember { mutableStateOf<Annot?>(null) }

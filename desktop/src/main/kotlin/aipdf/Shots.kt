@@ -30,6 +30,11 @@ object Shots {
         true
     }.onFailure { println("SHOT FAILED ${file.name}: ${it.stackTraceToString().take(1500)}") }.getOrDefault(false)
 
+    /** A whole screen of the app, in its dark look. */
+    fun screen(dir: File, name: String, content: @Composable () -> Unit) = take(File(dir, "$name.png"), 1240, 860) {
+        MaterialTheme(colorScheme = AppTheme.Dark, typography = AppTheme.Type) { Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { content() } }
+    }
+
     /** A book section as the reader shows it, by day and in Night mode. */
     fun section(dir: File, name: String, doc: TextDoc, i: Int, night: Boolean): Boolean = take(File(dir, "$name${if (night) "-night" else ""}.png"), 1000, 1400) {
         MaterialTheme(colorScheme = if (night) AppTheme.Dark else AppTheme.Light) {
