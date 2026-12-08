@@ -95,8 +95,6 @@ Also in v1.4:
 - Select: drag the frame's corner to resize; Copy and Delete above the page
 - Floating toolbar: drag it anywhere on the page
 
-Still to come for the pen: resizing a selection's text highlights, a "tidy" for typed notes.
-
 ## v1.6 — Algorithm maker
 - Flowchart shapes: start/end, step, decision diamond and note, with arrows labelled Yes and No
 - Drag to move, tap to edit, **Tidy** to arrange everything neatly
