@@ -255,6 +255,7 @@ private fun ReaderBody(s: AppState, req: ReadReq, doc: Doc, onClose: () -> Unit,
             BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
                 val pageW = 820.dp * zoom
                 val colW = maxOf(maxWidth, pageW + 32.dp)
+                val textW = minOf(pageW, 820.dp, (maxWidth - 24.dp).coerceAtLeast(320.dp))
                 Box(Modifier.fillMaxHeight().horizontalScroll(rememberScrollState())) {
                     LazyColumn(Modifier.width(colW).fillMaxHeight(), state = list, horizontalAlignment = Alignment.CenterHorizontally,
                         contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -279,7 +280,7 @@ private fun ReaderBody(s: AppState, req: ReadReq, doc: Doc, onClose: () -> Unit,
                                     val fg = if (night) 0xFFDDDDDD.toInt() else MaterialTheme.colorScheme.onSurface.toArgb()
                                     val marks = pageAnnots.filter { it.type == "texthl" }.mapNotNull { a -> Ink.textRange(a, sec.text) }
                                     val styled = remember(sec, m, page, marks) { richText(sec, page, m, Color(0x99FFD600), marks) }
-                                    RichSectionView(sec, styled, page, fg, doc.zip, minOf(pageW, 820.dp, (maxWidth - 24.dp).coerceAtLeast(320.dp))) { a, b -> sel = Triple(i, a, b) }
+                                    RichSectionView(sec, styled, page, fg, doc.zip, textW) { a, b -> sel = Triple(i, a, b) }
                                 }
                             }
                         }
