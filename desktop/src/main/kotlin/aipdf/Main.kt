@@ -20,6 +20,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.material.icons.automirrored.outlined.CompareArrows
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.*
@@ -71,6 +72,8 @@ class Msg(val user: Boolean, text: String) {
     var followUps by mutableStateOf(emptyList<String>())
     var figure by mutableStateOf(-1)
     var done by mutableStateOf(true)
+    var savedId by mutableStateOf<Long?>(null)
+    var compare = false
     var terms = emptyList<String>()
     val cited: Set<Int> get() = Regex("\\[(\\d+(?:\\s*,\\s*\\d+)*)\\]").findAll(text)
         .flatMap { m -> m.groupValues[1].split(',').mapNotNull { it.trim().toIntOrNull() } }.toSet()
@@ -81,7 +84,7 @@ data class ReadReq(val book: Book, val page: Int?, val terms: List<String>, val 
 /** All app data and actions. */
 class AppState(private val scope: CoroutineScope) {
     private val prefs = Preferences.userRoot().node("ai-pdf")
-    private val store = Store(File(APP_DIR, "library.db"))
+    private val store = Store(File(APP_DIR, "library.db")).also { it.ensureTables() }
     private val indexer = Indexer(store)
     private val modelDir = File(APP_DIR, "models")
     @Volatile private var ai: Ai? = null
@@ -311,91 +314,218 @@ class AppState(private val scope: CoroutineScope) {
     fun toggleGpu() { useGpu = !useGpu; prefs.putBoolean("gpu", useGpu); modelPath?.let { if (File(it).exists()) loadModel(it) } }
 
     // ---------- Ask ----------
-    fun newChat() { if (!generating) msgs.clear() }
+    var chatId by mutableStateOf<Long?>(null); private set
+    var chats by mutableStateOf(emptyList<ChatInfo>()); private set
+    var saved by mutableStateOf(emptyList<SavedItem>()); private set
+    var freedom by mutableStateOf(prefs.get("freedom", "strict")); private set
+    var passages by mutableStateOf(prefs.getInt("passages", 6)); private set
+    var preferNewest by mutableStateOf(prefs.getBoolean("newest", false)); private set
+    var suggestClearer by mutableStateOf(prefs.getBoolean("suggestclearer", true)); private set
+    var compareMode by mutableStateOf(false)
+    var chosenBooks by mutableStateOf<Set<Long>>(emptySet())
+    val aiReady get() = ai != null
+    fun changeFreedom(v: String) { freedom = v; prefs.put("freedom", v) }
+    fun changePassages(n: Int) { passages = n.coerceIn(3, 10); prefs.putInt("passages", passages) }
+    fun changePreferNewest(on: Boolean) { preferNewest = on; prefs.putBoolean("newest", on) }
+    fun changeSuggestClearer(on: Boolean) { suggestClearer = on; prefs.putBoolean("suggestclearer", on) }
+    fun refreshLists() {
+        chats = runCatching { store.chats() }.getOrDefault(chats); saved = runCatching { store.saved() }.getOrDefault(saved)
+        decks = runCatching { store.decks() }.getOrDefault(decks)
+    }
+
+    fun newChat() { if (!generating) { msgs.clear(); chatId = null } }
     fun stop() { genJob?.cancel() }
+
+    fun openChat(id: Long) {
+        if (generating) return
+        scope.launch(Dispatchers.IO) {
+            val sv = store.saved()
+            val list = store.loadMsgs(id).map { m ->
+                Msg(m.user, m.text).also { x ->
+                    x.sources = m.sources; x.terms = m.terms; x.figure = m.figure; x.compare = m.compare
+                    if (!m.user) x.savedId = sv.firstOrNull { it.answer == m.text }?.id
+                }
+            }
+            withContext(Dispatchers.Main) { msgs.clear(); msgs.addAll(list); chatId = id }
+        }
+    }
+
+    fun deleteChat(id: Long) {
+        if (generating && chatId == id) return
+        scope.launch(Dispatchers.IO) {
+            store.deleteChat(id)
+            if (chatId == id) withContext(Dispatchers.Main) { msgs.clear(); chatId = null }
+            refreshLists()
+        }
+    }
+
+    fun toggleSave(m: Msg) {
+        val q = msgs.getOrNull(msgs.indexOf(m) - 1)?.takeIf { it.user }?.text ?: ""
+        scope.launch(Dispatchers.IO) {
+            val id = m.savedId
+            if (id != null) { store.deleteSaved(id); m.savedId = null } else m.savedId = store.addSaved(q, m.text, m.sources, m.figure)
+            refreshLists()
+        }
+    }
+
+    fun deleteSaved(id: Long) {
+        msgs.filter { it.savedId == id }.forEach { it.savedId = null }
+        scope.launch(Dispatchers.IO) { store.deleteSaved(id); refreshLists() }
+    }
 
     fun ask(q: String) {
         if (q.isBlank() || generating) return
-        val question = q.trim(); val st = style
+        val question = q.trim(); val st = style; val compare = compareMode
         val prevQ = msgs.lastOrNull { it.user }?.text
         val prevA = msgs.lastOrNull { !it.user }?.text?.takeIf { ai != null && it.isNotBlank() }
+        // "quiz me on …", "make flashcards on …", or the Quiz / Flashcards answer styles: make a study deck
+        if (!compare && (st == "quiz" || st == "cards" || StudyMaker.isRequest(question))) {
+            val base = StudyMaker.fromQuestion(question)
+            val r = when (st) {
+                "cards" -> base.copy(kind = "cards", title = base.title.replaceFirst("Quiz: ", "Flashcards: "))
+                "quiz" -> base.copy(kind = "quiz", title = base.title.replaceFirst("Flashcards: ", "Quiz: "))
+                else -> base
+            }
+            msgs += Msg(true, question)
+            val reply = Msg(false, "").also { it.status = "Finding pages about ${r.topic}…"; msgs += it }
+            makeStudy(r) { t -> reply.status = ""; reply.text = t }
+            return
+        }
         msgs += Msg(true, question)
-        val reply = Msg(false, "").also { it.done = false; it.status = "Searching your library…"; msgs += it }
+        val reply = Msg(false, "").also { it.done = false; it.compare = compare; it.status = "Searching your library…"; msgs += it }
         generating = true
         genJob = scope.launch(Dispatchers.IO) {
             val model = ai
             try {
+                // fix typos using the words in your books
                 val fixes = runCatching { store.spellFix(TextUtil.terms(question)) }.getOrDefault(emptyMap())
                 val question = TextUtil.applyFixes(question, fixes)
                 val rq = if (prevQ != null && TextUtil.terms(question).size < 4) "$question $prevQ" else question
+                // widen the search: built-in synonyms, plus the AI's own keywords when a model is loaded
                 if (model != null) reply.status = "Finding related terms…"
                 var aiWords = ""
-                if (model != null) runCatching { model.generate(Prompts.keywords(rq)) { aiWords = it.take(300) } }
+                if (model != null) runCatching { model.generate(AnswerKit.keywordsPrompt(rq), temp = 0.2) { aiWords = it.take(300) } }
                 reply.status = "Searching your library…"
                 reply.terms = TextUtil.terms(rq + " " + aiWords)
-                var hits = store.search(TextUtil.expand(rq) + " " + aiWords, category, 6, TextUtil.terms(question))
+                val picked = chosenBooks.ifEmpty { null }
+                val n = passages
+                val max = if (compare) 800 else (5400 / n).coerceIn(450, 1600)
+                val sq = TextUtil.expand(rq) + " " + aiWords
+                // two-part questions ("treatment ... and its dose") are searched part by part, then merged
+                val parts = question.split(Regex("(?i)\\s+(?:and|&|as well as|plus)\\s+(?:its |their |the |what |how )?"), limit = 2)
+                    .map { it.trim() }.filter { TextUtil.terms(it).isNotEmpty() }
+                val split = !compare && parts.size == 2 && (TextUtil.terms(parts[1]) - TextUtil.terms(parts[0]).toSet()).isNotEmpty()
+                var hits = when {
+                    compare -> store.search(sq, category, 40, TextUtil.terms(question), picked).distinctBy { it.fileId }.take(4)
+                    split -> {
+                        val q2 = parts[1] + " " + parts[0]
+                        val a = store.search(TextUtil.expand(parts[0]) + " " + aiWords, category, n, TextUtil.terms(parts[0]), picked)
+                        val b = store.search(TextUtil.expand(q2) + " " + aiWords, category, n, TextUtil.terms(q2), picked)
+                        (0 until n).flatMap { listOfNotNull(a.getOrNull(it), b.getOrNull(it)) }.distinctBy { it.fileId to it.page }.take(n)
+                    }
+                    else -> store.search(sq, category, n, TextUtil.terms(question), picked)
+                }
+                // relevance gate: if no passage contains any search word, don't let the AI guess
                 val own = TextUtil.terms(TextUtil.expand(rq) + " " + aiWords)
                 if (own.isNotEmpty() && hits.none { h -> own.any { t -> Regex("\\b${Regex.escape(t.take(maxOf(4, t.length - 2)))}", RegexOption.IGNORE_CASE).containsMatchIn(h.text) } })
                     hits = emptyList()
                 // "discuss / explain" questions: also read the next page of the best section
                 val discuss = Regex("(?i)^\\s*(discuss|explain|describe|overview|summari[sz]e|tell me about|what (is|are)|approach to|management of|how (do|to) (manage|treat))\\b").containsMatchIn(question)
-                if (discuss && hits.isNotEmpty()) {
+                if (discuss && !compare && hits.isNotEmpty()) {
                     val h = hits[0]; val next = runCatching { store.pageText(h.fileId, h.page + 1) }.getOrDefault("")
-                    if (next.isNotBlank()) hits = listOf(h.copy(text = h.text + "\n" + next.take(2400))) + hits.drop(1)
+                    if (next.isNotBlank()) hits = listOf(h.copy(text = h.text + "\n" + next.take(1500))) + hits.drop(1)
                 }
-                // different editions of the same book among the sources
+                // different editions of the same book: keep only the newest if that's the setting
                 val all = store.books()
                 val ed = hits.map { it.fileId }.distinct().mapNotNull { id -> all.firstOrNull { it.id == id } }
                     .groupBy { TextUtil.family(it.name) }.filterKeys { it != null }
                     .filterValues { l -> l.mapNotNull { TextUtil.edition(it.name) }.distinct().size >= 2 }
-                val editionNote = if (ed.isEmpty()) "" else "_Sources include different editions (" + ed.values.flatten().joinToString(", ") { it.name.take(40) } +
-                    "). Doses and guidelines can differ, so check against the newest._"
+                var editionNote = ""
+                if (ed.isNotEmpty()) {
+                    if (preferNewest) {
+                        val older = ed.values.flatMap { l -> val top = l.maxOf { TextUtil.edition(it.name) ?: 0 }; l.filter { (TextUtil.edition(it.name) ?: 0) < top } }.map { it.id }.toSet()
+                        hits = hits.filter { it.fileId !in older }
+                        editionNote = "_Older editions were left out (Settings → Prefer the newest edition)._"
+                    } else editionNote = "_Sources include different editions (" + ed.values.flatten().joinToString(", ") { it.name.take(40) } +
+                        "). Doses and guidelines can differ, so check against the newest._"
+                }
                 reply.sources = hits
                 var fig: File? = null
-                if (hits.isNotEmpty()) { val fi = Figures.pick(question, hits); if (fi >= 0) { fig = Figures.file(hits[fi]); reply.figure = if (fig != null) fi else -1 } }
+                if (!compare && hits.isNotEmpty()) { val fi = Figures.pick(question, hits); if (fi >= 0) { fig = Figures.file(hits[fi]); reply.figure = if (fig != null) fi else -1 } }
                 val see = model?.vision == true && fig != null
                 when {
                     hits.isEmpty() -> reply.text = "Not found in your library. Try other words or a key term from the book."
-                    model == null -> reply.text = "No AI model loaded, so here are the best matching passages:\n\n" +
-                        hits.mapIndexed { i, h -> "**[${i + 1}] ${h.book}, ${Formats.unit(h.kind)} ${h.page}**\n${h.text.take(600)}" }.joinToString("\n\n")
+                    model == null -> reply.text = if (compare) "No AI model loaded. Here is what each book says:\n\n" +
+                            hits.mapIndexed { i, h -> "**[${i + 1}] ${h.book}, ${Formats.unit(h.kind)} ${h.page}**\n${h.text.take(600)}" }.joinToString("\n\n")
+                        else "No AI model loaded, so here are the best matching passages:\n\n" +
+                            hits.mapIndexed { i, h -> "**[${i + 1}] ${h.book}, ${Formats.unit(h.kind)} ${h.page}**\n${h.text.take(600)}" }.joinToString("\n\n")
                     else -> {
-                        val max = 1600
-                        reply.status = if (see) "Reading the figure…" else if (Prompts.plans(st)) "Thinking…" else ""
-                        var raw = ""
                         val firstMax = if (discuss) max * 2 else max
-                        suspend fun write(withFigure: Boolean) =
-                            model.generate(Prompts.answer(question, hits, prevQ, prevA, st, max, if (withFigure) reply.figure else -1, firstMax),
-                                if (withFigure) Figures.forAi(fig!!)?.path else null) { t ->
-                                raw = t
-                                if (Prompts.plans(st)) { val i = t.indexOf("ANSWER:"); if (i >= 0) { reply.status = ""; reply.text = t.substring(i + 7).trimStart() } }
-                                else { reply.status = ""; reply.text = t }
-                            }
-                        try { write(see) } catch (e: CancellationException) { throw e } catch (e: Throwable) {
+                        val temp = when (freedom) { "open" -> 0.5; "balanced" -> 0.35; else -> 0.25 }
+                        val texts = hits.map { it.text }
+                        val live = AnswerKit.LiveFix(texts)
+                        fun prompt(withFigure: Boolean) = if (compare) AnswerKit.comparePrompt(question, srcs(hits), max)
+                            else AnswerKit.prompt(question, srcs(hits), prevQ, prevA, st, max, if (withFigure) reply.figure else -1, firstMax, freedom,
+                                if (withFigure) 3800 else 5400)
+                        var raw = ""
+                        val show: (String) -> Unit = { t ->
+                            raw = t
+                            val i = t.indexOf("ANSWER:")
+                            if (!compare && AnswerKit.plans(st)) { if (i >= 0) { reply.status = ""; reply.text = live.apply(t.substring(i + 7).trimStart()) } }
+                            else { reply.status = ""; reply.text = live.apply(t) }
+                        }
+                        val budget = AnswerKit.budget(st) + if (AnswerKit.plans(st)) 800 else 0
+                        var withFigure = see
+                        reply.status = if (see) "Reading the figure…" else if (!compare && AnswerKit.plans(st)) "Thinking…" else ""
+                        suspend fun write(extra: String = "", t: Double = temp): Boolean =
+                            model.generate(prompt(withFigure) + extra, if (withFigure) Figures.forAi(fig!!)?.path else null, t, budget, show)
+                        var looped = try { write() } catch (e: CancellationException) { throw e } catch (e: Throwable) {
                             // reading the picture failed on this PC: answer from the text alone (the figure is still shown)
                             if (!see) throw e
                             ErrorLog.add("answer with figure", e)
+                            withFigure = false
                             reply.status = "Answering from the text…"; reply.text = ""; raw = ""
-                            write(false)
+                            write()
+                        }
+                        // it got stuck repeating itself: write it once more, a little more freely, and keep the better one
+                        if (looped) {
+                            val first = reply.text
+                            reply.status = "Rewriting to avoid repetition…"; reply.text = ""
+                            write(AnswerKit.NO_REPEAT, temp + 0.2)
+                            if (reply.text.length < first.length / 2) reply.text = first
+                            reply.status = ""
                         }
                         if (reply.text.isBlank()) reply.text = raw.substringAfter("ANSWER:").replace(Regex("(?s)^\\s*NOTES:.*?\\n\\n"), "").trim()
-                        if (st != "quick" && !reply.text.trim().startsWith("Not found", true)) {
+                        // "not found" although passages were found: one more careful look, since books often use other words
+                        if (!compare && AnswerKit.MISSED.containsMatchIn(reply.text)) {
+                            val first = reply.text
+                            reply.status = "Looking again more carefully…"; reply.text = ""
+                            write(AnswerKit.LOOK_AGAIN)
+                            if (reply.text.isBlank()) reply.text = raw.substringAfter("ANSWER:").trim()
+                            if (reply.text.isBlank()) reply.text = first
+                            reply.status = ""
+                        }
+                        // check pass: re-read the draft against the sources (all styles except Quick)
+                        if (st != "quick" && !compare && !reply.text.trim().startsWith("Not found", true)) {
                             reply.status = "Double-checking against your books…"
                             val draft = reply.text; var checked = ""
-                            runCatching { model.generate(Prompts.check(question, hits, draft, max, firstMax)) { checked = it } }
+                            runCatching { model.generate(AnswerKit.checkPrompt(question, srcs(hits), draft, (max * 0.75).toInt(), (firstMax * 0.75).toInt(), freedom),
+                                temp = 0.3, maxChars = draft.length + 600) { checked = it } }
                             if (checked.trim().length >= draft.length * 0.4) reply.text = checked.trim()
                         }
-                        reply.text = Prompts.guard(reply.text, hits)
+                        reply.text = AnswerKit.guard(AnswerKit.tidy(reply.text), texts)
                         if (reply.text.trim().startsWith("Not found", true)) reply.text = reply.text.trim() + "\n\nThe closest passages are listed below. Click one to check it yourself."
                         reply.status = ""
                         if (!reply.text.startsWith("Not found")) runCatching {
                             var f = ""
-                            model.generate(Prompts.followUps(question, reply.text)) { f = it }
-                            reply.followUps = f.lines().map { it.trim().trimStart('-', '*', '•', ' ').trim() }.filter { it.length in 8..120 && it.endsWith("?") }.take(3)
+                            model.generate(AnswerKit.followUpPrompt(question, reply.text)) { f = it }
+                            reply.followUps = f.lines().map { Markdown.clean(it.trim().trimStart('-', '*', '•', ' ').trim()) }.filter { it.length in 8..120 && it.endsWith("?") }.take(3)
                         }
                     }
                 }
+                if (compare && hits.map { it.fileId }.distinct().size == 1) reply.text += "\n\n_(Only one book in your library covers this.)_"
                 if (editionNote.isNotEmpty() && hits.isNotEmpty()) reply.text += "\n\n" + editionNote
-                val shelf = all.filter { category == null || it.category == category }
+                val shelf = all.filter { if (picked != null) it.id in picked else category == null || it.category == category }
                 val waiting = shelf.count { !it.done }; val failed = shelf.count { it.done && it.pages < 0 }
                 if (waiting + failed > 0) reply.text += "\n\n_⚠️ " + listOfNotNull(
                     if (waiting > 0) "$waiting book${if (waiting > 1) "s are" else " is"} still being read" else null,
@@ -410,10 +540,120 @@ class AppState(private val scope: CoroutineScope) {
                     "_Try again, or ask in fewer words. If it keeps happening, use **Send feedback** in Settings and paste the end of errors.log " +
                     "(Settings → Open app data folder)._"
             } finally {
-                reply.status = ""; reply.done = true; generating = false
+                withContext(NonCancellable) {
+                    reply.status = ""
+                    // keep the chat in history
+                    runCatching {
+                        val cid = chatId ?: store.newChat(question.take(80)).also { chatId = it }
+                        store.addMsg(cid, StoredMsg(true, question, emptyList(), emptyList(), false))
+                        store.addMsg(cid, StoredMsg(false, reply.text, reply.sources, reply.terms, compare, reply.figure))
+                    }
+                    refreshLists()
+                    reply.done = true; generating = false
+                }
             }
         }
     }
+
+    // ---------- Study: quizzes and flashcards made by the AI from your books ----------
+    var decks by mutableStateOf(emptyList<Deck>()); private set
+    var studyStatus by mutableStateOf<String?>(null); private set
+    /** The deck being made right now (its questions appear while it's written). */
+    var studyMaking by mutableStateOf<Long?>(null); private set
+    /** Bumped whenever questions or cards are added or changed, so open screens reload. */
+    var studyTick by mutableIntStateOf(0); private set
+    /** The deck shown full screen (quiz or flashcards), or null. */
+    var studyOpen by mutableStateOf<Long?>(null)
+    /** A source page opened from a quiz: going back returns to that quiz, at the same question. */
+    var studyReturn: Long? = null
+    val quizStates = HashMap<Long, QuizState>()
+    val cardSessions = HashMap<Long, CardSession>()
+    fun closeStudy(id: Long) { studyOpen = null; quizStates.remove(id); cardSessions.remove(id) }
+    fun refreshDecks() { scope.launch(Dispatchers.IO) { decks = store.decks() } }
+    fun studyItems(deckId: Long) = store.studyItems(deckId)
+    fun saveStudyItem(it: StudyItem) { scope.launch(Dispatchers.IO) { store.saveItem(it); decks = store.decks(); studyTick++ } }
+    fun deleteStudyItem(id: Long) { scope.launch(Dispatchers.IO) { store.deleteItem(id); decks = store.decks(); studyTick++ } }
+    fun deleteDeck(id: Long) { scope.launch(Dispatchers.IO) { store.deleteDeck(id); decks = store.decks() } }
+    fun clearStudyStatus() { studyStatus = null }
+    fun exportDeck(d: Deck, out: File, pdf: Boolean) {
+        scope.launch(Dispatchers.IO) {
+            val ok = runCatching {
+                val items = store.studyItems(d.id)
+                if (pdf) StudyPdf.write(out, d.name, items) else out.writeText(StudyMaker.anki(items))
+            }.onFailure { ErrorLog.add("export ${d.name}", it) }.isSuccess
+            studyStatus = if (ok) "Saved ${out.name}" else "Couldn't save the file"
+        }
+    }
+
+    /**
+     * The AI writes questions or cards part by part (a chapter is spread over the requested number), and only the
+     * ones whose answer is found in that part's text are kept. The deck opens as soon as it starts.
+     */
+    fun makeStudy(r: StudyReq, onReply: ((String) -> Unit)? = null) {
+        if (generating) return
+        generating = true
+        genJob = scope.launch(Dispatchers.IO) {
+            var deckId = 0L; var made = 0; var written = 0
+            val noun = if (r.kind == "cards") "cards" else "questions"
+            try {
+                val model = ai
+                if (model == null) { studyStatus = "Load an AI model first: Settings → AI model."; onReply?.invoke(studyStatus!!); return@launch }
+                studyStatus = "Reading the pages…"
+                val pages: List<Triple<Long, Int, String>> = if (r.topic != null) {
+                    store.search(TextUtil.expand(r.topic), category, 12, TextUtil.terms(r.topic), chosenBooks.ifEmpty { null })
+                        .map { Triple(it.fileId, it.page, it.text) }
+                } else (r.from..r.to).map { p -> Triple(r.fileId, p, store.pageText(r.fileId, p)) }
+                val parts = StudyMaker.parts(pages)
+                if (parts.isEmpty()) {
+                    studyStatus = if (r.topic != null) "Nothing about \"${r.topic}\" was found in your books." else "These pages haven't been read into the app yet."
+                    onReply?.invoke(studyStatus!!); return@launch
+                }
+                val use = StudyMaker.spread(parts, r.count)
+                val per = kotlin.math.ceil(r.count / use.size.toDouble()).toInt().coerceIn(1, 5)
+                deckId = store.addDeck(r.title, r.kind, pages.first().first, r.from, r.to)
+                studyMaking = deckId; decks = store.decks()
+                onReply?.invoke("Making ${r.count} $noun on **${r.topic ?: r.title}** from your books. They open as they're written; you'll also find them in **Saved → Study**.")
+                studyOpen = deckId
+                val fronts = ArrayList<String>()
+                for ((k, part) in use.withIndex()) {
+                    if (made >= r.count) break
+                    val want = minOf(per, r.count - made)
+                    var got = 0
+                    for (attempt in 0..1) {
+                        if (got >= want) break
+                        studyStatus = "Writing $noun… $made of ${r.count} (part ${k + 1} of ${use.size})"
+                        var out = ""
+                        model.generate(StudyMaker.prompt(r, want - got, part.text, fronts), temp = if (attempt == 0) 0.35 else 0.55,
+                            maxChars = (want - got) * 700 + 300) { out = it }
+                        StudyMaker.parse(r, out).also { written += it.size }.filter { StudyMaker.supported(it, part.text) }
+                            .filter { c -> fronts.none { f -> StudyMaker.similar(f, c.front) } }.take(want - got).forEach { c ->
+                                val (f, p) = StudyMaker.pageOf(c, part)
+                                store.saveItem(c.copy(deckId = deckId, fileId = f, page = p))
+                                fronts += c.front; got++; made++
+                                studyTick++
+                            }
+                    }
+                }
+                if (made == 0) {
+                    store.deleteDeck(deckId); studyOpen = null
+                    studyStatus = if (written == 0) "The AI's replies weren't in the form the app reads, so no $noun were made. Try again, or the E4B model."
+                        else "The AI wrote $written $noun, but none could be matched to the words on these pages, so none were kept. Try other pages, or the E4B model."
+                } else studyStatus = if (made < r.count) "Made $made of ${r.count} $noun (the rest couldn't be checked against the book)." else null
+            } catch (e: CancellationException) {
+                studyStatus = if (made > 0) "Stopped: $made $noun kept." else null
+                if (made == 0 && deckId != 0L) { store.deleteDeck(deckId); studyOpen = null }
+            } catch (e: Throwable) {
+                ErrorLog.add("making ${r.title}", e)
+                studyStatus = "Stopped: ${e.message}"
+            } finally {
+                decks = runCatching { store.decks() }.getOrDefault(decks)
+                studyMaking = null; generating = false; studyTick++
+            }
+        }
+    }
+
+    // after all the lists above exist
+    init { refreshLists() }
 
     fun asText(q: String, m: Msg) = buildString {
         if (q.isNotBlank()) append("Q: $q\n\n")
@@ -612,6 +852,12 @@ fun App(s: AppState) {
                 AlertDialog(onDismissRequest = {}, title = { Text("Updating AI-PDF") }, text = { Text(st) }, confirmButton = {})
             }
             val open: (Hit, List<String>) -> Unit = { h, t -> s.books.find { it.id == h.fileId }?.let { reading = ReadReq(it, h.page, t, h.text) } }
+            // a quiz or flashcards, full screen; a source page opens the book and Back returns to the quiz
+            s.studyOpen?.let { id ->
+                StudyScreen(s, id, onPage = { fileId, page, terms ->
+                    s.books.find { it.id == fileId }?.let { b -> s.studyReturn = id; s.studyOpen = null; reading = ReadReq(b, page, terms, null) }
+                }) { s.closeStudy(id) }
+            }
             Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                 Row {
                     NavigationRail(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
@@ -620,15 +866,21 @@ fun App(s: AppState) {
                         Spacer(Modifier.height(16.dp))
                         NavigationRailItem(tab == 0 && reading == null, { tab = 0; reading = null }, { Icon(Icons.Outlined.QuestionAnswer, null) }, label = { Text("Ask") })
                         NavigationRailItem(tab == 1 && reading == null, { tab = 1; reading = null }, { Icon(Icons.Outlined.LocalLibrary, null) }, label = { Text("Library") })
-                        NavigationRailItem(tab == 2 && reading == null, { tab = 2; reading = null }, { Icon(Icons.Outlined.Settings, null) }, label = { Text("Settings") })
+                        NavigationRailItem(tab == 2 && reading == null, { tab = 2; reading = null }, { Icon(Icons.Outlined.BookmarkBorder, null) }, label = { Text("Saved") })
+                        NavigationRailItem(tab == 3 && reading == null, { tab = 3; reading = null }, { Icon(Icons.Outlined.Settings, null) }, label = { Text("Settings") })
                     }
                     Box(Modifier.width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
                     Box(Modifier.weight(1f).fillMaxHeight()) {
                         val r = reading
                         when {
-                            r != null -> Reader(s, r) { reading = null }
+                            r != null -> Reader(s, r) {
+                                reading = null
+                                // came from a quiz's source page: back to that quiz
+                                s.studyReturn?.let { id -> s.studyReturn = null; if (s.decks.any { it.id == id }) s.studyOpen = id }
+                            }
                             tab == 0 -> AskScreen(s, open)
                             tab == 1 -> LibraryScreen(s) { reading = ReadReq(it, null, emptyList(), null) }
+                            tab == 2 -> SavedScreen(s, open)
                             else -> SettingsScreen(s)
                         }
                     }
@@ -641,19 +893,28 @@ fun App(s: AppState) {
 @Composable
 fun FilterMenu(s: AppState) {
     var open by remember { mutableStateOf(false) }
+    var choose by remember { mutableStateOf(false) }
     Box {
         Surface(onClick = { open = true }, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceContainerHigh,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
             Row(Modifier.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.AutoMirrored.Outlined.MenuBook, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
-                Spacer(Modifier.width(6.dp)); Text(s.category ?: "All books", style = MaterialTheme.typography.labelLarge)
+                Spacer(Modifier.width(6.dp))
+                Text(when {
+                    s.chosenBooks.size == 1 -> s.books.firstOrNull { it.id in s.chosenBooks }?.name?.take(30) ?: "1 book"
+                    s.chosenBooks.size > 1 -> "${s.chosenBooks.size} books"
+                    else -> s.category ?: "All books"
+                }, style = MaterialTheme.typography.labelLarge, maxLines = 1)
                 Icon(Icons.Default.ArrowDropDown, null, Modifier.size(20.dp))
             }
         }
         DropdownMenu(open, { open = false }) {
-            DropdownMenuItem({ Text("All books") }, { s.category = null; open = false })
-            s.categories().forEach { c -> DropdownMenuItem({ Text(c) }, { s.category = c; open = false }) }
+            DropdownMenuItem({ Text("All books") }, { s.category = null; s.chosenBooks = emptySet(); open = false })
+            s.categories().forEach { c -> DropdownMenuItem({ Text(c) }, { s.category = c; s.chosenBooks = emptySet(); open = false }) }
+            HorizontalDivider()
+            DropdownMenuItem({ Text("Choose books…") }, { open = false; choose = true }, leadingIcon = { Icon(Icons.Outlined.Checklist, null) })
         }
+        if (choose) BookChooser(s) { choose = false }
     }
 }
 
@@ -675,7 +936,8 @@ fun FilterMenu(s: AppState) {
     }
 }
 
-private val STYLES = listOf("quick" to "Quick", "detailed" to "Detailed", "notes" to "Study notes", "simple" to "Explain simply")
+private val STYLES = listOf("quick" to "Quick", "detailed" to "Detailed", "notes" to "Study notes", "simple" to "Explain simply",
+    "quiz" to "Quiz", "cards" to "Flashcards")
 
 // ======================= Ask =======================
 @OptIn(ExperimentalLayoutApi::class)
@@ -683,6 +945,19 @@ private val STYLES = listOf("quick" to "Quick", "detailed" to "Detailed", "notes
 fun AskScreen(s: AppState, open: (Hit, List<String>) -> Unit) {
     var q by remember { mutableStateOf("") }
     var modeMenu by remember { mutableStateOf(false) }
+    var history by remember { mutableStateOf(false) }
+    var tips by remember { mutableStateOf(false) }
+    var nudge by remember { mutableStateOf<List<String>?>(null) }
+    if (tips) TipsDialog { tips = false }
+    // a very short, broad question: offer clearer versions first (never blocks: "Ask anyway")
+    fun send() {
+        val t = q.trim()
+        if (t.isEmpty()) return
+        val short = TextUtil.terms(t).size <= 2 && t.length < 30 && s.msgs.isEmpty() && !s.compareMode &&
+            s.style != "quiz" && s.style != "cards" && !StudyMaker.isRequest(t)
+        if (s.suggestClearer && short && nudge == null) { nudge = clearerQuestions(t); return }
+        nudge = null; s.ask(t); q = ""
+    }
     val clipboard = LocalClipboardManager.current
     val list = rememberLazyListState()
     LaunchedEffect(s.msgs.size, s.msgs.lastOrNull()?.text?.length) { if (s.msgs.isNotEmpty()) list.scrollToItem(s.msgs.lastIndex, Int.MAX_VALUE) }
@@ -690,9 +965,13 @@ fun AskScreen(s: AppState, open: (Hit, List<String>) -> Unit) {
         Row(Modifier.fillMaxWidth().padding(20.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Ask your library", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
             FilterMenu(s); Spacer(Modifier.width(8.dp))
+            OutlinedButton({ history = !history }) { Icon(Icons.Outlined.History, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Chats") }
+            Spacer(Modifier.width(8.dp))
             OutlinedButton({ s.newChat() }) { Icon(Icons.Outlined.AddComment, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("New chat") }
         }
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        Row(Modifier.weight(1f).fillMaxWidth()) {
+        if (history) ChatsPanel(s) { history = false }
+        Box(Modifier.weight(1f).fillMaxHeight()) {
             if (s.msgs.isEmpty()) Column(Modifier.align(Alignment.Center).widthIn(max = 560.dp).padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 LOGO?.let { Image(it, null, Modifier.size(80.dp)) }
                 Spacer(Modifier.height(16.dp))
@@ -751,6 +1030,8 @@ fun AskScreen(s: AppState, open: (Hit, List<String>) -> Unit) {
                                 ActionButton(Icons.Outlined.ContentCopy, "Copy") {
                                     clipboard.setText(AnnotatedString(s.asText(s.msgs.getOrNull(s.msgs.indexOf(m) - 1)?.text ?: "", m)))
                                 }
+                                if (!notFound) ActionButton(if (m.savedId != null) Icons.Outlined.Bookmark else Icons.Outlined.BookmarkBorder,
+                                    if (m.savedId != null) "Saved" else "Save") { s.toggleSave(m) }
                             }
                         }
                         if (m.done && m.followUps.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -760,29 +1041,46 @@ fun AskScreen(s: AppState, open: (Hit, List<String>) -> Unit) {
                 }
             }
         }
+        }
         OutlinedCard(Modifier.fillMaxWidth().padding(20.dp, 6.dp, 20.dp, 14.dp), shape = RoundedCornerShape(24.dp),
             colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
             Column(Modifier.padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 6.dp)) {
+                nudge?.let { opts ->
+                    Text("A clearer question gets a better answer:", Modifier.padding(start = 6.dp, top = 4.dp), style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        opts.forEach { o -> SuggestionChip({ nudge = null; s.ask(o); q = "" }, { Text(o, maxLines = 1) }) }
+                        AssistChip({ nudge = null; s.ask(q.trim()); q = "" }, { Text("Ask anyway") })
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Box {
                     Surface(onClick = { modeMenu = true }, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.secondaryContainer) {
                         Row(Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(6.dp))
-                            Text(STYLES.first { it.first == s.style }.second, style = MaterialTheme.typography.labelMedium); Icon(Icons.Default.ArrowDropDown, null, Modifier.size(18.dp))
+                            Text(if (s.compareMode) "Compare books" else STYLES.first { it.first == s.style }.second, style = MaterialTheme.typography.labelMedium)
+                            Icon(Icons.Default.ArrowDropDown, null, Modifier.size(18.dp))
                         }
                     }
                     DropdownMenu(modeMenu, { modeMenu = false }) {
-                        STYLES.forEach { (k, l) -> DropdownMenuItem({ Text(l) }, { s.setAnswerStyle(k); modeMenu = false }, trailingIcon = { if (s.style == k) Icon(Icons.Outlined.Check, null) }) }
+                        STYLES.forEach { (k, l) -> DropdownMenuItem({ Text(l) }, { s.compareMode = false; s.setAnswerStyle(k); modeMenu = false },
+                            trailingIcon = { if (!s.compareMode && s.style == k) Icon(Icons.Outlined.Check, null) }) }
+                        HorizontalDivider()
+                        DropdownMenuItem({ Text("Compare books") }, { s.compareMode = !s.compareMode; modeMenu = false },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Outlined.CompareArrows, null) }, trailingIcon = { if (s.compareMode) Icon(Icons.Outlined.Check, null) })
                     }
+                }
+                AssistChip({ tips = true }, { Text("💡 Tips") })
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TextField(q, { q = it }, Modifier.weight(1f).onPreviewKeyEvent { e ->
-                        if (e.type == KeyEventType.KeyDown && e.key == Key.Enter && !e.isShiftPressed) { s.ask(q); q = ""; true } else false
+                        if (e.type == KeyEventType.KeyDown && e.key == Key.Enter && !e.isShiftPressed) { send(); true } else false
                     }, placeholder = { Text("Ask your library…  (Enter to send, Shift+Enter for a new line)") }, maxLines = 6,
                         colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
                             focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
                     if (s.generating) FilledTonalIconButton({ s.stop() }) { Icon(Icons.Outlined.StopCircle, "Stop") }
-                    else FilledIconButton({ s.ask(q); q = "" }, enabled = q.isNotBlank()) { Icon(Icons.AutoMirrored.Filled.Send, "Send") }
+                    else FilledIconButton({ send() }, enabled = q.isNotBlank()) { Icon(Icons.AutoMirrored.Filled.Send, "Send") }
                 }
             }
         }
@@ -965,6 +1263,9 @@ fun SettingsScreen(s: AppState) {
             TextButton({ runCatching { Desktop.getDesktop().browse(URI(Updater.feedbackUrl)) } }) { Text("Send feedback") }
         }
         s.updateStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        AnswerSettings(s)
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Text("Look", style = MaterialTheme.typography.titleLarge)

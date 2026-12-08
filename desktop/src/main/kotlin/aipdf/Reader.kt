@@ -81,18 +81,9 @@ class TextDoc(val sections: List<String>, val rich: List<RichSection>? = null, v
     override fun close() { runCatching { zip?.close() } }
 }
 
-fun openText(f: File, kind: String): TextDoc = when (kind) {
-    "docx" -> runCatching { Formats.docxRich(f).takeIf { it.isNotEmpty() }!!.let { r -> TextDoc(r.map { it.text }, r, java.util.zip.ZipFile(f)) } }
-        .getOrElse { TextDoc(Formats.docxSections(f)) }
-    "epub" -> runCatching {
-        val r = Formats.epubChapterFiles(f).map { (dir, html) -> RichDoc.html(html, dir) }
-        TextDoc(r.map { it.text }, r, java.util.zip.ZipFile(f))
-    }.getOrElse { TextDoc(Formats.epubChapters(f)) }
-    else -> TextDoc(Formats.txtParts(f))
-}
 
-private val INVERT = ColorFilter.colorMatrix(ColorMatrix(floatArrayOf(
-    -1f, 0f, 0f, 0f, 255f, 0f, -1f, 0f, 0f, 255f, 0f, 0f, -1f, 0f, 255f, 0f, 0f, 0f, 1f, 0f)))
+private val INVERT by lazy { ColorFilter.colorMatrix(ColorMatrix(floatArrayOf(
+    -1f, 0f, 0f, 0f, 255f, 0f, -1f, 0f, 0f, 255f, 0f, 0f, -1f, 0f, 255f, 0f, 0f, 0f, 1f, 0f))) }
 
 @Composable
 fun Reader(s: AppState, req: ReadReq, onClose: () -> Unit) {
@@ -100,7 +91,7 @@ fun Reader(s: AppState, req: ReadReq, onClose: () -> Unit) {
         val r = withContext(Dispatchers.IO) {
             runCatching {
                 val f = File(req.book.path)
-                when (req.book.kind) { "epub", "txt", "docx" -> openText(f, req.book.kind); else -> PdfDoc(f) }
+                when (req.book.kind) { "epub", "txt", "docx" -> Formats.openText(f, req.book.kind); else -> PdfDoc(f) }
             }
         }
         value = r

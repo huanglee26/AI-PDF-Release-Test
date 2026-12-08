@@ -9,7 +9,7 @@ data class Hit(val fileId: Long, val book: String, val path: String, val page: I
 
 /** Library index in SQLite: one row per book + a full-text (FTS5, BM25-ranked) table of page chunks. */
 class Store(dbFile: File) {
-    private val c: Connection = DriverManager.getConnection("jdbc:sqlite:${dbFile.path}").apply {
+    internal val c: Connection = DriverManager.getConnection("jdbc:sqlite:${dbFile.path}").apply {
         createStatement().use { s ->
             s.executeUpdate("CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY, path TEXT UNIQUE, name TEXT, category TEXT, modified INTEGER, size INTEGER, pages INTEGER DEFAULT 0, done INTEGER DEFAULT 0, kind TEXT)")
             s.executeUpdate("CREATE VIRTUAL TABLE IF NOT EXISTS chunks USING fts5(text, file_id UNINDEXED, page UNINDEXED, tokenize='porter')")
@@ -99,13 +99,16 @@ class Store(dbFile: File) {
     }
 
     /** Best passages across the library (BM25 + fit to the question), one per page. */
-    @Synchronized fun search(q: String, category: String?, limit: Int = 5, core: List<String> = emptyList()): List<Hit> {
+    /** Best passages for a search; [only] limits it to chosen books. */
+    @Synchronized fun search(q: String, category: String?, limit: Int = 5, core: List<String> = emptyList(), only: Set<Long>? = null): List<Hit> {
         val t = TextUtil.terms(q); if (t.isEmpty()) return emptyList()
         val books = books().associateBy { it.id }
         val sql = "SELECT file_id, page, text FROM chunks WHERE chunks MATCH ?" +
-            (if (category != null) " AND file_id IN (SELECT id FROM files WHERE category=?)" else "") + " ORDER BY bm25(chunks) LIMIT 80"
+            (if (category != null && only == null) " AND file_id IN (SELECT id FROM files WHERE category=?)" else "") +
+            (if (only != null) " AND file_id IN (" + only.joinToString(",") { it.toString() }.ifEmpty { "-1" } + ")" else "") +
+            " ORDER BY bm25(chunks) LIMIT " + (if (limit > 20) 200 else 80)
         return c.prepareStatement(sql).use { p ->
-            p.setString(1, t.joinToString(" OR ")); if (category != null) p.setString(2, category)
+            p.setString(1, t.joinToString(" OR ")); if (category != null && only == null) p.setString(2, category)
             p.executeQuery().use { r ->
                 buildList {
                     while (r.next()) { val b = books[r.getLong(1)] ?: continue
@@ -165,8 +168,8 @@ class Store(dbFile: File) {
         }.distinctBy { it.first }.sortedBy { it.first }
     }
 
-    private fun exec(sql: String, vararg a: Any) = c.prepareStatement(sql).use { p ->
-        a.forEachIndexed { i, v -> when (v) { is Long -> p.setLong(i + 1, v); is Int -> p.setInt(i + 1, v); else -> p.setString(i + 1, v.toString()) } }
+    internal fun exec(sql: String, vararg a: Any) = c.prepareStatement(sql).use { p ->
+        a.forEachIndexed { i, v -> when (v) { is Long -> p.setLong(i + 1, v); is Int -> p.setInt(i + 1, v); is Double -> p.setDouble(i + 1, v); else -> p.setString(i + 1, v.toString()) } }
         p.executeUpdate()
     }
 }

@@ -48,6 +48,17 @@ object Formats {
         RichDoc.docx { name -> if (name.startsWith("word/media/")) null else z.getEntry(name)?.let { e -> z.getInputStream(e).use { it.readBytes() } } }
     }
 
+    /** A Word, EPUB or TXT book for the reader (Word and EPUB with their layout and pictures). */
+    fun openText(f: File, kind: String): TextDoc = when (kind) {
+        "docx" -> runCatching { docxRich(f).takeIf { it.isNotEmpty() }!!.let { r -> TextDoc(r.map { it.text }, r, java.util.zip.ZipFile(f)) } }
+            .getOrElse { TextDoc(docxSections(f)) }
+        "epub" -> runCatching {
+            val r = epubChapterFiles(f).map { (dir, html) -> RichDoc.html(html, dir) }
+            TextDoc(r.map { it.text }, r, java.util.zip.ZipFile(f))
+        }.getOrElse { TextDoc(epubChapters(f)) }
+        else -> TextDoc(txtParts(f))
+    }
+
     // ---------- EPUB ----------
     private class Opf(val dir: String, val items: Map<String, Map<String, String>>, val spine: List<String>, val text: String)
 

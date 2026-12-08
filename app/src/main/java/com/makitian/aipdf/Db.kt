@@ -790,31 +790,11 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 13) {
          * Short forms some books use (drug references like MIMS: "childn", "overwt", "w/"), written out in answers.
          * Only whole words; units such as "mg" are left alone.
          */
-        private val ABBREV = listOf(
-            "childn" to "children", "overwt" to "overweight", "wt" to "weight",
-            "w/o" to "without", "w/" to "with", "pts" to "patients", "pt" to "patient", "yr" to "years", "yrs" to "years",
-            "wk" to "week", "wks" to "weeks", "mth" to "month", "mths" to "months", "hr" to "hours", "hrs" to "hours",
-            "inj" to "injection", "tab" to "tablet", "tabs" to "tablets", "cap" to "capsule", "caps" to "capsules",
-            "soln" to "solution", "susp" to "suspension", "approx" to "approximately", "admin" to "administration",
-            "hx" to "history", "tx" to "treatment", "dx" to "diagnosis", "sx" to "symptoms", "infx" to "infection",
-            "impairmt" to "impairment",
-            "max" to "maximum",
-        ).filter { it.first != it.second }
-        private val ABBREV_RE = ABBREV.map { (k, v) ->
-            Regex("(?<![\\w/])" + Regex.escape(k) + (if (k.endsWith("/")) "" else "(?![\\w/])"), RegexOption.IGNORE_CASE) to v
-        }
-
-        /** Writes out short forms and removes stuttered repeats ("10 10 yr & & adolescents" → "10 years & adolescents"). */
-        fun tidy(answer: String): String {
-            var t = Llm.unloop(answer)
-            ABBREV_RE.forEach { (re, v) -> t = t.replace(re) { m -> if (m.value.first().isUpperCase()) v.replaceFirstChar { it.uppercase() } else v } }
-            t = t.replace(Regex("(?<![\\d.])(\\d+(?:\\.\\d+)?)\\s+\\1(?![\\d.])"), "$1")
-            t = t.replace(Regex("&\\s+&"), "&")
-            return t
-        }
+        /** Tidies the answer: repeats, the books' short forms in full words (shared with the PC app: AnswerKit.tidy). */
+        fun tidy(answer: String): String = AnswerKit.tidy(answer)
 
         /** Books for children (shown as PEDIATRIC so their doses aren't mistaken for adult ones). */
-        fun pediatric(name: String) = Regex("(?i)p(a)?ediatric|\\bpedia\\b|nelson|neonat|child").containsMatchIn(name)
+        fun pediatric(name: String) = AnswerKit.pediatric(name)
 
         /** Edition number from a book's name: "22nd Ed", "3E", "3-Ed", "20th". */
         fun edition(name: String): Int? =

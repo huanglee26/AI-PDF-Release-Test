@@ -104,16 +104,33 @@ fun selfTest(args: List<String>) {
             val pic = paras.flatMap { it.images }.firstOrNull()
             check("Word picture", pic != null && java.util.zip.ZipFile(f).use { z -> z.getEntry(pic.key) != null } && pic.ratio > 0.4f && pic.ratio < 0.6f, pic?.key)
             check("Word text same as index", Formats.docxSections(f) == listOf(sec.text), Formats.docxSections(f))
-            val doc = openText(f, "docx")
+            val doc = Formats.openText(f, "docx")
             check("Word opens with layout", doc.rich != null && doc.zip != null); doc.close()
         }
         val ep = lib.firstOrNull { it.kind == "epub" }
-        val ch = ep?.let { runCatching { openText(File(it.path), "epub") }.getOrNull() }
+        val ch = ep?.let { runCatching { Formats.openText(File(it.path), "epub") }.getOrNull() }
         check("EPUB opens with layout", ch?.rich?.size == 1 && ch.rich!![0].blocks.any { it is RichBlock.Table } &&
             ch.rich!![0].blocks.filterIsInstance<RichBlock.Para>().any { it.marker == "•" } &&
             ch.rich!![0].blocks.filterIsInstance<RichBlock.Para>().any { p -> p.images.any { i -> ch.zip!!.getEntry(i.key) != null } },
             ch?.rich?.firstOrNull()?.let { dumpBlocks(it) })
         ch?.close()
+    }
+
+    // ---- a deck made by hand: saved, reviewed, exported (no AI needed) ----
+    run {
+        val st = Store(File(work, "decktest.db")).also { it.ensureTables() }
+        val d = st.addDeck("Cards: test", "cards", 1, 1, 2)
+        st.saveItem(StudyItem(0, d, "card", "What absorbs red light?", emptyList(), "Chlorophyll ≥ µ", "", 1, 1))
+        val items = st.studyItems(d)
+        check("deck saved", items.size == 1 && st.decks().first().count == 1, items)
+        st.saveItem(StudyMaker.review(items[0], 2))
+        check("review schedules the card", st.studyItems(d)[0].due > System.currentTimeMillis(), st.studyItems(d)[0].due)
+        val pdfOut = File(work, "cards.pdf")
+        val r = runCatching { StudyPdf.write(pdfOut, "Cards: test", st.studyItems(d)) }
+        check("study PDF written", r.isSuccess && pdfOut.length() > 500, r.exceptionOrNull()?.message)
+        st.addAnnot(Annot(0, 1, 1, "texthl", "[0,5]", "Hello", "a note", 0xFFFFD600.toInt()))
+        st.addBookmark(1, 2, "Page 2"); st.addChapter(1, 1, "Chapter 1")
+        check("notes, bookmarks and chapters saved", st.annots(1).size == 1 && st.bookmarks(1).size == 1 && st.chapters(1).size == 1)
     }
 
     // ---- stopping and choosing another folder while reading ----
@@ -173,6 +190,34 @@ fun selfTest(args: List<String>) {
             println("FIGURE ANSWER:\n${f?.text}\n")
             check("AI answers with a figure", f != null && f.figure >= 0 && f.text.isNotBlank() && !f.text.contains("stopped with an error"), f?.text?.take(300))
             File(APP_DIR, "errors.log").takeIf { it.exists() }?.let { println("errors.log:\n" + it.readText().takeLast(3000)) }
+
+            // ---- saved answers and chat history ----
+            check("chats are kept", s.chats.isNotEmpty() && s.chatId != null, s.chats.map { it.title })
+            val ans = s.msgs.lastOrNull { !it.user }
+            if (ans != null) {
+                s.toggleSave(ans); waitFor("save", 10) { ans.savedId != null && s.saved.isNotEmpty() }
+                check("answer saved", s.saved.any { it.answer == ans.text }, s.saved.size)
+                val cid = s.chatId!!
+                s.newChat(); s.openChat(cid); waitFor("open chat", 10) { s.msgs.isNotEmpty() }
+                check("chat opens again", s.msgs.size >= 2 && s.msgs.any { it.savedId != null }, s.msgs.size)
+            }
+            // ---- a short quiz from the book ----
+            val bio = s.books.firstOrNull { it.kind == "pdf" }
+            if (bio != null) {
+                s.makeStudy(StudyReq("quiz", "mcq", "easy", 2, "Quiz: Biology", bio.id, 1, 2))
+                Thread.sleep(500)
+                waitFor("quiz", 900) { !s.generating }
+                val deck = s.decks.firstOrNull()
+                println("STUDY: status=${s.studyStatus} decks=${s.decks.map { it.name + ":" + it.count }}")
+                deck?.let { d -> s.studyItems(d.id).forEach { println("  Q: ${it.front} | ${it.choices} | ${it.answerText}") } }
+                check("quiz making ends without an error", s.studyStatus?.startsWith("Stopped") != true, s.studyStatus)
+                if (deck != null && deck.count > 0) {
+                    val anki = File(work, "quiz.txt"); val pdfOut = File(work, "quiz.pdf")
+                    s.exportDeck(deck, anki, false); s.exportDeck(deck, pdfOut, true)
+                    waitFor("export", 30) { anki.length() > 0 && pdfOut.length() > 0 }
+                    check("quiz exports (Anki and PDF)", anki.length() > 0 && pdfOut.length() > 500, "${anki.length()} / ${pdfOut.length()}")
+                }
+            }
         }
     } else println("SKIP model (no model file given)")
 

@@ -529,7 +529,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                     db.search(Db.expand(r.topic), emb.embed(r.topic), category, 12, core = Db.terms(r.topic), only = chosenBooks.ifEmpty { null })
                         .map { Triple(it.fileId, it.page, it.text) }
                 } else (r.from..r.to).map { p -> Triple(r.fileId, p, db.pageText(r.fileId, p)) }
-                val parts = StudyMaker.parts(pages)
+                val parts = StudyMaker.parts(pages) { it.replace(Db.LABEL, "") }
                 if (parts.isEmpty()) {
                     studyStatus = if (r.topic != null) "Nothing about \"${r.topic}\" was found in your books." else "These pages haven't been read into the app yet."
                     onReply?.invoke(studyStatus!!); return@launch
@@ -854,68 +854,8 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /**
-     * Safety net against made-up details: removes citations to sources that don't exist,
-     * and flags any number that appears in none of the sources.
-     */
-    /**
-     * Safety check on the answer: removes citations to sources that don't exist, and marks every number
-     * that isn't in the source the sentence cites (or in any source, if it cites none) with ⚠️.
-     */
-    private val UNITS = setOf("mg", "mcg", "µg", "g", "kg", "ml", "l", "dl", "mmol", "meq", "iu", "u", "units", "unit", "%", "mmhg", "mm", "cm", "h", "hr", "min")
-    private val NUM_UNIT = Regex("(?<![\\d./])(\\d+(?:\\.\\d+)?(?:/\\d+(?:\\.\\d+)?)?)(?![\\d])(?!\\.\\d)(\\s*(?:%|[A-Za-zµ][A-Za-zµ/]*))?")
-
-    private fun guard(answer: String, hits: List<Hit>): String {
-        fun norm(s: String) = s.replace(Regex("[\u2013\u2014\u2212]"), "-").replace(Regex("(?<=\\d),(?=\\d{3})"), "").replace('\u00A0', ' ')
-        val texts = hits.map { norm(it.text) }
-        val all = texts.joinToString(" ")
-        var flagged = false
-        val fixed = answer.replace(Regex("\\[(\\d+(?:\\s*,\\s*\\d+)*)\\]")) { m ->
-            val ok = m.groupValues[1].split(',').mapNotNull { it.trim().toIntOrNull() }.filter { it in 1..hits.size }
-            if (ok.isEmpty()) "" else "[" + ok.joinToString(", ") + "]"
-        }.lines().joinToString("\n") { raw ->
-            val line = norm(raw)
-            val cited = Regex("\\[([\\d,\\s]+)\\]").findAll(line).flatMap { it.groupValues[1].split(',') }
-                .mapNotNull { it.trim().toIntOrNull() }.filter { it in 1..hits.size }.toSet()
-            val src = if (cited.isEmpty()) all else cited.joinToString(" ") { texts[it - 1] }
-            val body = line.replace(Regex("\\[[\\d,\\s]+\\]"), "")
-            fun has(src: String, n: String) = Regex("(?<![\\d./])${Regex.escape(n)}(?![\\d])(?!\\.\\d)(?!/\\d)").containsMatchIn(src)
-            fun lev(a: String, b: String): Int {
-                val d = IntArray(b.length + 1) { it }
-                for (i in 1..a.length) {
-                    var prev = d[0]; d[0] = i
-                    for (j in 1..b.length) { val t = d[j]; d[j] = minOf(d[j] + 1, d[j - 1] + 1, prev + if (a[i - 1] == b[j - 1]) 0 else 1); prev = t }
-                }
-                return d[b.length]
-            }
-            // the model stutters on digits ("4111%" for "41%", "8775" for "875"): compare with repeats squashed
-            fun squash(x: String) = x.replace(Regex("(\\d)\\1+"), "$1")
-            val repair = HashMap<String, String>()
-            val bad = LinkedHashSet<String>()
-            // every number (also ratios like 875/125), with the unit after it: a dose is checked even if it's one digit
-            NUM_UNIT.findAll(body).forEach { m ->
-                val n = m.groupValues[1]
-                val unit = Regex("[A-Za-zµ%]+").find(m.groupValues[2])?.value?.lowercase()
-                val dose = unit != null && unit in UNITS
-                if ((n.length == 1 && !dose) || has(src, n) || has(all, n)) return@forEach
-                // the model slipped on a digit ("8775/125 mg" for the book's "875/125 mg", "1.1" for "11.1"):
-                // use the book's number when exactly one number in the sources is that close (and has the same unit)
-                val near = NUM_UNIT.findAll(all).map { it.groupValues[1] to Regex("[A-Za-zµ%]+").find(it.groupValues[2])?.value?.lowercase() }
-                    .filter { (c, _) -> c != n && c.length >= 2 && (lev(n, c) <= 1 || squash(n) == squash(c) || (c.length >= 3 && (n.startsWith(c) || n.endsWith(c) || c.startsWith(n) || c.endsWith(n)))) }
-                    .toList()
-                val sameUnit = if (unit != null) near.filter { it.second != null && (it.second!!.startsWith(unit) || unit.startsWith(it.second!!)) } else near
-                val fits = sameUnit.map { it.first }.distinct()
-                if (fits.size == 1 && (unit != null || n.length >= 3)) repair[n] = fits[0] else bad += n
-            }
-            var out = line
-            repair.forEach { (n, r) -> out = out.replace(Regex("(?<![\\d./])${Regex.escape(n)}(?![\\d])(?!\\.\\d)(?!/\\d)"), r) }
-            if (bad.isNotEmpty()) flagged = true
-            // mark the number itself, so it's clear which one to check
-            out = bad.fold(out) { acc, n -> acc.replace(Regex("(?<![\\d./])${Regex.escape(n)}(?![\\d])(?!\\.\\d)(?!/\\d)"), "$n⚠️") }
-            if (repair.isEmpty() && bad.isEmpty()) raw else out
-        }
-        return if (flagged) "$fixed\n\n_⚠️ marks a number that isn't in the book page it cites. Check the original page before using it._" else fixed
-    }
+    /** Number and citation check (shared with the PC app: AnswerKit.guard). */
+    private fun guard(answer: String, hits: List<Hit>): String = AnswerKit.guard(answer, hits.map { it.text })
 
     override fun onCleared() { llm.close() }
 }
