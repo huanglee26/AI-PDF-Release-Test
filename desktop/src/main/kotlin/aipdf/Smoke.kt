@@ -137,7 +137,7 @@ fun selfTest(args: List<String>) {
             check("a cover moves", m != null && kotlin.math.abs(m.left - 0.4f) < 1e-4f && kotlin.math.abs(m.bottom - 0.4f) < 1e-4f, m)
             val line = Ink.decode(Ink.moved(marks[0], O(0.1f, 0f)))?.pts
             check("a pen line moves", line != null && kotlin.math.abs(line[0].x - 0.2f) < 1e-4f, line)
-            val loop = listOf(O(0.05f, 0.05f), O(0.6f, 0.05f), O(0.6f, 0.5f), O(0.05f, 0.5f))
+            val loop = listOf(O(0.05f, 0.05f), O(0.65f, 0.05f), O(0.65f, 0.5f), O(0.05f, 0.5f))
             val inLoop = (marks.filter { it.page == 1 } + cover + sticky).filter { a -> Ink.points(a).let { it.isNotEmpty() && it.all { p -> PenGeometry.inside(loop, p) } } }.map { it.id }
             check("lasso picks the marks inside it", inLoop == listOf(1L, 2L, 4L), inLoop)
             check("eraser removes a cover", Ink.hit(cover, listOf(O(0.4f, 0.32f)), 0.02f))
