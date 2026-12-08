@@ -32,6 +32,12 @@ jobs:
         run: for f in RichDoc Answers StudyCore; do diff <(tail -n +2 app/src/main/java/com/makitian/aipdf/$f.kt) <(tail -n +2 desktop/src/main/kotlin/aipdf/$f.kt) || exit 1; done
       - run: gradle assembleDebug testDebugUnitTest --no-daemon --stacktrace -PndkVer=$NDK_VER -PcmakeVer=$CMAKE_VER
       - uses: actions/upload-artifact@v6
+        if: always()
+        with: { name: screens, path: app/build/shots, if-no-files-found: ignore }
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with: { name: test-report, path: app/build/reports/tests, if-no-files-found: ignore }
+      - uses: actions/upload-artifact@v6
         with:
           name: AI-PDF-apk
           path: app/build/outputs/apk/debug/*.apk
