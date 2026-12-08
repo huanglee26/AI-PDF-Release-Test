@@ -279,7 +279,7 @@ private fun ReaderBody(s: AppState, req: ReadReq, doc: Doc, onClose: () -> Unit,
                                     val fg = if (night) 0xFFDDDDDD.toInt() else MaterialTheme.colorScheme.onSurface.toArgb()
                                     val marks = pageAnnots.filter { it.type == "texthl" }.mapNotNull { a -> Ink.textRange(a, sec.text) }
                                     val styled = remember(sec, m, page, marks) { richText(sec, page, m, Color(0x99FFD600), marks) }
-                                    RichSectionView(sec, styled, page, fg, doc.zip, minOf(pageW, 820.dp)) { a, b -> sel = Triple(i, a, b) }
+                                    RichSectionView(sec, styled, page, fg, doc.zip, minOf(pageW, 820.dp, (maxWidth - 24.dp).coerceAtLeast(320.dp))) { a, b -> sel = Triple(i, a, b) }
                                 }
                             }
                         }
@@ -391,12 +391,12 @@ private fun ReaderPanel(s: AppState, book: Book, doc: Doc, annots: List<Annot>, 
         outline = when (doc) { is PdfDoc -> doc.outline(); is TextDoc -> List(doc.count) { Triple(it + 1, doc.title(it), 0) } }
     } }
     LaunchedEffect(book.id) { reload() }
-    Column(Modifier.width(340.dp).fillMaxHeight().background(MaterialTheme.colorScheme.surfaceContainerLow)) {
+    Column(Modifier.width(380.dp).fillMaxHeight().background(MaterialTheme.colorScheme.surfaceContainerLow)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             PrimaryTabRow(tab, Modifier.weight(1f)) {
-                Tab(tab == 0, { onTab(0) }, text = { Text("Contents") })
-                Tab(tab == 1, { onTab(1) }, text = { Text("Bookmarks") })
-                Tab(tab == 2, { onTab(2) }, text = { Text("Notes") })
+                Tab(tab == 0, { onTab(0) }, text = { Text("Contents", maxLines = 1, softWrap = false) })
+                Tab(tab == 1, { onTab(1) }, text = { Text("Bookmarks", maxLines = 1, softWrap = false) })
+                Tab(tab == 2, { onTab(2) }, text = { Text("Notes", maxLines = 1, softWrap = false) })
             }
             IconButton({ onTab(null) }) { Icon(Icons.Default.Close, "Close") }
         }

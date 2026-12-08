@@ -30,7 +30,7 @@ compose.desktop {
             appResourcesRootDir.set(project.layout.projectDirectory.dir("resources"))
             targetFormats(TargetFormat.Msi)
             packageName = "AI-PDF"
-            packageVersion = "1.2.3"
+            packageVersion = "1.3.0"
             description = "Offline study assistant for your own books"
             vendor = "MakiTiAn"
             // the Java parts the app uses (Java 25 can't copy "all modules": its jlink tool isn't packageable)

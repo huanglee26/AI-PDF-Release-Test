@@ -20,7 +20,12 @@ Each step is built, tested on a real phone and PC, and released before the next 
 - Edit, delete, add your own; export for Anki or as a printable PDF
 - 💡 Tips for better questions, clearer-question suggestions, better answer formats, and a second careful look before saying "not found"
 
-## v1.2.3 — Fixes (this release)
+## v1.3 — Word and EPUB layout, Windows catches up (this release)
+- Word and EPUB books show as written: headings, bold and colour, bullet and numbered lists, tables and pictures (click or tap a picture to enlarge)
+- Windows now has what the phone has: chat history, saved answers, quizzes and flashcards, highlights and notes, pen and highlighter on PDF pages, bookmarks, contents with your own chapters, choosing books, comparing books, AI freedom, the number checks, and saving a PDF copy with your notes
+- The phone and the PC now share the same code for answers, quizzes and Word/EPUB layout, so they stay alike
+
+## v1.2.3 — Fixes
 - Windows: when the AI can't look at a figure on this PC, it answers from the text instead of showing an error; errors are kept in errors.log for reporting
 - Android: closing the app from Recent apps is no longer reported as a crash
 
@@ -35,7 +40,7 @@ Each step is built, tested on a real phone and PC, and released before the next 
 - The PDFium version is fixed, so an outside update can't change the app unexpectedly
 - Fixes: Back from a quiz's source page returns to the quiz; Contents button in portrait; "Case-based" label
 
-## v1.3 — Pen toolbar
+## v1.4 — Pen toolbar
 A clean toolbar with similar tools grouped. Tap a tool to use it; tap it again for its options.
 
 | Button | What's inside |
@@ -53,14 +58,14 @@ Toolbar settings:
 - Choose which tools show and in what order
 - Collapse it to one pen button, or hide it
 
-## v1.4 — Notebooks
+## v1.5 — Notebooks
 - Separate notebooks for each topic, each with pages. Paper can be lined, grid or blank.
 - Typing and handwriting on the same page
 - Opens under the book, or beside it in landscape; drag to resize, or switch to full screen
 - One notebook can link to many books: **Add to note** from an AI answer or a highlight brings in the source, like "Nelson p. 4502". Tap it to jump back to that page.
 - Export a notebook as a PDF
 
-## v1.5 — Algorithm maker
+## v1.6 — Algorithm maker
 - Flowchart shapes: start/end, step, decision diamond and note, with arrows labelled Yes and No
 - Drag to move, tap to edit, **Tidy** to arrange everything neatly
 - **AI draft:** turn a passage, an AI answer or your outline into a flowchart, then edit it
@@ -68,9 +73,9 @@ Toolbar settings:
 - Rough hand-drawn boxes and arrows snap into neat shapes
 - Export as an image or PDF, or put it into a notebook page
 
-## v1.6 — AI on your notes
+## v1.7 — AI on your notes
 - Ask questions that use your notebooks plus your books
 - Make a quiz or flashcards from a notebook
 
 ## Windows catch-up
-After each Android step is stable, the Windows app gets the same features. The Windows app already lags Android on these: choosing books, the number checks, AI freedom, text selection.
+Caught up in v1.3. From now on, each new feature comes to both. Not on Windows: reading the meaning of words (the phone's extra word-matching search) and the stylus-only drawing mode.
