@@ -24,6 +24,7 @@ jobs:
           m org/jetbrains/compose/material/material-icons-extended-desktop
           g com/google/ai/edge/litertlm/litertlm-jvm
           m org/robolectric/robolectric
+          m com/microsoft/onnxruntime/onnxruntime
           g androidx/test/ext/junit
           m io/github/takahirom/roborazzi/roborazzi-compose
           curl -fsSL https://services.gradle.org/versions/current | grep -o '"version" *: *"[^"]*"'
