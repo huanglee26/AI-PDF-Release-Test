@@ -117,7 +117,10 @@ fun selfTest(args: List<String>) {
             check("Word picture", pic != null && java.util.zip.ZipFile(f).use { z -> z.getEntry(pic.key) != null } && pic.ratio > 0.4f && pic.ratio < 0.6f, pic?.key)
             check("Word text same as index", Formats.docxSections(f) == listOf(sec.text), Formats.docxSections(f))
             val doc = Formats.openText(f, "docx")
-            check("Word opens with layout", doc.rich != null && doc.zip != null); doc.close()
+            check("Word opens with layout", doc.rich != null && doc.zip != null)
+            val shots = File(work, "shots")
+            check("Word page draws", Shots.section(shots, "word", doc, 0, false) && Shots.section(shots, "word", doc, 0, true))
+            doc.close()
         }
         val ep = lib.firstOrNull { it.kind == "epub" }
         val ch = ep?.let { runCatching { Formats.openText(File(it.path), "epub") }.getOrNull() }
@@ -125,6 +128,7 @@ fun selfTest(args: List<String>) {
             ch.rich!![0].blocks.filterIsInstance<RichBlock.Para>().any { it.marker == "•" } &&
             ch.rich!![0].blocks.filterIsInstance<RichBlock.Para>().any { p -> p.images.any { i -> ch.zip!!.getEntry(i.key) != null } },
             ch?.rich?.firstOrNull()?.let { dumpBlocks(it) })
+        if (ch != null) check("EPUB page draws", Shots.section(File(work, "shots"), "epub", ch, 0, false))
         ch?.close()
     }
 
@@ -251,12 +255,19 @@ fun writeRichDocx(f: File) {
         fun p(text: String, pPr: String = "", rPr: String = "") = "<w:p><w:pPr>$pPr</w:pPr><w:r>${if (rPr.isEmpty()) "" else "<w:rPr>$rPr</w:rPr>"}<w:t xml:space=\"preserve\">$text</w:t></w:r></w:p>"
         val num = { id: Int -> "<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"$id\"/></w:numPr>" }
         put("word/document.xml", "<?xml version=\"1.0\"?><w:document><w:body>" +
-            p("Dengue", "<w:pStyle w:val=\"Heading1\"/>") +
+            "<w:p><w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr><w:r><w:rPr><w:b/><w:color w:val=\"1F4E79\"/></w:rPr><w:t>Dengue</w:t></w:r></w:p>" +
+            "<w:p><w:pPr><w:pStyle w:val=\"Heading2\"/></w:pPr><w:r><w:rPr><w:b/><w:color w:val=\"2E5F8A\"/></w:rPr><w:t>A. Vectors (Global Situationer)</w:t></w:r></w:p>" +
+            "<w:p><w:pPr>${num(2)}</w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t xml:space=\"preserve\">Activity: </w:t></w:r><w:r><w:t>Active and biting primarily during the daytime.</w:t></w:r></w:p>" +
             "<w:p><w:r><w:t xml:space=\"preserve\">Give oral </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>fluids</w:t></w:r><w:r><w:t xml:space=\"preserve\"> early.</w:t></w:r></w:p>" +
             p("Check hydration", num(1)) + p("Check platelets", num(1)) + p("Paracetamol for fever", num(2)) +
             "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"3000\"/><w:gridCol w:w=\"6000\"/></w:tblGrid>" +
             "<w:tr><w:tc><w:tcPr><w:shd w:val=\"clear\" w:fill=\"D9E6F2\"/></w:tcPr>${p("Phase")}</w:tc><w:tc>${p("Days")}</w:tc></w:tr>" +
             "<w:tr><w:tc>${p("Febrile")}</w:tc><w:tc>${p("1 to 3")}</w:tc></w:tr></w:tbl>" +
+            "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"2000\"/><w:gridCol w:w=\"3000\"/><w:gridCol w:w=\"3000\"/><w:gridCol w:w=\"3000\"/></w:tblGrid>" +
+            "<w:tr>" + listOf("Certainty of the evidence", "Manifestations of dengue", "Manifestations of chikungunya", "Manifestations of Zika").joinToString("") {
+                "<w:tc><w:tcPr><w:shd w:val=\"clear\" w:fill=\"D9E6F2\"/></w:tcPr><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>$it</w:t></w:r></w:p></w:tc>" } + "</w:tr>" +
+            "<w:tr>" + listOf("HIGH (findings that differentiate them)", "Thrombocytopenia; Progressive increase in haematocrit; Leukopenia", "Arthralgia", "Pruritus")
+                .joinToString("") { "<w:tc>${p(it)}</w:tc>" } + "</w:tr></w:tbl>" +
             "<w:p><w:r><w:drawing><wp:inline><wp:extent cx=\"1905000\" cy=\"952500\"/><a:graphic><a:blip r:embed=\"rId5\"/></a:graphic></wp:inline></w:drawing></w:r></w:p>" +
             p("The end.") + "</w:body></w:document>")
         z.putNextEntry(ZipEntry("word/media/pic.png")); javax.imageio.ImageIO.write(java.awt.image.BufferedImage(40, 20, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", z)

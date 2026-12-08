@@ -95,6 +95,9 @@ jobs:
       - uses: actions/upload-artifact@v6
         if: always()
         with: { name: window-picture, path: window.png, if-no-files-found: ignore }
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with: { name: screens, path: "${{ runner.temp }}/selftest/shots", if-no-files-found: ignore }
       - name: Zip it
         shell: pwsh
         run: Compress-Archive -Path desktop/build/compose/binaries/main/app/AI-PDF -DestinationPath AI-PDF-Windows.zip
