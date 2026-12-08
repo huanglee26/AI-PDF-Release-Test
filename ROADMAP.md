@@ -41,7 +41,7 @@ Each step is built, tested on a real phone and PC, and released before the next 
 - The PDFium version is fixed, so an outside update can't change the app unexpectedly
 - Fixes: Back from a quiz's source page returns to the quiz; Contents button in portrait; "Case-based" label
 
-## v1.4 — Pen toolbar, search by meaning on Windows, longer quizzes (this release)
+## v1.4 — Pen toolbar, search by meaning on Windows, longer quizzes
 Includes everything in v1.3.
 
 A new toolbar on PDF pages, the same on the phone and the PC. Tap a tool to use it; tap it again for its options.
@@ -65,14 +65,37 @@ Also in v1.4:
 - Quizzes and flashcards: choose up to 50, 100 or 200 per set in Settings, with a warning that big sets take long
 - The app opens smoothly: it reads the library only when books changed, reads at low priority, and loads the AI a moment later; "Getting ready…" no longer stays on screen
 
-Still to come for the pen: pressure, saved pen presets, rough shapes that snap, resizing and copying a selection, a floating toolbar.
+## v1.4.1 — Fixes
+- The S Pen no longer slides a zoomed page while you write
+- Calculations: a list's "- " isn't read as a minus, notes aren't doubled, working steps are flagged but never changed, the question's values are spelled out for the AI
+- Pages of doses are no longer mistaken for an index and pushed down the results
 
-## v1.5 — Notebooks
-- Separate notebooks for each topic, each with pages. Paper can be lined, grid or blank.
-- Typing and handwriting on the same page
-- Opens under the book, or beside it in landscape; drag to resize, or switch to full screen
-- One notebook can link to many books: **Add to note** from an AI answer or a highlight brings in the source, like "Nelson p. 4502". Tap it to jump back to that page.
-- Export a notebook as a PDF
+## v1.5 — Notebooks, sharper source picking, pen extras (test build)
+**Notebooks**
+- A notebook for each topic, with pages; paper can be lined, grid or blank (Saved → Notebooks)
+- Typing and drawing on the same page (Type | Draw)
+- Opens beside the book (under it on a phone held upright); drag the bar to resize, or switch to full screen
+- **Add to note** from an AI answer, selected text or a highlight brings in the source, like "Nelson p. 4502"; tap it to jump back to that page
+- Save a notebook as a PDF
+
+**Finding the right page**
+- **Sharper source picking:** a second small model (about 23 MB, downloaded once) reads your question with each of the best passages and picks those that really answer it
+- Section titles count ("Dengue › Treatment" beats a page that only mentions dengue)
+- Index, contents and reference pages are pushed down
+- The kind of question counts: a dose question prefers pages with doses, a treatment question the management section
+- When one book clearly answers, the answer keeps to it
+- The AI gets the part of each page around your question's words, so it answers faster and gets confused less
+- Faster: fewer database trips, and a question asked again comes from memory
+- **Search check** (Settings): your own questions with the page that answers them, to see how often the app finds it. On the built-in test library (30 questions) the right page is now in the top 3 for 30 of 30
+
+**Pen**
+- Pressure: the S Pen line gets thicker the harder you press (can be turned off)
+- Saved pens: keep up to 3 colour and thickness combinations
+- Hold still at the end of a drawing and it snaps into a straight line, circle, rectangle, triangle or diamond
+- Select: drag the frame's corner to resize; Copy and Delete above the page
+- Floating toolbar: drag it anywhere on the page
+
+Still to come for the pen: resizing a selection's text highlights, a "tidy" for typed notes.
 
 ## v1.6 — Algorithm maker
 - Flowchart shapes: start/end, step, decision diamond and note, with arrows labelled Yes and No

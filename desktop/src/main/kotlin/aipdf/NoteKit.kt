@@ -290,7 +290,7 @@ private fun NotePageView(p: NPage, paper: String, draw: Boolean, pen: PenState, 
         Canvas(Modifier.matchParentSize()) { NoteKit.drawPaper(this, paper, dark) }
         BasicTextField(tf, { v -> tf = v; if (v.text != p.text) onText(v.text) },
             Modifier.fillMaxSize().padding(start = maxWidth * NoteKit.MARGIN_LEFT, end = maxWidth * 0.05f,
-                top = maxWidth * NoteKit.MARGIN_TOP + maxWidth * NoteKit.GAP * 0.22f, bottom = maxWidth * 0.06f),
+                top = maxWidth * NoteKit.MARGIN_TOP + maxWidth * NoteKit.GAP * 0.3f, bottom = maxWidth * 0.06f),
             readOnly = draw, textStyle = TextStyle(color = ink, fontSize = gapSp * 0.62f, lineHeight = gapSp),
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary), visualTransformation = NoteKit.LinkLabels(linkColor))
         // drawing on top while Draw is on
@@ -339,7 +339,10 @@ private fun NotePageView(p: NPage, paper: String, draw: Boolean, pen: PenState, 
         Row(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(6.dp).then(if (links.isEmpty()) Modifier else Modifier.horizontalScroll(rememberScrollState())),
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             links.distinctBy { it.second to it.third }.forEach { (label, fid, pg) ->
-                AssistChip({ onOpen(fid, pg) }, { Text(label, maxLines = 1) }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(16.dp)) })
+                // the page is paper-coloured whatever the app's theme, so the chips use the page's colours
+                AssistChip({ onOpen(fid, pg) }, { Text(label, maxLines = 1) }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(16.dp)) },
+                    colors = AssistChipDefaults.assistChipColors(containerColor = if (dark) Color(0xFF2A2A2A) else Color(0xFFEEF3FB),
+                        labelColor = ink, leadingIconContentColor = linkColor))
             }
             Spacer(Modifier.weight(1f))
             if (onDelete != null) {

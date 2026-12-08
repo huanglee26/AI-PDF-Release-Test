@@ -345,7 +345,7 @@ class AppState(private val scope: CoroutineScope) {
                     var line = 0
                     NoteKit.plain(p.text).split('\n').forEach { para ->
                         var cur = ""
-                        fun flush() { val yy = h - (NoteKit.MARGIN_TOP * w + gap * (line + 1) - gap * 0.25f); if (yy > 20) { cs.beginText(); cs.setFont(font, size); cs.newLineAtOffset(left, yy); cs.showText(safe(cur)); cs.endText() }; line++; cur = "" }
+                        fun flush() { val yy = h - (NoteKit.MARGIN_TOP * w + gap * (line + 1) - gap * 0.15f); if (yy > 20) { cs.beginText(); cs.setFont(font, size); cs.newLineAtOffset(left, yy); cs.showText(safe(cur)); cs.endText() }; line++; cur = "" }
                         para.split(' ').forEach { word ->
                             val next = if (cur.isEmpty()) word else "$cur $word"
                             if (font.getStringWidth(safe(next)) / 1000 * size > maxW && cur.isNotEmpty()) { flush(); cur = word } else cur = next

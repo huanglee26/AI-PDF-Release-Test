@@ -99,7 +99,16 @@ Open a book from the **Library** tab. At the top there's a **Read | Edit** switc
 - The pen toolbar has **Pen**, **Highlighter**, **Highlight text**, **Eraser**, **Shapes**, **Select** (draw around marks, then drag them), **Mask** (cover text to test yourself; tap a cover to show it) and **Sticky note**. Tap a tool to use it; tap it again for its colour, thickness and other options.
 - Hold the pen still at the end of a line to make it straight.
 - The S Pen draws; your finger scrolls. Highlight text, Select, Mask and Sticky note also work with a finger. Turn on **Draw with finger** in the **⋮** menu to draw with your finger instead.
-- The gear on the toolbar moves it to the top, bottom, left or right, chooses which tools show, or folds it to one button.
+- The gear on the toolbar moves it to the top, bottom, left or right, makes it float (drag it by its handle), chooses which tools show, or folds it to one button.
+- Tap the pen twice for pressure and **Saved pens**. Hold the pen still at the end of a drawing to snap it into a line, circle, rectangle, triangle or diamond.
+- **Select:** draw around marks, then drag them, drag the corner to resize, or use **Copy** and **Delete** above the page.
+
+### Notebooks
+
+- **Saved → Notebooks → New:** a notebook for a topic, with lined, grid or blank pages. **Type** to write with the keyboard, **Draw** to write with the S Pen.
+- **Add to note** under an AI answer, or **Notebook** after selecting text in a book, adds the passage with a link like "Nelson p. 4502". Tap the link at the bottom of the page to jump back.
+- In a book, **⋮ → Open a notebook beside the book** (under the book when the phone is upright). Drag the bar between them to resize, or use full screen.
+- The PDF button saves the notebook as a PDF.
 
 **View** (the sliders button at the top)
 - Page color: Day, Gray paper or Night.

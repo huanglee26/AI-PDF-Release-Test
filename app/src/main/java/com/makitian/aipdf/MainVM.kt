@@ -307,7 +307,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                     val left = NoteKit.MARGIN_LEFT * w; val tw = (w - left - w * 0.05f).toInt()
                     val text = NoteKit.plain(p.text)
                     val layout = android.text.StaticLayout.Builder.obtain(text, 0, text.length, tp, tw).setLineSpacing(gap - tp.fontSpacing, 1f).build()
-                    c.save(); c.translate(left, NoteKit.MARGIN_TOP * w + gap * 0.22f); layout.draw(c); c.restore()
+                    c.save(); c.translate(left, NoteKit.MARGIN_TOP * w + gap * 0.3f); layout.draw(c); c.restore()
                     NoteKit.decode(p.ink).forEach { st ->
                         val paint = android.graphics.Paint().apply {
                             isAntiAlias = true; style = android.graphics.Paint.Style.STROKE; strokeJoin = android.graphics.Paint.Join.ROUND
