@@ -67,19 +67,38 @@ class AnswerFlow(
         return null
     }
 
-    /** Swaps passages that don't help for the next best ones (never the one whose picture is shown). Returns how many. */
+    /**
+     * About something else: another passage has every word of what the question is about (its topic) and this one has none
+     * ("amoxicillin pneumonia": a page on cefalexin for skin infections). Never true when no passage has the whole topic,
+     * so books that use other words for it (heart attack / myocardial infarction) are left alone.
+     */
+    private fun offTopic(topic: List<String>, s: Src, all: List<Src>): Boolean {
+        if (topic.isEmpty()) return false
+        val low = s.text.lowercase()
+        if (topic.any { low.contains(it) }) return false
+        return all.any { o -> o !== s && o.text.lowercase().let { t -> topic.all { t.contains(it) } } }
+    }
+
+    /**
+     * Swaps passages that don't help for the next best ones (never the one whose picture is shown); one about something else
+     * than the question is left out if nothing better is found. Returns how many were swapped.
+     */
     private fun screen(q: String, srcs: MutableList<Src>, reserve: ArrayDeque<Src>, keep: Src?): Int {
-        if (reserve.isEmpty()) return 0
+        val topic = AnswerKit.topic(q)
+        val off = srcs.filter { it !== keep && offTopic(topic, it, srcs) }.toSet()
+        if (reserve.isEmpty()) { if (off.isNotEmpty() && off.size < srcs.size) srcs.removeAll { it in off }; return 0 }
         val sc = runCatching { score?.invoke(q, srcs.map { it.text.take(1200) }) }.getOrNull()?.takeIf { it.size == srcs.size }
         val best = sc?.maxOrNull()
         var swaps = 0
+        val gone = HashSet<Src>()
         for (i in srcs.indices) {
-            if (srcs[i] === keep || swaps >= MAX_SWAPS) continue
+            if (srcs[i] === keep) continue
             val far = sc != null && best != null && sc[i] < -7f && best - sc[i] > 6f
-            if (helps(q, srcs[i], null) && !far) continue
-            val r = next(q, reserve, srcs) ?: break
-            srcs[i] = r; swaps++
+            if (helps(q, srcs[i], null) && !far && srcs[i] !in off) continue
+            val r = if (swaps < MAX_SWAPS) next(q, reserve, srcs)?.takeIf { !offTopic(topic, it, srcs) } else null
+            if (r != null) { srcs[i] = r; swaps++ } else if (srcs[i] in off) gone += srcs[i]
         }
+        if (gone.size < srcs.size) srcs.removeAll { it in gone }
         return swaps
     }
 
@@ -242,7 +261,7 @@ class AnswerFlow(
         val edits = HashMap<Int, MutableList<Triple<Int, Int, String>>>()
         var searches = 0; var flagged = false
         for (s in ss) {
-            fun ok(src: Src) = AnswerKit.backed(s.text, src.text) >= AnswerKit.SUPPORTED
+            fun ok(src: Src) = AnswerKit.backed(s.text, src.text, q) >= AnswerKit.SUPPORTED
             val cited = s.cites.filter { it in 1..srcs.size }
             if (cited.isNotEmpty() && cited.any { ok(srcs[it - 1]) }) continue
             var at = srcs.indexOfFirst { ok(it) }

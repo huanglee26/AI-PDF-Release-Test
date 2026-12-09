@@ -19,7 +19,7 @@ class AnswerFlowTest {
 
     // the pages the flow tests use
     private val a = Src("Peds", "p.", 1, "Pneumonia in children. Oral amoxicillin is the first-line treatment for a child who can take oral medicine. Review after 48 hours.", ref = "a")
-    private val b = Src("Cardio", "p.", 9, "Heart failure in children. Loop diuretics relieve congestion.", ref = "b")
+    private val b = Src("Cardio", "p.", 9, "Heart failure in children with pneumonia. Loop diuretics relieve congestion.", ref = "b")
     private val b0 = Src("Cardio", "p.", 9, "Heart failure. Loop diuretics relieve congestion.", ref = "b")
     private val c = Src("Pharm", "p.", 2, "Amoxicillin for pneumonia in children: 40 to 45 mg/kg twice daily for 5 days.", ref = "c")
     private val d = Src("ID", "p.", 7, "Severe pneumonia needs admission, oxygen and intravenous ampicillin with gentamicin.", ref = "d")
@@ -51,6 +51,7 @@ class AnswerFlowTest {
         check("askBack weight", AnswerKit.askBack("What is the ceftriaxone dose for a child?", listOf("Ceftriaxone 50 mg/kg/dose once daily"))?.contains("weight") == true)
         check("askBack none with weight", AnswerKit.askBack("ceftriaxone dose for a 20 kg child", listOf("Ceftriaxone 50 mg/kg/dose")) == null)
         check("askBack age", AnswerKit.askBack("paracetamol dose", listOf("Paracetamol for children 15 mg/kg. Adult dose 1 g"))!!.let { it.contains("child or an adult") && it.contains("weight") })
+        check("askBack not when the books don't have the drug", AnswerKit.askBack("What is the dose of vancomycin for MRSA?", listOf("Clindamycin for children 10 mg/kg. Adults 300 mg")) == null)
         check("askBack not a dose question", AnswerKit.askBack("what is dengue", listOf("15 mg/kg")) == null)
         check("askBack adult no weight", AnswerKit.askBack("adult dose of paracetamol", listOf("children 15 mg/kg; adults 1 g")) == null)
     }
@@ -129,5 +130,27 @@ class AnswerFlowTest {
         check("widen start mid-sentence", SearchKit.widen("[Shock] over 15 minutes. Then reassess.", "Earlier text. Give 20 mL/kg of isotonic fluid", null) == "[Shock] Give 20 mL/kg of isotonic fluid over 15 minutes. Then reassess.",
             SearchKit.widen("[Shock] over 15 minutes. Then reassess.", "Earlier text. Give 20 mL/kg of isotonic fluid", null))
         check("widen complete text unchanged", SearchKit.widen("All done.", "x y", "next.") == "All done.")
+    }
+
+    @Test fun checkingIsFair() = runBlocking {
+        // a short form spelled out, and the question's own words, count as backed
+        val mi = "ST elevation needs reperfusion: primary PCI within 120 minutes, or fibrinolysis when PCI is not available."
+        check("short form spelled out", AnswerKit.backed("Fibrinolysis is an alternative when primary percutaneous coronary intervention is not available", mi, "How is STEMI treated?") >= AnswerKit.SUPPORTED)
+        // sentences about the books themselves aren't checked
+        check("not-covered sentence skipped", AnswerKit.sentences("The sources do not provide details on the specific procedures for primary PCI [1].").isEmpty())
+        check("topic", AnswerKit.topic("What is the dose of amoxicillin for a child with pneumonia?") == listOf("amoxi", "pneum"), AnswerKit.topic("What is the dose of amoxicillin for a child with pneumonia?"))
+        // a page about another drug is left out when another page has the whole topic
+        val skin = Src("Skin", "p.", 1, "| Drug: Cefalexin | Children: 25 mg/kg every 6 hours |", ref = "skin")
+        val v = V()
+        val used = AnswerFlow({ p, _, _, _, on -> on(if (p.contains("follow-up")) "" else "Amoxicillin 40 to 45 mg/kg twice daily [1]."); false })
+            .write(Ask("dose of amoxicillin for a child with pneumonia", "dose of amoxicillin for a child with pneumonia", null, null, "detailed", "strict", false, 900, 900, 5400),
+                listOf(c, skin), emptyList(), v)
+        check("off-topic page left out", used.map { it.ref } == listOf("c"), used.map { it.ref })
+        // but kept when no page has the whole topic (other words for it)
+        val heart = Src("Adult", "p.", 2, "Myocardial infarction. Give aspirin 300 mg.", ref = "mi")
+        val hf = Src("Adult", "p.", 3, "Heart failure. Loop diuretics.", ref = "hf")
+        val used2 = AnswerFlow({ p, _, _, _, on -> on(if (p.contains("follow-up")) "" else "Give aspirin [1]."); false })
+            .write(Ask("heart attack treatment", "heart attack treatment", null, null, "detailed", "strict", false, 900, 900, 5400), listOf(heart, hf), emptyList(), V())
+        check("other words for the topic: kept", used2.size == 2, used2.map { it.ref })
     }
 }

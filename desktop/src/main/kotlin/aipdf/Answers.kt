@@ -130,7 +130,8 @@ Rules:
         // "36kg" → "36 kg": small models misread numbers stuck to units
         val q = Calc.spaced(q0)
         append(RULES).append("\n").append(freedomRule(freedom)).append("\n").append(styleRule(style)).append(" ").append(shape(q, style)).append("\n\n")
-        if (facts) append("Each source below gives only its lines that answer the question (picked from the book page). Use all of them that fit the question.\n\n")
+        if (facts) append("Each source below gives only its lines that answer the question (picked from the book page). Use the ones about exactly what " +
+            "was asked; leave out facts about other diseases, drugs or topics.\n\n")
         if (figure >= 0) append("The attached image is the page of source [${figure + 1}]. Use it to follow flowcharts, boxes, arrows, tables and figures " +
             "(for a flowchart, give the steps in order with their Yes/No branches). Numbers must still match the sources.\n\n")
         if (plans(style)) append("First write NOTES: and, in a few short lines, list which source answers which part of the question. " +
@@ -327,6 +328,7 @@ Rules:
         append("You are choosing the lines of each SOURCE that answer a QUESTION. Each source is split into numbered lines.\n")
         append("Reply with one line per source, in this form:\n[1] 2, 3, 5\n[2] none\n")
         append("List a line if it gives facts the answer needs (names, numbers, doses, steps, criteria, warnings). ")
+        append("A line about another disease, drug or topic than the one asked about does not help. ")
         append("Write none if the source doesn't help answer this question. Reply with the list only.\n\n")
         append("SOURCES:\n")
         srcs.forEachIndexed { i, s ->
@@ -379,13 +381,42 @@ Rules:
     /** The words of a sentence that carry its meaning, cut to short stems. */
     fun meaning(s: String) = Regex("[\\p{L}][\\p{L}-]{3,}").findAll(s.lowercase()).map { it.value }.filter { it !in COMMON }.map(::key).distinct().toList()
 
-    /** 0..1: how much of the sentence's meaning words the text has. */
-    fun backed(sentence: String, text: String): Double {
-        val w = meaning(sentence)
+    // words of a question that say what kind of answer is wanted, not what it's about
+    private val ASKING = setOf("dose", "doses", "dosage", "treat", "treated", "treatment", "manage", "management", "diagnose", "diagnosed", "diagnosis",
+        "signs", "symptoms", "cause", "causes", "child", "children", "adult", "adults", "drug", "drugs", "type", "much", "many", "oral", "rate", "start",
+        "started", "line", "effects", "side", "maximum", "minimum", "normal", "define", "definition", "mean", "means", "explain", "describe", "long",
+        "often", "test", "tests", "given", "best", "recommended", "infant", "baby", "elderly", "adolescent").map(::key).toSet()
+
+    /** What the question is about: its meaning words without the ones that ask for a kind of answer ("dose", "treatment"…). */
+    fun topic(q: String) = meaning(q).filter { it !in ASKING }
+
+    /** The text has the word stem. */
+    private fun keys(text: String) = Regex("[\\p{L}][\\p{L}-]{3,}").findAll(text.lowercase()).map { key(it.value) }.toHashSet()
+
+    /**
+     * 0..1: how much of the sentence's meaning words the text has. Words from the question don't need backing (they restate it),
+     * and words spelled out from a short form the text uses count ("percutaneous coronary intervention" for PCI).
+     */
+    fun backed(sentence: String, text: String, question: String = ""): Double {
+        val asked = meaning(question).toSet()
+        val w = meaning(sentence).filter { it !in asked }
         if (w.isEmpty()) return 1.0
-        val have = Regex("[\\p{L}][\\p{L}-]{3,}").findAll(text.lowercase()).map { key(it.value) }.toHashSet()
-        return w.count { it in have }.toDouble() / w.size
+        val have = keys(text)
+        val shorts = Regex("\\b[A-Z][A-Z0-9]{1,5}\\b").findAll(text).map { it.value.filter { c -> c.isLetter() } }.filter { it.length >= 2 }.toSet()
+        val spelled = HashSet<String>()
+        if (shorts.isNotEmpty()) {
+            val words = Regex("[\\p{L}][\\p{L}-]*").findAll(sentence).map { it.value }.toList()
+            for (n in 2..5) for (i in 0..words.size - n) {
+                val run = words.subList(i, i + n)
+                if (run.joinToString("") { it.first().uppercase() } in shorts) run.forEach { spelled += key(it.lowercase()) }
+            }
+        }
+        return w.count { it in have || it in spelled }.toDouble() / w.size
     }
+
+    // a sentence about the books themselves ("the sources don't cover…", "this is from the section on…"): nothing to back up
+    private val ABOUT_BOOKS = Regex("(?i)\\b(sources?|books?|library|passages?|sections?|pages?)\\b[^.]*\\b(do(es)?n['’]t|do(es)? not|not)\\b|not (covered|mentioned|found|provided)|" +
+        "\\b(is|are) (found|derived|taken) (in|from)\\b|\\baccording to the (sources?|books?)\\b")
 
     /** One sentence of an answer, where it sits, and the sources it cites. */
     class Sentence(val line: Int, val start: Int, val end: Int, val text: String, val cites: List<Int>)
@@ -416,7 +447,7 @@ Rules:
                     val piece = line.substring(a, e)
                     val cites = CITE.findAll(piece).flatMap { m -> m.groupValues[1].split(',').mapNotNull { it.trim().toIntOrNull() } }.distinct().toList()
                     val plain = piece.replace(CITE, "").replace("**", "").trim().trimStart('-', '*', '•', ' ').replace(Regex("^\\d+\\.\\s+"), "")
-                    if (meaning(plain).size >= 4) out += Sentence(li, a, e, plain, cites.ifEmpty { lineCites })
+                    if (meaning(plain).size >= 4 && !ABOUT_BOOKS.containsMatchIn(plain)) out += Sentence(li, a, e, plain, cites.ifEmpty { lineCites })
                     if (e >= line.length) break
                     a = e; i = e
                     continue
@@ -428,10 +459,10 @@ Rules:
     }
 
     /** Share of the answer's checkable sentences that the cited pages (or, without a citation, any page) back up. */
-    fun backedShare(answer: String, texts: List<String>): Double {
+    fun backedShare(answer: String, texts: List<String>, question: String = ""): Double {
         val ss = sentences(answer)
         if (ss.isEmpty()) return 1.0
-        return ss.count { s -> val src = s.cites.filter { it in 1..texts.size }.map { texts[it - 1] }.ifEmpty { texts }; src.any { backed(s.text, it) >= SUPPORTED } }.toDouble() / ss.size
+        return ss.count { s -> val src = s.cites.filter { it in 1..texts.size }.map { texts[it - 1] }.ifEmpty { texts }; src.any { backed(s.text, it, question) >= SUPPORTED } }.toDouble() / ss.size
     }
 
     const val SUPPORTED = 0.5
@@ -446,6 +477,9 @@ Rules:
     fun askBack(q: String, texts: List<String>): String? {
         if (SearchKit.qtype(q) != SearchKit.QType.DOSE) return null
         val all = texts.joinToString("\n")
+        // the books don't have this drug or topic at all: nothing to ask
+        val topic = topic(q)
+        if (topic.isNotEmpty() && texts.none { t -> t.lowercase().let { l -> topic.all { l.contains(it) } } }) return null
         val low = q.lowercase()
         val adult = Regex("\\badults?\\b").containsMatchIn(low)
         val young = Regex("\\b(child|children|kid|infant|baby|newborn|neonat|toddler|pediatric|paediatric|adolescent|boy|girl)").containsMatchIn(low)

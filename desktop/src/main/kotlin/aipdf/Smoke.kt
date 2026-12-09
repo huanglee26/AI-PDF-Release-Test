@@ -465,7 +465,7 @@ fun selfTest(args: List<String>) {
                     val text = a?.text ?: ""
                     val good = AnswerCheck.right(p, text)
                     val flags = AnswerCheck.flagged(text)
-                    val share = AnswerKit.backedShare(text, a?.sources?.map { it.text } ?: emptyList())
+                    val share = AnswerKit.backedShare(text, a?.sources?.map { it.text } ?: emptyList(), p.question)
                     total++; if (good) ok++; if (flags == 0) clean++; backed += share
                     if (p.kind == AnswerCheck.Kind.ASK_WEIGHT) { askTotal++; if (AnswerCheck.askedWeight(text)) asked++ }
                     println("ANSWER [$st] ${if (good) "RIGHT" else "WRONG"} q${i + 1} run ${r + 1} (${took}s, ⚠️ lines: $flags, backed ${(share * 100).toInt()}%): ${p.question}")

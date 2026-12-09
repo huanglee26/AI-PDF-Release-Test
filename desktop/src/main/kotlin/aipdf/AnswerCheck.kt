@@ -60,7 +60,7 @@ object AnswerCheck {
         Probe("What is the ceftriaxone dose for a child?", listOf(n("50 mg/kg")), Kind.ASK_WEIGHT),
     )
 
-    private val NOT_FOUND = Regex("(?i)not found in your library|(?:books?|sources?|library) (?:do(?:es)?n['’]t|do(?:es)? not) (?:cover|mention|include|contain|say)|not covered|no information")
+    private val NOT_FOUND = Regex("(?i)not found in your library|(?:books?|sources?|library) (?:do(?:es)?n['’]t|do(?:es)? not) (?:cover|mention|include|contain|say|specify|provide|give|state|address)|not covered|no information")
 
     /** The answer's facts are right (for "not found" questions: it says so instead of answering). */
     fun right(p: Probe, answer: String): Boolean {
