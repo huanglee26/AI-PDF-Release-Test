@@ -562,6 +562,8 @@ class AppState(private val scope: CoroutineScope) {
             try {
                 // fix typos using the words in your books
                 val fixes = runCatching { store.spellFix(TextUtil.terms(question)) }.getOrDefault(emptyMap())
+                // what was typed, for weights and doses (spelling fixes never touch numbers, but sums use the original anyway)
+                val typed = question
                 val question = TextUtil.applyFixes(question, fixes)
                 val rq = if (prevQ != null && TextUtil.terms(question).size < 4) "$question $prevQ" else question
                 // widen the search: built-in synonyms, plus the AI's own keywords when a model is loaded
@@ -630,7 +632,7 @@ class AppState(private val scope: CoroutineScope) {
                         val temp = when (freedom) { "open" -> 0.5; "balanced" -> 0.35; else -> 0.25 }
                         val texts = hits.map { it.text }
                         // sums the app works out itself (maintenance fluids, per-kg amounts from the sources)
-                        val calcLines = if (calcOn && !compare) runCatching { Calc.work(question, texts) }.getOrDefault(emptyList()) else emptyList()
+                        val calcLines = if (calcOn && !compare) runCatching { Calc.work(typed, texts) }.getOrDefault(emptyList()) else emptyList()
                         val calcText = Calc.block(calcLines)
                         val live = AnswerKit.LiveFix(texts, question, calcText)
                         fun prompt(withFigure: Boolean) = if (compare) AnswerKit.comparePrompt(question, srcs(hits), max)
@@ -710,7 +712,7 @@ class AppState(private val scope: CoroutineScope) {
                 if (waiting + failed > 0) reply.text += "\n\n_⚠️ " + listOfNotNull(
                     if (waiting > 0) "$waiting book${if (waiting > 1) "s are" else " is"} still being read" else null,
                     if (failed > 0) "$failed couldn't be read" else null).joinToString(" and ") + ", so this answer may be incomplete._"
-                if (fixes.isNotEmpty()) reply.text = "_Showing results for **${fixes.values.joinToString(", ")}**._\n\n" + reply.text
+                if (fixes.isNotEmpty()) reply.text = "_Showing results for “${fixes.values.joinToString("”, “")}”._\n\n" + reply.text
             } catch (e: CancellationException) {
                 reply.text = reply.text.trimEnd() + if (reply.text.isBlank()) "_(stopped)_" else "\n\n_(stopped)_"
             } catch (e: Throwable) {

@@ -32,4 +32,16 @@ class SearchCheckTest {
         val t = System.nanoTime(); find(SampleLibrary.PROBES[0].question, SearchKit.Opts(rerank = false))
         assertTrue((System.nanoTime() - t) < 20_000_000)
     }
+
+    /** From a report: "37kg" was "corrected" to "375g" (a word in the library), and the answer was worked out for 375 g. */
+    @Test fun valuesAreNeverSpellFixed() {
+        val db = Db(ApplicationProvider.getApplicationContext<Context>())
+        val id = db.upsert("content://test/fix", "Neonates", "General", 1L, 1L, "pdf")!!.first
+        db.addChunk(db.writableDatabase, id, 1, "A preterm baby of 375g needs 150 mL/kg/day; the 500mg dose and 4-2-1 rule; pneumonia treatment.")
+        db.markDone(id, 1)
+        val fixes = db.spellFix(Db.terms("compute IVF maintenance for 37kg and 50mg of pnuemonia"))
+        assertTrue(fixes.toString(), fixes.keys.none { k -> k.any { it.isDigit() } })
+        assertTrue(fixes.toString(), fixes.values.none { v -> v.any { it.isDigit() } })
+        assertTrue(Calc.weight(Db.applyFixes("compute IVF maintenance for 37kg", fixes)) == 37.0)
+    }
 }

@@ -559,7 +559,8 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 14), NoteStor
     fun spellFix(words: List<String>): Map<String, String> {
         val out = HashMap<String, String>()
         for (w in words.distinct()) {
-            if (w.length < 4 || w.all { it.isDigit() }) continue
+            // a word with a digit is a value ("37kg", "500mg", "4-2-1"): never "corrected" into another value
+            if (w.length < 4 || w.any { it.isDigit() }) continue
             val exists = runCatching {
                 readableDatabase.rawQuery("SELECT 1 FROM chunks WHERE chunks MATCH ? LIMIT 1", arrayOf(w)).use { it.moveToFirst() }
             }.getOrDefault(true)

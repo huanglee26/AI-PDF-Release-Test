@@ -297,7 +297,8 @@ class Store(dbFile: File) : NoteStore {
     @Synchronized fun spellFix(words: List<String>): Map<String, String> {
         val out = HashMap<String, String>()
         for (w in words.distinct()) {
-            if (w.length < 4 || w.all { it.isDigit() }) continue
+            // a word with a digit is a value ("37kg", "500mg", "4-2-1"): never "corrected" into another value
+            if (w.length < 4 || w.any { it.isDigit() }) continue
             val exists = runCatching { c.prepareStatement("SELECT 1 FROM chunks WHERE chunks MATCH ? LIMIT 1").use { p -> p.setString(1, w); p.executeQuery().use { it.next() } } }.getOrDefault(true)
             if (exists) continue
             val pre = w.take(2); val hi = pre.dropLast(1) + (pre.last() + 1)

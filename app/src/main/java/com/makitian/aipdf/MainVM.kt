@@ -799,6 +799,8 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
             try {
                 // fix typos ("hyponatr3mia" → "hyponatremia") using the words in your books
                 val fixes = runCatching { db.spellFix(Db.terms(question)) }.getOrDefault(emptyMap())
+                // what was typed, for weights and doses (spelling fixes never touch numbers, but sums use the original anyway)
+                val typed = question
                 val question = Db.applyFixes(question, fixes)
                 val rq = if (prevQ != null && Db.terms(question).size < 4) "$question $prevQ" else question
                 // widen the search: built-in synonyms, plus the AI's own keywords when a model is loaded
@@ -875,7 +877,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                         val cap = if (safe) 2600 else if (seeFig) 3800 else 5400
                         llm.temperature = when (freedom) { "open" -> 0.5; "balanced" -> 0.35; else -> 0.25 }
                         // sums the app works out itself (maintenance fluids, per-kg amounts from the sources)
-                        val calcLines = if (calcOn && !compare) runCatching { Calc.work(question, hits.map { it.text }) }.getOrDefault(emptyList()) else emptyList()
+                        val calcLines = if (calcOn && !compare) runCatching { Calc.work(typed, hits.map { it.text }) }.getOrDefault(emptyList()) else emptyList()
                         val calcText = Calc.block(calcLines)
                         val prompt = if (compare) Llm.comparePrompt(question, hits, max)
                             else Llm.prompt(question, hits, prevQ, prevA, st, max, if (seeFig) reply.figure else -1, firstMax, freedom, cap, Calc.forAi(calcLines))
@@ -971,7 +973,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                         ", so this answer may be incomplete._"
                 }
                 if (safe && reply.text.isNotBlank()) reply.text += "\n\n_Answered in safe mode (fewer passages, no page picture) because the last answer closed the app._"
-                if (fixes.isNotEmpty()) reply.text = "_Showing results for **${fixes.values.joinToString(", ")}**._\n\n" + reply.text
+                if (fixes.isNotEmpty()) reply.text = "_Showing results for “${fixes.values.joinToString("”, “")}”._\n\n" + reply.text
             } catch (e: CancellationException) {
                 reply.text = reply.text.trimEnd() + if (reply.text.isBlank()) "_(stopped)_" else "\n\n_(stopped)_"
             } catch (e: Throwable) {
