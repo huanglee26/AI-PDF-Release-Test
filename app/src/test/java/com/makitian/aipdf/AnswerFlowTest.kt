@@ -50,7 +50,7 @@ class AnswerFlowTest {
     @Test fun askBack() {
         check("askBack weight", AnswerKit.askBack("What is the ceftriaxone dose for a child?", listOf("Ceftriaxone 50 mg/kg/dose once daily"))?.contains("weight") == true)
         check("askBack none with weight", AnswerKit.askBack("ceftriaxone dose for a 20 kg child", listOf("Ceftriaxone 50 mg/kg/dose")) == null)
-        check("askBack age", AnswerKit.askBack("paracetamol dose", listOf("For children 15 mg/kg. Adult dose 1 g"))!!.let { it.contains("child or an adult") && it.contains("weight") })
+        check("askBack age", AnswerKit.askBack("paracetamol dose", listOf("Paracetamol for children 15 mg/kg. Adult dose 1 g"))!!.let { it.contains("child or an adult") && it.contains("weight") })
         check("askBack not a dose question", AnswerKit.askBack("what is dengue", listOf("15 mg/kg")) == null)
         check("askBack adult no weight", AnswerKit.askBack("adult dose of paracetamol", listOf("children 15 mg/kg; adults 1 g")) == null)
     }

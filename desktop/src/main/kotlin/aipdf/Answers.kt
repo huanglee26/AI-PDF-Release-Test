@@ -451,7 +451,7 @@ Rules:
         val young = Regex("\\b(child|children|kid|infant|baby|newborn|neonat|toddler|pediatric|paediatric|adolescent|boy|girl)").containsMatchIn(low)
         val age = adult || young || Regex("\\b\\d+\\s*-?\\s*(years?|yrs?|months?|mos?|weeks?|y/?o)\\b|\\belderly\\b").containsMatchIn(low)
         val need = ArrayList<String>()
-        if (Calc.weight(q) == null && !adult && Regex("(?i)/\\s*kg\\b").containsMatchIn(all)) need += "the weight"
+        if (Calc.weight(q) == null && !adult && Calc.perKgFor(q, texts)) need += "the weight"
         if (!age && Regex("(?i)\\bchild").containsMatchIn(all) && Regex("(?i)\\badult").containsMatchIn(all)) need += "whether it's for a child or an adult"
         if (!Regex("kidney|renal|crcl|creatinine|egfr").containsMatchIn(low) && Regex("(?i)renal (impairment|failure|function)|kidney (function|problems?|disease)|creatinine clearance|\\bCrCl\\b|\\beGFR\\b").containsMatchIn(all))
             need += "any kidney problems"

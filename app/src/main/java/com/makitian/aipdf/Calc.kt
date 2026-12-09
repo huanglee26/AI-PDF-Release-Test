@@ -63,6 +63,12 @@ object Calc {
     private fun subject(q: String) = Regex("[\\p{L}][\\p{L}-]+").findAll(q.lowercase()).map { it.value }
         .filter { it.length >= 3 && it !in GENERIC }.map { if (it.length > 6) it.take(it.length - 2) else it }.distinct().toList()
 
+    /** A passage gives a per-kg amount (mg/kg, mL/kg) for what the question asks about: the dose then needs the weight. */
+    fun perKgFor(q: String, sources: List<String>): Boolean {
+        val subj = subject(q)
+        return subj.isNotEmpty() && sources.any { s -> s.split(Regex("\\n|(?<=[.;])\\s+(?=[A-Z])")).any { l -> PER_KG.containsMatchIn(l) && subj.any { l.lowercase().contains(it) } } }
+    }
+
     /**
      * "Per kg" amounts for the weight asked, from the passages: the line (a table row or a sentence) that names what was
      * asked about, and the mg/kg or mL/kg value in it closest to that name (or in its Maximum column when the maximum was asked).
