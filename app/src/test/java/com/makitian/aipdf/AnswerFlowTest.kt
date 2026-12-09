@@ -153,4 +153,18 @@ class AnswerFlowTest {
             .write(Ask("heart attack treatment", "heart attack treatment", null, null, "detailed", "strict", false, 900, 900, 5400), listOf(heart, hf), emptyList(), V())
         check("other words for the topic: kept", used2.size == 2, used2.map { it.ref })
     }
+
+    @Test fun missedLineIsAddedBack() = runBlocking {
+        // the AI picks the wrong line; the line with the question's words is added back, so the answer can use it
+        val cannula = Src("Nursing", "p.", 2, "Inserting a peripheral IV cannula. Explain the procedure, clean your hands and wear gloves. " +
+            "Apply a tourniquet and clean the skin with chlorhexidine. Insert the cannula at 15 to 30 degrees, watch for flashback.", ref = "n")
+        val prompts = ArrayList<String>()
+        val v = V()
+        AnswerFlow({ p, _, _, _, on -> prompts += p; on(if (p.startsWith("You are choosing")) "[1] 3" else if (p.contains("follow-up")) "" else
+            "Insert the cannula at 15 to 30 degrees [1].\nNot found in your library."); false })
+            .write(Ask("At what angle is a peripheral IV cannula inserted?", "At what angle is a peripheral IV cannula inserted?", null, null, "careful", "strict", false, 900, 900, 5400),
+                listOf(cannula), emptyList(), v)
+        check("missed line added", prompts.any { it.contains("Each source below gives only") && it.contains("15 to 30 degrees") }, prompts.lastOrNull())
+        check("stray not-found line removed", !v.text.contains("Not found") && v.text.contains("15 to 30 degrees [1]"), v.text)
+    }
 }

@@ -353,6 +353,14 @@ Rules:
         return m
     }
 
+    /** The lines (from 1) that share at least 2 meaning words with the question, best first (at most 3), with how many. */
+    fun matchLines(q: String, text: String, room: Int = 1400): List<Pair<Int, Int>> {
+        val w = meaning(q)
+        if (w.isEmpty()) return emptyList()
+        return lines(text, room).mapIndexed { i, l -> val k = keys(l); (i + 1) to w.count { it in k } }
+            .filter { it.second >= 2 }.sortedByDescending { it.second }.take(3)
+    }
+
     /** The source cut down to the picked lines (with the heading line just above a picked line, and the section label). */
     fun facts(s: Src, picked: List<Int>, room: Int = 1400): Src {
         val ls = lines(s.text, room)
@@ -374,7 +382,8 @@ Rules:
         "they", "will", "while", "where", "there", "here", "each", "every", "only", "very", "some", "when", "what", "into", "onto", "over", "under",
         "both", "either", "like", "make", "makes", "help", "helps", "important", "usually", "often", "always", "patient", "patients", "source",
         "sources", "book", "books", "according", "recommended", "recommends", "based", "however", "therefore", "because", "about", "this", "that",
-        "with", "from", "have", "been", "being", "their", "your")
+        "with", "from", "have", "been", "being", "their", "your", "require", "requires", "required", "therapy", "option", "options", "alternative",
+        "specific", "specifically", "involves", "involve", "type", "types", "form", "forms", "certain", "various", "includes", "approach")
 
     private fun key(w: String) = if (w.length > 5) w.take(5) else w
 
@@ -416,7 +425,7 @@ Rules:
 
     // a sentence about the books themselves ("the sources don't cover…", "this is from the section on…"): nothing to back up
     private val ABOUT_BOOKS = Regex("(?i)\\b(sources?|books?|library|passages?|sections?|pages?)\\b[^.]*\\b(do(es)?n['’]t|do(es)? not|not)\\b|not (covered|mentioned|found|provided)|" +
-        "\\b(is|are) (found|derived|taken) (in|from)\\b|\\baccording to the (sources?|books?)\\b")
+        "\\b(is|are) (found|derived|taken) (in|from)\\b|\\baccording to the (sources?|books?)\\b|not relevant|\\bthe question (does not|doesn['’]t)")
 
     /** One sentence of an answer, where it sits, and the sources it cites. */
     class Sentence(val line: Int, val start: Int, val end: Int, val text: String, val cites: List<Int>)

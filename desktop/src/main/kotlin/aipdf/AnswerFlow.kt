@@ -107,7 +107,12 @@ class AnswerFlow(
         var out = ""
         runCatching { gen(AnswerKit.pickPrompt(q, list, room), null, 0.1, 400) { out = it } }.onFailure { if (it is CancellationException) throw it }
         val m = AnswerKit.parsePick(out, 1, list.size)
-        return list.indices.map { m[it + 1] }
+        // the lines sharing most words with the question are added too: a small AI can miss the one line that answers
+        return list.indices.map { i ->
+            val ai = m[i + 1] ?: return@map null
+            val code = AnswerKit.matchLines(q, list[i].text, room)
+            if (ai.isEmpty()) code.filter { it.second >= 3 }.map { it.first } else (ai + code.map { it.first }).distinct().sorted()
+        }
     }
 
     /** Writes the answer into [view] and returns the passages it uses. */
@@ -206,6 +211,9 @@ class AnswerFlow(
             if (view.text.isBlank()) view.text = raw.substringAfter("ANSWER:").trim()
             if (view.text.isBlank()) view.text = firstText
         }
+        // a stray "Not found in your library." line after an answer with citations
+        if (Regex("\\[\\d").containsMatchIn(view.text) && !view.text.trim().startsWith("Not found", true))
+            view.text = view.text.lines().filterNot { Regex("(?i)^\\s*_?not found in your library\\.?_?\\s*$").matches(it) }.joinToString("\n").trim()
         val notFound = view.text.trim().startsWith("Not found", true)
 
         // 5. check

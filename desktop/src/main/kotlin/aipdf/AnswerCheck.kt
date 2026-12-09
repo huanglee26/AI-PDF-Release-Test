@@ -42,7 +42,7 @@ object AnswerCheck {
         f("What is the normal adult respiratory rate?", n("12"), n("20")),
         f("At what angle is a peripheral IV cannula inserted?", n("15"), n("30")),
         f("Which heart failure treatments improve survival?", n("ACE"), n("beta"), n("mineralocorticoid"), n("SGLT2")),
-        f("How is ST elevation myocardial infarction treated?", n("PCI"), n("120"), n("fibrinolysis")),
+        f("How is ST elevation myocardial infarction treated?", n("PCI", "percutaneous coronary"), n("120"), n("fibrinolysis")),
         f("What is MDR-TB?", n("isoniazid"), n("rifampicin")),
         f("How is severe malaria treated?", n("artesunate")),
         f("What are the signs of wound infection?", n("redness"), n("warmth"), n("pus")),
