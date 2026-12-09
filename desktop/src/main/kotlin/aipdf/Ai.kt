@@ -49,8 +49,11 @@ class LiteAi(path: String, gpu: Boolean, cacheDir: File) : Ai {
         val why = ArrayList<String>()
         val marker = File(APP_DIR, "gpu-trying")
         if (gpu) runCatching { marker.writeText(path) }
+        // a text-only model (Qwen) isn't asked for picture reading at all
+        val canSee = !File(path).name.contains("qwen", true)
         for ((g, v) in listOf(true to true, true to false, false to true, false to false)) {
             if (g && !gpu) continue
+            if (v && !canSee) continue
             e = runCatching { make(g, v) }.onFailure { why += "${if (g) "GPU" else "CPU"}${if (v) "+vision" else ""}: ${it.message ?: it.javaClass.simpleName}" }.getOrNull()
             if (!g) marker.delete()
             if (e != null) { label = "${File(path).name} (${if (g) "GPU" else "CPU"})"; vision = v; break }
@@ -202,6 +205,8 @@ object Models {
     val LIST = listOf(
         ModelInfo("Gemma 4 E4B", "Good answers, runs on most PCs", "litert-community/gemma-4-E4B-it-litert-lm", "gemma-4-E4B-it.litertlm", 3650, false, 12, 16),
         ModelInfo("Gemma 4 E2B", "Fastest, for older and office PCs", "litert-community/gemma-4-E2B-it-litert-lm", "gemma-4-E2B-it.litertlm", 2580, false, 8, 8),
+        // text only (can't read page pictures); thinking is off in this file
+        ModelInfo("Qwen3.5 4B", "Careful with numbers, runs on most PCs · can't read page pictures", "litert-community/Qwen3.5-4B", "Qwen3.5-4B_mixed_int4.litertlm", 2750, false, 8, 16),
         ModelInfo("Gemma 4 12B", "Better answers · best with ~10 GB graphics memory", "bartowski/gemma-4-12B-it-GGUF", "Q4_K_M.gguf", 7660, true, 16, 16, 10),
         ModelInfo("Gemma 4 26B A4B", "Much better · best with 16–24 GB graphics memory", "unsloth/gemma-4-26B-A4B-it-GGUF", "UD-Q4_K_M.gguf", 17000, true, 32, 32, 20),
         ModelInfo("Gemma 4 31B", "Best answers · needs a 24 GB graphics card", "ggml-org/gemma-4-31B-it-GGUF", "Q4_K_M.gguf", 19000, true, 32, 48, 24),

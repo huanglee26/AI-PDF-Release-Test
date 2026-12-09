@@ -29,8 +29,11 @@ class Llm(private val ctx: Context) {
                       else EngineConfig(modelPath = path, backend = b)
             return Engine(cfg).also { it.initialize() }
         }
+        // a text-only model (Qwen) isn't asked for picture reading at all
+        val canSee = !java.io.File(path).name.contains("qwen", true)
         for ((g, v) in listOf(true to true, true to false, false to true, false to false)) {
             if (g && !gpu) continue
+            if (v && !canSee) continue
             runCatching { lm = make(g, v); backend = if (g) "GPU" else "CPU"; vision = v }
             if (lm != null) break
         }

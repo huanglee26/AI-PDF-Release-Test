@@ -9,6 +9,8 @@ object Models {
     val LIST = listOf(
         ModelInfo("Gemma 4 E4B", "Best answers", "litert-community/gemma-4-E4B-it-litert-lm", "gemma-4-E4B-it.litertlm", 3650, false),
         ModelInfo("Gemma 4 E2B", "Faster", "litert-community/gemma-4-E2B-it-litert-lm", "gemma-4-E2B-it.litertlm", 2580, false),
+        // text only (can't read page pictures); thinking is off in this file
+        ModelInfo("Qwen3.5 4B", "Careful with numbers · can't read page pictures", "litert-community/Qwen3.5-4B", "Qwen3.5-4B_mixed_int4.litertlm", 2750, false),
     )
     const val TOKEN_PAGE = "https://huggingface.co/settings/tokens"
     fun page(m: ModelInfo) = "https://huggingface.co/${m.repo}"

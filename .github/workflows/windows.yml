@@ -15,6 +15,9 @@ on:
       answer_styles:
         description: "Answer check: answer styles to compare, comma-separated"
         default: "detailed"
+      test_model:
+        description: "AI model for the self-test: gemma (Gemma 4 E2B) or qwen (Qwen3.5 4B)"
+        default: "gemma"
 permissions:
   contents: write
 jobs:
@@ -68,22 +71,31 @@ jobs:
           Get-ChildItem desktop/build/compose/logs -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "== $($_.FullName)"; Get-Content $_.FullName -Tail 40 }
           Get-Content desktop/build/compose/tmp/createRuntimeImage.args.txt -ErrorAction SilentlyContinue
       # ---------- check the built app really works on Windows ----------
+      - name: Which test model
+        id: tm
+        shell: bash
+        run: |
+          if [ "${{ github.event.inputs.test_model }}" = "qwen" ]; then
+            echo "repo=litert-community/Qwen3.5-4B" >> $GITHUB_OUTPUT; echo "file=Qwen3.5-4B_mixed_int4.litertlm" >> $GITHUB_OUTPUT
+          else
+            echo "repo=litert-community/gemma-4-E2B-it-litert-lm" >> $GITHUB_OUTPUT; echo "file=gemma-4-E2B-it.litertlm" >> $GITHUB_OUTPUT
+          fi
       - name: Cache the test model
         uses: actions/cache@v5
-        with: { path: testmodel, key: gemma-4-E2B-it-litertlm-v1 }
-      - name: Get the test model (Gemma 4 E2B)
+        with: { path: testmodel, key: "${{ steps.tm.outputs.file }}-v1" }
+      - name: Get the test model
         shell: bash
         run: |
           mkdir -p testmodel
-          [ -s testmodel/gemma-4-E2B-it.litertlm ] || curl -L --fail --retry 3 -s -o testmodel/gemma-4-E2B-it.litertlm \
-            "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm?download=true"
+          [ -s "testmodel/${{ steps.tm.outputs.file }}" ] || curl -L --fail --retry 3 -s -o "testmodel/${{ steps.tm.outputs.file }}" \
+            "https://huggingface.co/${{ steps.tm.outputs.repo }}/resolve/main/${{ steps.tm.outputs.file }}?download=true"
           ls -la testmodel
       - name: Self-test (library, search, reader, folder picker script, AI answer)
         shell: pwsh
         run: |
           $exe = Resolve-Path "desktop/build/compose/binaries/main/app/AI-PDF/AI-PDF.exe"
           $work = Join-Path $env:RUNNER_TEMP "selftest"
-          $model = Resolve-Path "testmodel/gemma-4-E2B-it.litertlm"
+          $model = Resolve-Path "testmodel/${{ steps.tm.outputs.file }}"
           $env:CALC_RUNS = "${{ github.event.inputs.calc_runs }}"
           $env:ANSWER_RUNS = "${{ github.event.inputs.answer_runs }}"
           $env:ANSWER_STYLES = "${{ github.event.inputs.answer_styles }}"

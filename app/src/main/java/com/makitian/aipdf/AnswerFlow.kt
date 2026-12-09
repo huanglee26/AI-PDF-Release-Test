@@ -259,6 +259,9 @@ class AnswerFlow(
         text = AnswerKit.samePatient(text, q)
         if (notFound) text = text.trim() + "\n\nThe closest passages are linked below. Open one to check it yourself."
         else if (!a.compare) AnswerKit.askBack(a.typed, srcs.map { it.text })?.takeIf { calcLines.isEmpty() }?.let { text += "\n\n$it" }
+        // a cited page that's a badly read scan: say so, so its numbers are checked on the page
+        if (!notFound) srcs.indices.filter { i -> Regex("\\[(?:\\d+\\s*,\\s*)*${i + 1}(?:\\s*,\\s*\\d+)*\\]").containsMatchIn(text) && AnswerKit.damaged(srcs[i].text) }
+            .takeIf { it.isNotEmpty() }?.let { text += "\n\n" + AnswerKit.scanNote(it.map { i -> i + 1 }) }
         if (calcText.isNotEmpty()) text = calcText + "\n\n" + text + (if (corrected) "\n\n" + AnswerKit.CORRECTED_NOTE else "") +
             if (Calc.disagrees(calcLines, text)) "\n\n" + Calc.DISAGREE else ""
         view.text = text

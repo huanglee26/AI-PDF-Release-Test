@@ -877,7 +877,9 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                 // figures in chat: show the chart/table/flowchart page; Gemma 4 also reads the picture
                 var figFile: java.io.File? = null
                 if (!compare && hits.isNotEmpty()) {
-                    val fi = if (safe) -1 else Figures.pick(question, hits)
+                    // a chart, table or flowchart page; else a badly read scanned page with numbers, so the AI reads its picture
+                    val fi = if (safe) -1 else Figures.pick(question, hits).takeIf { it >= 0 }
+                        ?: if (llm.vision) hits.indexOfFirst { it.kind == "pdf" && it.text.any(Char::isDigit) && AnswerKit.damaged(it.text) } else -1
                     if (fi >= 0) { figFile = Figures.file(app, hits[fi]); reply.figure = if (figFile != null) fi else -1 }
                 }
                 val seeFig = llm.vision && figFile != null

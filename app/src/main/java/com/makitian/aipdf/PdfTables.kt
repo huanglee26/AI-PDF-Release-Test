@@ -20,24 +20,34 @@ object PdfTables {
         val ok = gs.filter { !it.c.isWhitespace() && it.x2 > it.x1 && it.y2 > it.y1 }
         if (ok.size < 20) return emptyList<Line>() to 0f
         val h = ok.map { it.y2 - it.y1 }.sorted()[ok.size / 2]
+        // a line: letters whose boxes overlap it top to bottom (a full stop or a raised "+" sits low or high, but still on the line)
         val rows = ArrayList<MutableList<Glyph>>()
-        val ys = ArrayList<Float>()
+        val tops = ArrayList<Float>(); val bottoms = ArrayList<Float>()
         for (g in ok.sortedBy { (it.y1 + it.y2) / 2 }) {
-            val yc = (g.y1 + g.y2) / 2
-            if (ys.isNotEmpty() && yc - ys.last() < h * 0.5f) rows.last() += g else { rows += mutableListOf(g); ys += yc }
+            val k = rows.lastIndex
+            val over = if (k >= 0) minOf(g.y2, bottoms[k]) - maxOf(g.y1, tops[k]) else 0f
+            if (k >= 0 && over >= (g.y2 - g.y1) * 0.5f) { rows[k] += g; tops[k] = minOf(tops[k], g.y1); bottoms[k] = maxOf(bottoms[k], g.y2) }
+            else { rows += mutableListOf(g); tops += g.y1; bottoms += g.y2 }
         }
+        // the page's usual gap between words: a column gap must be much wider, so a word or a number is never split
+        val gaps = rows.flatMap { r -> r.sortedBy { it.x1 }.zipWithNext { a, b -> b.x1 - a.x2 } }.filter { it > h * 0.12f && it < h * 1.1f }.sorted()
+        val wordGap = gaps.getOrNull(gaps.size / 2) ?: (h * 0.3f)
+        val colGap = maxOf(h * 1.1f, wordGap * 3f)
         val out = rows.mapIndexed { i, r ->
             val sorted = r.sortedBy { it.x1 }
             val cells = ArrayList<Cell>()
             val sb = StringBuilder(); var cx1 = sorted[0].x1; var lastX2 = sorted[0].x1
+            var prev: Char? = null
             for (g in sorted) {
                 val gap = g.x1 - lastX2
-                if (sb.isNotEmpty() && gap > h * 1.1f) { cells += Cell(sb.toString(), cx1, lastX2); sb.setLength(0); cx1 = g.x1 }
-                else if (sb.isNotEmpty() && gap > h * 0.18f) sb.append(' ')
-                sb.append(g.c); lastX2 = maxOf(lastX2, g.x2)
+                // never between the parts of a number ("2.0", "1,840")
+                val inNumber = prev != null && (prev.isDigit() || prev == '.' || prev == ',') && (g.c.isDigit() || g.c == '.' || g.c == ',')
+                if (sb.isNotEmpty() && gap > colGap && !inNumber) { cells += Cell(sb.toString(), cx1, lastX2); sb.setLength(0); cx1 = g.x1 }
+                else if (sb.isNotEmpty() && gap > h * 0.18f && !inNumber) sb.append(' ')
+                sb.append(g.c); lastX2 = maxOf(lastX2, g.x2); prev = g.c
             }
             cells += Cell(sb.toString(), cx1, lastX2)
-            Line(ys[i], cells)
+            Line((tops[i] + bottoms[i]) / 2, cells)
         }
         return out to h
     }
@@ -91,6 +101,21 @@ object PdfTables {
         }
     }
 
+    private fun sig(s: String) = s.filter { it.isLetterOrDigit() || it in ".,%/+-–<>≥≤" }.toList().sorted()
+
+    private val SHORT_WORDS = setOf("a", "an", "as", "at", "be", "by", "do", "if", "in", "is", "it", "no", "of", "on", "or", "so", "to", "up", "we",
+        "mg", "kg", "ml", "dl", "iv", "im", "po", "bp", "hr", "rr", "k", "na", "cl", "ca", "mm", "cm", "g", "l", "x", "vs", "id", "tb", "hb", "ct", "ecg")
+
+    /**
+     * Text whose words are broken up ("s erum", "c ardi ac p ati ents"): a scanned page's text layer with uneven spacing.
+     * True when more than 1 in 6 words is a stray one or two letters.
+     */
+    fun uneven(text: String): Boolean {
+        val ws = Regex("[A-Za-z]+").findAll(text).map { it.value }.toList()
+        if (ws.size < 20) return false
+        return ws.count { it.length <= 2 && it.lowercase() !in SHORT_WORDS }.toDouble() / ws.size > 1.0 / 6
+    }
+
     /** A cell's words as a pattern that allows any spaces or line breaks between them. */
     private fun loose(s: String) = Regex(s.trim().split(Regex("\\s+")).joinToString("\\s*") { Regex.escape(it) })
 
@@ -101,6 +126,8 @@ object PdfTables {
     fun rebuild(text: String, gs: List<Glyph>): String? {
         val (ls, h) = lines(gs)
         if (ls.isEmpty()) return null
+        // a scanned page's text layer with unevenly spaced letters ("s erum", "c ardi ac"): left as it is
+        if (uneven(ls.joinToString("\n") { it.text })) return null
         var out = text
         var changed = false
         for (t in tables(ls, h).asReversed()) {
@@ -114,6 +141,12 @@ object PdfTables {
             val end = loose(lastCell).find(out, lastRow.range.first)?.takeIf { it.range.first - start.range.first < 4000 } ?: continue
             val written = rows(ls, t, h)
             if (written.isEmpty()) continue
+            // the rows must hold exactly the letters, digits and signs of the text they replace (column names aside), or nothing is changed
+            val heads = ls[t.from].cells.map { it.text }
+            val named = heads.size >= 2 && heads.none { c -> c.any { it.isDigit() } }
+            val body = if (named) written.joinToString(" ") { r -> heads.fold(r) { acc, hd -> acc.replace("$hd:", " ") } } + " " + heads.joinToString(" ")
+                else written.joinToString(" ")
+            if (sig(out.substring(start.range.first, end.range.last + 1)) != sig(body)) continue
             out = out.substring(0, start.range.first).trimEnd() + "\n" + written.joinToString("\n") + "\n" + out.substring(end.range.last + 1).trimStart()
             changed = true
         }

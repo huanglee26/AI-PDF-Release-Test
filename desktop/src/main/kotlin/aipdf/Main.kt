@@ -637,7 +637,12 @@ class AppState(private val scope: CoroutineScope) {
                 }
                 reply.sources = hits
                 var fig: File? = null
-                if (!compare && hits.isNotEmpty()) { val fi = Figures.pick(question, hits); if (fi >= 0) { fig = Figures.file(hits[fi]); reply.figure = if (fig != null) fi else -1 } }
+                if (!compare && hits.isNotEmpty()) {
+                    // a chart, table or flowchart page; else a badly read scanned page with numbers, so the AI reads its picture
+                    val fi = Figures.pick(question, hits).takeIf { it >= 0 }
+                        ?: if (model?.vision == true) hits.indexOfFirst { it.kind == "pdf" && it.text.any(Char::isDigit) && AnswerKit.damaged(it.text) } else -1
+                    if (fi >= 0) { fig = Figures.file(hits[fi]); reply.figure = if (fig != null) fi else -1 }
+                }
                 val see = model?.vision == true && fig != null
                 when {
                     hits.isEmpty() -> reply.text = "Not found in your library. Try other words or a key term from the book."

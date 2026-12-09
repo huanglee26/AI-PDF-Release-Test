@@ -257,4 +257,44 @@ class AnswerFlowTest {
             r[2].no?.text == "Treat at home with paracetamol and review in 48 hours", r.map { "${it.text} Y=${it.yes?.text} N=${it.no?.label ?: it.no?.text}" })
         check("the summary isn't more steps", FlowKit.isAlgorithm(r) && r.size == 3)
     }
+
+    @Test fun scannedPagesAreLeftAlone() {
+        // a scanned page's text layer: letters spaced unevenly, a full stop sitting low, a fraction across two lines
+        val gs = ArrayList<PdfTables.Glyph>()
+        val rnd = java.util.Random(7)
+        fun put(t: String, x0: Float, y: Float) { var x = x0; t.forEach { ch ->
+            val w = 4.5f; val gap = if (ch == ' ') 6f else 0.5f + rnd.nextFloat() * 4.5f
+            if (ch != ' ') gs += if (ch == '.') PdfTables.Glyph(ch, x, y + 7f, x + 1.5f, y + 9f) else PdfTables.Glyph(ch, x, y, x + w, y + 9f)
+            x += (if (ch == ' ') 0f else w) + gap } }
+        put("Target K for cardiac patients is usually 4.0; otherwise a target of 3.5 is used.", 60f, 40f)
+        put("For other cases, the potassium deficit is estimated at 2.0 mmol/L fall in serum K.", 60f, 60f)
+        put("Desired K - Actual K", 120f, 80f); put("x 100", 300f, 85f); put("0.27", 160f, 95f)
+        put("This formula is used for non-redistributive hypokalemia in adults and older children.", 60f, 120f)
+        val flat = "Target K for cardiac patients is usually 4.0; otherwise a target of 3.5 is used.\nFor other cases, the potassium deficit is estimated at 2.0 mmol/L fall in serum K.\n" +
+            "Desired K - Actual K x 100\n0.27\nThis formula is used for non-redistributive hypokalemia in adults and older children."
+        check("uneven text layer left as it is", PdfTables.rebuild(flat, gs) == null, PdfTables.rebuild(flat, gs))
+        check("uneven words noticed", PdfTables.uneven("Target | K for c ardi ac p ati ents | i s u sually 4 0 ; otherwi s e | a targ et o f 3 5 i s us e d and then the s erum le vel is ch ecked"))
+        check("normal words aren't", !PdfTables.uneven("Target K for cardiac patients is usually 4.0; otherwise a target of 3.5 is used. For other cases the deficit is estimated at 2.0 mmol/L."))
+        // a clean table still works, and a full stop in a number stays in it
+        val t = ArrayList<PdfTables.Glyph>()
+        fun row(cells: List<String>, y: Float) { cells.forEachIndexed { i, c -> var x = listOf(60f, 150f, 290f)[i]; c.forEach { ch ->
+            if (ch != ' ') t += if (ch == '.') PdfTables.Glyph(ch, x, y + 7f, x + 1.5f, y + 9f) else PdfTables.Glyph(ch, x, y, x + 4.5f, y + 9f); x += 5f } } }
+        row(listOf("Drug", "Dose", "Maximum"), 40f); row(listOf("Salbutamol", "0.15 mg/kg", "5 mg"), 54f); row(listOf("Paracetamol", "15 mg/kg", "60 mg/kg/day"), 68f)
+        val tf = "Drug Dose Maximum\nSalbutamol 0.15 mg/kg 5 mg\nParacetamol 15 mg/kg 60 mg/kg/day"
+        val r = PdfTables.rebuild(tf, t)
+        check("clean table", r == "\n| Drug: Salbutamol | Dose: 0.15 mg/kg | Maximum: 5 mg |\n| Drug: Paracetamol | Dose: 15 mg/kg | Maximum: 60 mg/kg/day |\n" || r?.trim() ==
+            "| Drug: Salbutamol | Dose: 0.15 mg/kg | Maximum: 5 mg |\n| Drug: Paracetamol | Dose: 15 mg/kg | Maximum: 60 mg/kg/day |", r)
+    }
+
+    @Test fun badlyReadScansAreNoted() = runBlocking {
+        val scan = "K• deficit= Desired K• -Actual K· XIOO K• deficit= | 2 | 0 mmo l/L fall in s erum | K• | Target K• for c ardi ac p ati ents i s u sually 4 0 ; " +
+            "otherwi s e a targ et o f 3 5 i s us e d in the s erum of the p ati ent and th en we che ck it ag ain"
+        check("damaged", AnswerKit.damaged(scan))
+        check("a clean page isn't", !AnswerKit.damaged("Target K+ for cardiac patients is usually 4.0; otherwise a target of 3.5 is used. The deficit is estimated at 2.0 mmol/L fall in serum K+ per 100 mmol."))
+        val v = V()
+        AnswerFlow({ p, _, _, _, on -> on(if (p.contains("follow-up questions")) "" else "The target potassium for cardiac patients is 4.0 mmol/L [1]."); false })
+            .write(Ask("target potassium for cardiac patients", "target potassium for cardiac patients", null, null, "quick", "strict", false, 900, 900, 5400),
+                listOf(Src("IM Platinum", "p.", 160, scan)), emptyList(), v)
+        check("note under the answer", v.text.contains("Source [1] is a scanned page whose text may be misread"), v.text)
+    }
 }

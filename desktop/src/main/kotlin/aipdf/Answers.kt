@@ -140,7 +140,8 @@ Rules:
         if (facts) append("Each source below gives only its lines that answer the question (picked from the book page). Use the ones about exactly what " +
             "was asked; leave out facts about other diseases, drugs or topics.\n\n")
         if (figure >= 0) append("The attached image is the page of source [${figure + 1}]. Use it to follow flowcharts, boxes, arrows, tables and figures " +
-            "(for a flowchart, give the steps in order with their Yes/No branches). Numbers must still match the sources.\n\n")
+            "(for a flowchart, give the steps in order with their Yes/No branches), and to read numbers and formulas (fractions, decimal points) " +
+            "that the text of a scanned page may have misread. Numbers must still match the sources or the picture.\n\n")
         if (plans(style)) append("First write NOTES: and, in a few short lines, list which source answers which part of the question. " +
             "Then write ANSWER: followed by the answer for the reader.\n\n")
         if (q.any { it.isDigit() }) {
@@ -312,6 +313,18 @@ Rules:
             return done + t.substring(cut)
         }
     }
+
+    // ---------------- scanned pages ----------------
+
+    // letters read as digits or digits as letters by a scan's text layer ("XIOO" for ×100, "1O0"), a decimal point lost ("4 0;")
+    private val MISREAD = Regex("\\b[xX×][IlO]{2,}\\b|\\b\\d+[OIl]+\\d*\\b|\\b[OIl]\\d+\\b|\\b\\d \\d\\b(?=\\s*[;,)]|\\s+(?:mmol|mg|mEq|%))")
+
+    /** A scanned page whose text was read badly: words broken up ("s erum") or digits and letters mixed up ("XIOO"). */
+    fun damaged(text: String) = PdfTables.uneven(text) || MISREAD.findAll(text).count() >= 2
+
+    /** The note under an answer that cites such a page. */
+    fun scanNote(n: List<Int>) = "_Source ${n.joinToString(", ") { "[$it]" }} ${if (n.size == 1) "is a scanned page" else "are scanned pages"} " +
+        "whose text may be misread (numbers, decimal points, formulas). Check them on the page itself._"
 
     // ---------------- follow-ups, the working, and the patient ----------------
 
