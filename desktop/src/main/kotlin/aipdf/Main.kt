@@ -541,6 +541,8 @@ class AppState(private val scope: CoroutineScope) {
         if (q.isBlank() || generating) return
         val question = q.trim(); val st = style; val compare = compareMode
         val prevQ = msgs.lastOrNull { it.user }?.text
+        // the question before, itself joined to the one before it when it was a short follow-up (for "the weight is 70kg")
+        val prevCase = msgs.filter { it.user }.map { it.text }.takeLast(2).let { if (it.size == 2) AnswerKit.followUp(it[1], it[0]) else it.lastOrNull() }
         val prevA = msgs.lastOrNull { !it.user }?.text?.takeIf { ai != null && it.isNotBlank() }
         // "quiz me on …", "make flashcards on …", or the Quiz / Flashcards answer styles: make a study deck
         if (!compare && (st == "quiz" || st == "cards" || StudyMaker.isRequest(question))) {
@@ -650,7 +652,7 @@ class AppState(private val scope: CoroutineScope) {
                             score = rerankFor(rq)?.let { r -> { _: String, ps: List<String> -> r(ps) } },
                             more = { s -> withTables(store.search(TextUtil.expand(s), category, 3, TextUtil.terms(s), picked, meaningOf(s), question = s)).let(::srcs) },
                         )
-                        val used = flow.write(Ask(question, typed, prevQ, prevA, st, freedom, compare, max, if (discuss) max * 2 else max,
+                        val used = flow.write(Ask(AnswerKit.followUp(question, prevCase), AnswerKit.followUp(typed, prevCase), prevQ, prevA, st, freedom, compare, max, if (discuss) max * 2 else max,
                             if (image != null) 3800 else 5400, image, calcOn), srcs(hits), srcs(reserve), reply)
                         hits = used.mapNotNull { it.ref as? Hit }
                     }

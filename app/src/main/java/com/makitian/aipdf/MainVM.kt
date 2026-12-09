@@ -776,6 +776,8 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
         val st = style
         // previous exchange, for follow-up questions like "what about in children?"
         val prevQ = msgs.lastOrNull { it.user }?.text
+        // the question before, itself joined to the one before it when it was a short follow-up (for "the weight is 70kg")
+        val prevCase = msgs.filter { it.user }.map { it.text }.takeLast(2).let { if (it.size == 2) AnswerKit.followUp(it[1], it[0]) else it.lastOrNull() }
         val prevA = msgs.lastOrNull { !it.user }?.text?.takeIf { llm.ready && it.isNotBlank() }
         if (!compare && (st == "quiz" || st == "cards" || StudyMaker.isRequest(question))) {
             val base = StudyMaker.fromQuestion(question, studyMax)
@@ -892,7 +894,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                             score = rerankFor(rq)?.let { r -> { _: String, ps: List<String> -> r(ps) } },
                             more = { s -> db.search(Db.expand(s), emb.embed(s), category, 3, core = Db.terms(s), only = picked, question = s).let(::withTables).map(::src) },
                         )
-                        val used = flow.write(Ask(question, typed, prevQ, prevA, st, freedom, compare, max, if (discuss && !safe) max * 2 else max, cap,
+                        val used = flow.write(Ask(AnswerKit.followUp(question, prevCase), AnswerKit.followUp(typed, prevCase), prevQ, prevA, st, freedom, compare, max, if (discuss && !safe) max * 2 else max, cap,
                             if (seeFig) figFile?.path else null, calcOn), hits.map(::src), reserve.map(::src), reply)
                         hits = used.mapNotNull { it.ref as? Hit }
                     }

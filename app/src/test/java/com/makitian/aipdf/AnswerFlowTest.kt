@@ -169,4 +169,35 @@ class AnswerFlowTest {
         check("missed line added", prompts.any { it.contains("Each source below gives only") && it.contains("15 to 30 degrees") }, prompts.lastOrNull())
         check("stray not-found line removed", !v.text.contains("Not found") && v.text.contains("15 to 30 degrees [1]"), v.text)
     }
+
+    @Test fun kidneyFunctionAndFollowUps() = runBlocking {
+        val q1 = "if the creatinine is 105, what is the gfr of a 65 year old male"
+        val one = Calc.block(Calc.work(q1, emptyList()))
+        check("eGFR CKD-EPI 2021", one.contains("**68 mL/min/1.73 m²**") && one.contains("1.19 mg/dL") && one.contains("105 taken as µmol/L"), one)
+        val q2 = AnswerKit.followUp("the weight is 70kg", q1)
+        check("follow-up joined", q2 == "the weight is 70kg (follow-up to: $q1)", q2)
+        val two = Calc.block(Calc.work(q2, emptyList()))
+        check("follow-up keeps age, sex and creatinine; Cockcroft-Gault with the weight", two.contains("**68 mL/min/1.73 m²**") && two.contains("**61.4 mL/min**"), two)
+        check("no sex given: both", Calc.block(Calc.work("egfr of a 50 year old with creatinine 1.0 mg/dL", emptyList())).let { it.contains("if male") && it.contains("if female") })
+        check("children: no adult equation", Calc.work("gfr of a 10 year old creatinine 0.5", emptyList()).isEmpty())
+        // "weight" alone is not something to multiply a per-kg amount for
+        check("no guessed per-kg sum", Calc.work("the weight is 70kg", listOf("Normal BMI 18.5–25.0 mg/kg of weight")).isEmpty())
+        // the patient is the one asked about
+        check("child → patient", AnswerKit.samePatient("The sources do not cover the GFR for a 70 kg child.", q2) == "The sources do not cover the GFR for a 70 kg patient.")
+        check("a child asked about stays", AnswerKit.samePatient("For a 20 kg child give 300 mg.", "paracetamol for a 20 kg child") == "For a 20 kg child give 300 mg.")
+        check("male kept", AnswerKit.samePatient("For a 65-year-old male the eGFR is 68.", q1) == "For a 65-year-old male the eGFR is 68.")
+        // the app did the sum: the AI's working goes, and the prompt doesn't ask for one
+        val p = AnswerKit.prompt(q1, listOf(Src("B", "p.", 1, "eGFR")), null, null, "detailed", 900, calc = "APP CALCULATION: x")
+        check("prompt: no working asked when the app calculated", !p.contains("### Working\" with one step") && p.contains("Do not write a Working section"))
+        check("drop working", AnswerKit.dropWorking("Answer [1].\n\n### Working\n10.377 kg × 10000000 mL = 18444\n\n### Notes\nMore.") == "Answer [1].\n\n### Notes\nMore.")
+        check("garbled working replaced", AnswerKit.dropGarbled("A.\n### Working\n1⚠️ + 2⚠️ + 3⚠️ = 6\n### B\nx").contains(AnswerKit.GARBLED_NOTE))
+        check("run-on digits stop the AI", AnswerKit.looping("Maintenance 10.377 kg × 10000000 mL") && !AnswerKit.looping("Platelets 150,000 and 100000 cells"))
+        // the whole flow: the AI writes its own garbled working anyway, and invents a child
+        val v = V()
+        AnswerFlow({ pr, _, _, _, on -> on(if (pr.contains("follow-up questions")) "" else
+            "For a 70 kg child the kidney function is estimated from creatinine [1].\n\n### Working\n(40 - 65) × 70 / 1.19 × 7 = 10000\n"); false })
+            .write(Ask(q2, q2, q1, "x", "detailed", "strict", false, 900, 900, 5400), listOf(Src("Harrison", "p.", 9, "eGFR is estimated from serum creatinine with CKD-EPI.")), emptyList(), v)
+        check("flow: app box, no AI working, right patient", v.text.startsWith("**Calculated by the app**") && v.text.contains("68 mL/min/1.73 m²") &&
+            !v.text.contains("### Working") && v.text.contains("70 kg patient"), v.text)
+    }
 }

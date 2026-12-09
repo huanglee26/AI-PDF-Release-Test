@@ -175,11 +175,15 @@ class AnswerFlow(
                 a.cap, Calc.forAi(calcLines), facts = factSrcs != null)
         val live = AnswerKit.LiveFix(texts0, q, calcText)
         val plans = !a.compare && AnswerKit.plans(a.style)
+        // the answer as the AI wrote it (the screen shows it with the numbers checked); every later step works on this clean copy,
+        // so the AI never sees, copies or jumbles the app's ⚠️ marks
+        var plain = ""
         var raw = ""
+        fun shown(t: String) { plain = t; view.text = live.apply(t) }
         val show: (String) -> Unit = { t ->
             raw = t
-            if (plans) { val i = t.indexOf("ANSWER:"); if (i >= 0) { view.status = ""; view.text = live.apply(t.substring(i + 7).trimStart()) } }
-            else { view.status = ""; view.text = live.apply(t) }
+            if (plans) { val i = t.indexOf("ANSWER:"); if (i >= 0) { view.status = ""; shown(t.substring(i + 7).trimStart()) } }
+            else { view.status = ""; shown(t) }
         }
         val budget = AnswerKit.budget(a.style) + if (plans) 800 else 0
         val t = temp(a.freedom)
@@ -189,52 +193,55 @@ class AnswerFlow(
             // reading the picture failed: answer from the text alone (the picture is still shown)
             if (image == null) throw e
             image = null
-            view.status = "Answering from the text…"; view.text = ""; raw = ""
+            view.status = "Answering from the text…"; shown(""); raw = ""
             gen(prompt() + extra, null, tt, budget, show)
         }
         view.status = if (image != null) "Reading the figure…" else if (plans) "Thinking…" else "Writing…"
-        // it got stuck repeating itself: write it once more, a little more freely, and keep the better one
+        // it got stuck repeating itself (or a number ran on, "10000000"): write it once more and keep the better one
         if (write()) {
-            val firstText = view.text
-            view.status = "Rewriting to avoid repetition…"; view.text = ""
+            val firstText = plain
+            view.status = "Rewriting to avoid repetition…"; shown("")
             write(AnswerKit.NO_REPEAT, t + 0.2)
-            if (view.text.length < firstText.length / 2) view.text = firstText
+            if (plain.length < firstText.length / 2) shown(firstText)
         }
         // the model skipped the plan format: everything except a stray NOTES block
-        if (view.text.isBlank()) view.text = raw.substringAfter("ANSWER:").replace(Regex("(?s)^\\s*NOTES:.*?\\n\\n"), "").trim()
+        if (plain.isBlank()) shown(raw.substringAfter("ANSWER:").replace(Regex("(?s)^\\s*NOTES:.*?\\n\\n"), "").trim())
         // "not found" although passages were found: one more careful look at the whole passages, since books often use other words
-        if (!a.compare && AnswerKit.MISSED.containsMatchIn(view.text)) {
-            val firstText = view.text
+        if (!a.compare && AnswerKit.MISSED.containsMatchIn(plain)) {
+            val firstText = plain
             factSrcs = null
-            view.status = "Looking again more carefully…"; view.text = ""
+            view.status = "Looking again more carefully…"; shown("")
             write(AnswerKit.LOOK_AGAIN)
-            if (view.text.isBlank()) view.text = raw.substringAfter("ANSWER:").trim()
-            if (view.text.isBlank()) view.text = firstText
+            if (plain.isBlank()) shown(raw.substringAfter("ANSWER:").trim())
+            if (plain.isBlank()) shown(firstText)
         }
         // a stray "Not found in your library." line after an answer with citations
-        if (Regex("\\[\\d").containsMatchIn(view.text) && !view.text.trim().startsWith("Not found", true))
-            view.text = view.text.lines().filterNot { Regex("(?i)^\\s*_?not found in your library\\.?_?\\s*$").matches(it) }.joinToString("\n").trim()
-        val notFound = view.text.trim().startsWith("Not found", true)
+        if (Regex("\\[\\d").containsMatchIn(plain) && !plain.trim().startsWith("Not found", true))
+            plain = plain.lines().filterNot { Regex("(?i)^\\s*_?not found in your library\\.?_?\\s*$").matches(it) }.joinToString("\n").trim()
+        // the app worked the sum out itself: its box is the working, so the AI's own (often garbled) working goes
+        if (calcLines.isNotEmpty()) plain = AnswerKit.dropWorking(plain)
+        val notFound = plain.trim().startsWith("Not found", true)
 
         // 5. check
         // the AI re-reads its draft against the passages (Detailed, Study notes, Explain simply; Careful checks each sentence below instead)
         if (!careful && a.style != "quick" && !a.compare && !notFound) {
             view.status = "Double-checking against your books…"
-            val draft = view.text; var checked = ""
+            val draft = plain; var checked = ""
             runCatching { gen(AnswerKit.checkPrompt(q, srcs, draft, (a.max * 0.75).toInt(), (a.firstMax * 0.75).toInt(), a.freedom), null, 0.3, draft.length + 600) { checked = it } }
                 .onFailure { if (it is CancellationException) throw it }
-            if (checked.trim().length >= draft.length * 0.4) view.text = checked.trim()
+            if (checked.trim().length >= draft.length * 0.4) plain = checked.trim()
+            if (calcLines.isNotEmpty()) plain = AnswerKit.dropWorking(plain)
         }
         // wrong arithmetic in the working: one more careful try, kept only if it has fewer mistakes
-        val wrong = if (a.compare) emptyList() else MathCheck.errors(view.text)
+        val wrong = if (a.compare) emptyList() else MathCheck.errors(plain)
         if (wrong.isNotEmpty()) {
             view.status = "Checking the calculation…"
             var redone = ""
-            runCatching { gen(AnswerKit.fixMathPrompt(q, srcs, view.text, wrong, a.max), null, 0.2, view.text.length + 800) { redone = it } }
+            runCatching { gen(AnswerKit.fixMathPrompt(q, srcs, plain, wrong, a.max), null, 0.2, plain.length + 800) { redone = it } }
                 .onFailure { if (it is CancellationException) throw it }
-            if (redone.trim().length >= view.text.length * 0.4 && MathCheck.errors(redone).size < wrong.size) view.text = redone.trim()
+            if (redone.trim().length >= plain.length * 0.4 && MathCheck.errors(redone).size < wrong.size) plain = redone.trim()
         }
-        var text = AnswerKit.tidy(view.text)
+        var text = AnswerKit.tidy(plain)
         // Careful: each sentence against the page it cites (others, the next best pages, one more search; else ⚠️)
         if (careful && !notFound) {
             view.status = "Checking each line against your books…"
@@ -242,6 +249,10 @@ class AnswerFlow(
             publish()
         }
         text = AnswerKit.guard(text, srcs.map { it.text }, q, extra = calcText)
+        // a working whose numbers are mostly not in the books (garbled) is taken out rather than covered in ⚠️
+        text = AnswerKit.dropGarbled(text)
+        // the patient the answer talks about is the one asked about ("a 70 kg child" for a 65-year-old man → "a 70 kg patient")
+        text = AnswerKit.samePatient(text, q)
         if (notFound) text = text.trim() + "\n\nThe closest passages are linked below. Open one to check it yourself."
         else if (!a.compare) AnswerKit.askBack(a.typed, srcs.map { it.text })?.takeIf { calcLines.isEmpty() }?.let { text += "\n\n$it" }
         if (calcText.isNotEmpty()) text = calcText + "\n\n" + text + if (Calc.disagrees(calcLines, text)) "\n\n" + Calc.DISAGREE else ""

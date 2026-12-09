@@ -9,7 +9,7 @@ import java.net.http.HttpResponse
 import java.time.Duration
 
 /** This app's version (the release tag without "v"); packageVersion in build.gradle.kts is the same as MAJOR.MINOR.BUILD. */
-const val APP_VERSION = "1.6"
+const val APP_VERSION = "1.6.1"
 
 /**
  * Updates from the app's GitHub releases: finds the newest release's Windows zip, downloads it, and lets a

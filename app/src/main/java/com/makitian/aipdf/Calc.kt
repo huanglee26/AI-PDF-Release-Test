@@ -9,7 +9,7 @@ import kotlin.math.sqrt
  * maintenance fluids (Holliday–Segar / 4-2-1) for the weight asked; "per kg" amounts (mg/kg, mL/kg) read from the passages found,
  * times the weight asked, kept under the book's maximum and turned into mL of a liquid when asked; and standard formulas
  * (BMI, body surface area, Parkland, fluid deficit, Glasgow Coma Scale, CURB-65, anion gap, corrected calcium and sodium,
- * creatinine clearance) when the question gives their values.
+ * eGFR by CKD-EPI 2021, creatinine clearance by Cockcroft–Gault) when the question gives their values.
  * Shown as "Calculated by the app" above the AI's explanation, and given to the AI as fixed numbers.
  */
 object Calc {
@@ -57,7 +57,8 @@ object Calc {
     private val GENERIC = setOf("dose", "doses", "dosage", "child", "children", "kid", "kids", "infant", "baby", "patient", "adult", "adolescent", "for", "the", "what",
         "how", "much", "many", "give", "given", "calculate", "compute", "kg", "with", "and", "per", "daily", "day", "hour", "hourly", "rate", "amount", "volume",
         "a", "an", "of", "in", "is", "to", "do", "does", "need", "needs", "mg", "ml", "starting", "start", "total", "max", "maximum", "iv", "fluid", "fluids",
-        "syrup", "suspension", "liquid", "drops", "elixir", "lbs", "pounds", "form", "volume", "weighing", "weighs", "old", "year", "years")
+        "syrup", "suspension", "liquid", "drops", "elixir", "lbs", "pounds", "form", "volume", "weighing", "weighs", "old", "year", "years",
+        "weight", "body", "follow-up", "follow", "male", "female", "man", "woman", "boy", "girl", "patient's", "child's")
 
     /** The question's own subject words ("paracetamol", "bolus", "moderate"…), with short stems. */
     private fun subject(q: String) = Regex("[\\p{L}][\\p{L}-]+").findAll(q.lowercase()).map { it.value }
@@ -222,16 +223,39 @@ object Calc {
                 out += Line("Corrected sodium", "${plain(na)} + 1.6 × (${if (mmol) "${plain(g0)} mmol/L × 18" else plain(g0)} − 100) ÷ 100", "${num(na + 1.6 * (g - 100) / 100)} mmol/L", 0)
             }
         }
-        if (Regex("creatinine clearance|\\bcrcl\\b|cockcroft").containsMatchIn(low)) {
-            val a = age(q); val cr0 = value(q, "serum creatinine|creatinine|scr|cr")
-            if (a != null && w != null && cr0 != null && cr0 > 0) {
-                val umol = cr0 > 20
-                val cr = if (umol) cr0 / 88.4 else cr0
-                val female = Regex("\\b(female|woman|women|girl|she|her|mrs|ms)\\b").containsMatchIn(low)
-                val v = (140 - a) * w / (72 * cr) * if (female) 0.85 else 1.0
-                out += Line("Creatinine clearance (Cockcroft–Gault)", "(140 − ${plain(a)}) × ${plain(w)} kg ÷ (72 × ${if (umol) "${plain(cr0)} µmol/L ÷ 88.4" else "${plain(cr0)} mg/dL"})" +
-                    if (female) " × 0.85" else "", "${num(r1(v))} mL/min", 0)
-            }
+        if (Regex("creatinine clearance|\\bcrcl\\b|cockcroft|\\be?gfr\\b|glomerular filtration|kidney function|renal function").containsMatchIn(low)) kidney(q, low, w)?.let { out += it }
+        return out
+    }
+
+    /**
+     * Kidney function from the creatinine, age and sex: eGFR by CKD-EPI 2021 (no weight needed), and creatinine clearance by
+     * Cockcroft–Gault when the weight is given. A creatinine above 20 is taken as µmol/L (÷ 88.4 for mg/dL), and the box says so.
+     * Without the sex, the eGFR is given for both. Adults only (18 and over).
+     */
+    private fun kidney(q: String, low: String, w: Double?): List<Line>? {
+        val a = age(q) ?: return null
+        val cr0 = value(q, "serum creatinine|creatinine|creat|scr|cr") ?: return null
+        if (a < 18 || cr0 <= 0) return null
+        val umol = Regex("µmol|umol|micromol").containsMatchIn(low) || (!low.contains("mg/dl") && cr0 > 20)
+        val cr = if (umol) cr0 / 88.4 else cr0
+        val male = Regex("\\b(male|man|men|boy|he|his|mr)\\b").containsMatchIn(low)
+        val female = Regex("\\b(female|woman|women|girl|she|her|mrs|ms|pregnant)\\b").containsMatchIn(low)
+        val out = ArrayList<Line>()
+        if (umol) out += Line("Creatinine in mg/dL", "${plain(cr0)} µmol/L ÷ 88.4", "${num(cr)} mg/dL", 0,
+            if (low.contains("mol")) "" else "${plain(cr0)} taken as µmol/L")
+        fun egfr(f: Boolean): Line {
+            val k = if (f) 0.7 else 0.9; val al = if (f) -0.241 else -0.302
+            val r = cr / k
+            val v = 142 * Math.pow(minOf(r, 1.0), al) * Math.pow(maxOf(r, 1.0), -1.2) * Math.pow(0.9938, a) * if (f) 1.012 else 1.0
+            return Line("eGFR (CKD-EPI 2021${if (male == female) if (f) ", if female" else ", if male" else ""})",
+                "142 × min(${num(cr)} ÷ $k, 1)^${al} × max(${num(cr)} ÷ $k, 1)^−1.200 × 0.9938^${plain(a)}" + if (f) " × 1.012" else "",
+                "${Math.round(v)} mL/min/1.73 m²", 0)
+        }
+        if (female && !male) out += egfr(true) else if (male && !female) out += egfr(false) else { out += egfr(false); out += egfr(true) }
+        if (w != null) {
+            val v = (140 - a) * w / (72 * cr) * if (female && !male) 0.85 else 1.0
+            out += Line("Creatinine clearance (Cockcroft–Gault)", "(140 − ${plain(a)}) × ${plain(w)} kg ÷ (72 × ${num(cr)} mg/dL)" +
+                if (female && !male) " × 0.85" else "", "${num(r1(v))} mL/min", 0)
         }
         return out
     }

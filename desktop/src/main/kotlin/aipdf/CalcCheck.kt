@@ -37,7 +37,14 @@ object CalcCheck {
         p("ceftriaxone dose for a 22 kg child", "22", n("1100", "1,100")),
         p("packed red cell transfusion volume for a 16 kg child", "16", n("160")),
         p("hourly maintenance fluid for a 36 kg child", "36", n("76")),
+        // asked on a phone (v1.6): the AI's own working came out garbled, and a creatinine without its unit
+        p("maintenance fluid for a 37kg", "37", n("1840", "1,840"), n("77")),
+        p("if the creatinine is 105, what is the gfr of a 65 year old male", "105", n("68")),
     )
+
+    /** No garbled working left in the answer: no Working section with ⚠️ numbers, no run-on digits. */
+    fun clean(answer: String) = !Regex("(\\d)\\1{5,}").containsMatchIn(answer) &&
+        answer.lines().none { l -> Regex("⚠").findAll(l).count() >= 3 }
 
     private fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     private fun para(t: String, style: String? = null) =

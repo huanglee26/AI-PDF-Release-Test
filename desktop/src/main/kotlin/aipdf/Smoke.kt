@@ -327,7 +327,7 @@ fun selfTest(args: List<String>) {
                         val t0 = System.currentTimeMillis()
                         val a = ask(p.question, 900)
                         val took = (System.currentTimeMillis() - t0) / 1000; secs += took
-                        val good = a != null && CalcCheck.right(p, a.text)
+                        val good = a != null && CalcCheck.right(p, a.text) && CalcCheck.clean(a.text)
                         total++; if (good) ok++
                         println("CALC [$tag] ${if (good) "RIGHT" else "WRONG"} q${i + 1} run ${r + 1} (${took}s): ${p.question}")
                         if (a != null && a.text.contains("gives a different amount from the app's calculation")) differs++
@@ -339,6 +339,15 @@ fun selfTest(args: List<String>) {
                 println("CALC CHECK ($tag): $ok of $total right (${if (total > 0) ok * 100 / total else 0}%) · average ${if (total > 0) secs / total else 0}s per answer")
                 }
                 s.changeCalc(true)
+                // a follow-up that only gives the weight: the earlier question's age, sex and creatinine are kept
+                repeat(runs) {
+                    s.newChat()
+                    ask("if the creatinine is 105, what is the gfr of a 65 year old male", 900)
+                    val f = ask("the weight is 70kg", 900)
+                    val t = f?.text ?: ""
+                    val good = t.contains("68 mL/min") && t.contains("61.4") && !Regex("(?i)\\bkg child").containsMatchIn(t) && CalcCheck.clean(t)
+                    println("CALC FOLLOW-UP ${if (good) "RIGHT" else "WRONG"}: " + t.replace("\n", " ⏎ ").take(1500))
+                }
             }
             File(APP_DIR, "errors.log").takeIf { it.exists() }?.let { println("errors.log:\n" + it.readText().takeLast(3000)) }
 

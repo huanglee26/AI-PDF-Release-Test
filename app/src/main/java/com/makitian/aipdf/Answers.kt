@@ -17,6 +17,8 @@ object AnswerKit {
     /** True when the text keeps repeating: a line seen 3 times, or the last stretch already written twice before. */
     fun looping(sb: CharSequence): Boolean {
         val s = sb.toString()
+        // a number that runs on ("10000000", "0.7777777"): the model is stuck on digits
+        if (RUN_ON.containsMatchIn(s)) return true
         val lines = s.lines().map(::norm).filter { it.length > 20 }
         if (lines.groupingBy { it }.eachCount().values.any { it >= 3 }) return true
         if (s.length < 400) return false
@@ -25,6 +27,8 @@ object AnswerKit {
         while (i >= 0 && n < 3) { n++; i = s.indexOf(tail, i + 1) }
         return n >= 3
     }
+
+    private val RUN_ON = Regex("(\\d)\\1{5,}")
 
     /** Keeps the first copy of each repeated line. */
     fun unloop(s: String): String {
@@ -72,6 +76,9 @@ Rules:
         "  First 2 km × 40 = 80\n  Remaining 7 km − 2 km = 5 km\n  5 km × 10 = 50\n  Total 80 + 50 = 130\n" +
         "- Then give the result in bold with its unit and cite the source of the formula, for example: **Total: 1820 mL/day (about 76 mL/hour)** [1].\n" +
         "- If no source gives a formula for it, say so instead of calculating."
+
+    private const val NO_WORKING = "Do not write a Working section and do not write the formula out again: the app's calculation above is shown to the reader. " +
+        "Say what the result means and what the sources add (which fluid, how to give it, what to watch)."
 
     /** "VALUES FROM THE QUESTION: 36 kg, 4 years", so a small model can't misread "36kg" as 6 kg. */
     fun givenValues(q: String): String? {
@@ -137,8 +144,10 @@ Rules:
         if (plans(style)) append("First write NOTES: and, in a few short lines, list which source answers which part of the question. " +
             "Then write ANSWER: followed by the answer for the reader.\n\n")
         if (q.any { it.isDigit() }) {
-            append(CALC).append("\n").append(TABLE_ROWS).append("\n"); givenValues(q)?.let { append(it).append("\n") }
-            if (calc.isNotBlank()) append(calc).append("\n")
+            // the app has worked the sum out: the AI explains it and doesn't redo it (two jobs at once garble a small AI's numbers)
+            if (calc.isNotBlank()) append(calc).append("\n").append(NO_WORKING).append("\n")
+            else append(CALC).append("\n")
+            append(TABLE_ROWS).append("\n"); givenValues(q)?.let { append(it).append("\n") }
             append("\n")
         }
         if (prevQ != null && prevA != null)
@@ -281,7 +290,7 @@ Rules:
         // the answer should be about the patient asked about: warn if a weight or age from the question is missing
         val missing = if (!whole || fixed.trimStart().startsWith("Not found", true)) emptyList() else
             Regex("(?i)(\\d+(?:\\.\\d+)?)\\s*(kg|kilos?|years?|yrs?|y/o|months?|mos?|weeks?|wks?|days?)\\b").findAll(norm(question))
-                .filter { m -> !Regex("(?<![\\d.])${Regex.escape(m.groupValues[1])}(?![\\d])").containsMatchIn(norm(fixed)) }
+                .filter { m -> !Regex("(?<![\\d.])${Regex.escape(m.groupValues[1])}(?![\\d])").containsMatchIn(norm(fixed + " " + extra)) }
                 .map { it.value.trim() }.toList()
         val warned = if (missing.isEmpty()) fixed else
             "_⚠️ This answer doesn't use the value you gave (${missing.joinToString(", ")}). Check it before using it._\n\n$fixed"
@@ -302,6 +311,75 @@ Rules:
             }
             return done + t.substring(cut)
         }
+    }
+
+    // ---------------- follow-ups, the working, and the patient ----------------
+
+    /**
+     * A short follow-up ("the weight is 70kg") with the question before it, so the sums and the AI see the whole case:
+     * "the weight is 70kg (follow-up to: if the creatinine is 105, what is the gfr of a 65 year old male)". The newest words come first.
+     */
+    fun followUp(q: String, prevQ: String?): String =
+        if (prevQ.isNullOrBlank() || SearchKit.words(q).size >= 5 || prevQ.contains("(follow-up to:")) q else "$q (follow-up to: $prevQ)"
+
+    private val WORKING = Regex("(?i)^\\s*(#{1,4}\\s*|\\*\\*)?\\s*(working|calculation|computation)s?\\s*:?\\s*(\\*\\*)?\\s*:?\\s*$")
+
+    /** The answer without its Working section (from a "Working" heading to the next heading). */
+    fun dropWorking(t: String): String {
+        val out = ArrayList<String>()
+        var skip = false
+        for (l in t.lines()) {
+            if (WORKING.matches(l)) { skip = true; continue }
+            if (skip && (l.trimStart().startsWith("#") || (l.trimStart().startsWith("**") && l.trimEnd().endsWith("**") && l.length < 80))) skip = false
+            if (!skip) out += l
+        }
+        return out.joinToString("\n").replace(Regex("\\n{3,}"), "\n\n").trim()
+    }
+
+    const val GARBLED_NOTE = "_The AI's working had several numbers that aren't in your books, so it was taken out. Check the formula on the source page._"
+
+    /** A Working section with a line of 3 or more ⚠️ numbers (the AI's arithmetic went wrong) is replaced by a short note. */
+    fun dropGarbled(t: String): String {
+        val ls = t.lines()
+        val at = ls.indexOfFirst { WORKING.matches(it) }
+        if (at < 0) return t
+        val end = (at + 1 until ls.size).firstOrNull { ls[it].trimStart().startsWith("#") || WORKING.matches(ls[it]) } ?: ls.size
+        if ((at + 1 until end).none { i -> Regex("⚠").findAll(ls[i]).count() >= 3 }) return t
+        return (ls.subList(0, at) + listOf(GARBLED_NOTE) + ls.subList(end, ls.size)).joinToString("\n")
+    }
+
+    private val PATIENT = Regex("(?i)\\b(a|an)\\s+(\\d+(?:\\.\\d+)?\\s*-?\\s*(?:kg|kilos?|kilograms?|-?\\s*years?[ -]old|y/?o)\\s+)" +
+        "(child|kid|boy|girl|infant|baby|newborn|neonate|toddler|adolescent|teenager|man|woman|adult|elderly (?:man|woman|patient)|male|female)\\b")
+    private fun group(w: String) = when (w.lowercase().substringBefore(' ')) {
+        "child", "kid", "boy", "girl", "toddler" -> "child"; "infant", "baby", "newborn", "neonate" -> "infant"
+        "adolescent", "teenager" -> "adolescent"; "man", "woman", "adult", "elderly", "male", "female" -> "adult"; else -> ""
+    }
+
+    /**
+     * The patient in the answer is the one asked about: "a 70 kg child" when the question is about a 65-year-old (or doesn't say
+     * a child at all) becomes "a 70 kg patient". A man or woman when the question says the other is changed the same way.
+     */
+    fun samePatient(answer: String, q: String): String {
+        val low = q.lowercase()
+        val years = Regex("\\b(\\d{1,3})\\s*-?\\s*(?:years?|yrs?|y/?o|year-old)").find(low)?.groupValues?.get(1)?.toIntOrNull()
+        val months = Regex("\\b(\\d{1,2})\\s*-?\\s*(?:months?|mos?|weeks?|wks?|days?)\\s*-?\\s*old").containsMatchIn(low)
+        val said = SearchKit.ageless(q).lowercase()
+        val male = Regex("\\b(male|man|men|boy|he|his|mr)\\b").containsMatchIn(low)
+        val female = Regex("\\b(female|woman|women|girl|she|her|mrs|ms|pregnant)\\b").containsMatchIn(low)
+        fun fits(noun: String): Boolean {
+            val n = noun.lowercase()
+            if (Regex("\\b${Regex.escape(n.substringBefore(' '))}").containsMatchIn(low)) return true
+            if (n in setOf("man", "male", "boy") && female && !male) return false
+            if (n in setOf("woman", "female", "girl") && male && !female) return false
+            return when (group(n)) {
+                "child" -> (years != null && years < 13) || Regex("\\b(child|children|kid|boy|girl|pediatric|paediatric)").containsMatchIn(said)
+                "infant" -> months || (years != null && years < 1) || Regex("\\b(infant|baby|newborn|neonat)").containsMatchIn(said)
+                "adolescent" -> (years != null && years in 10..19) || Regex("\\b(adolescent|teen)").containsMatchIn(said)
+                "adult" -> (years != null && years >= 18) || Regex("\\b(adult|elderly|man|woman|male|female)").containsMatchIn(said)
+                else -> true
+            }
+        }
+        return PATIENT.replace(answer) { m -> if (fits(m.groupValues[3])) m.value else m.groupValues[1] + " " + m.groupValues[2] + "patient" }
     }
 
     // ---------------- Careful answers: pick the lines first, then write from them ----------------
@@ -383,7 +461,8 @@ Rules:
         "both", "either", "like", "make", "makes", "help", "helps", "important", "usually", "often", "always", "patient", "patients", "source",
         "sources", "book", "books", "according", "recommended", "recommends", "based", "however", "therefore", "because", "about", "this", "that",
         "with", "from", "have", "been", "being", "their", "your", "require", "requires", "required", "therapy", "option", "options", "alternative",
-        "specific", "specifically", "involves", "involve", "type", "types", "form", "forms", "certain", "various", "includes", "approach")
+        "specific", "specifically", "involves", "involve", "type", "types", "form", "forms", "certain", "various", "includes", "approach",
+        "follow-up", "follow")
 
     private fun key(w: String) = if (w.length > 5) w.take(5) else w
 
