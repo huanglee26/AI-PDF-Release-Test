@@ -479,7 +479,7 @@ fun selfTest(args: List<String>) {
                     total++; if (good) ok++; if (flags == 0) clean++; backed += share
                     if (p.kind == AnswerCheck.Kind.ASK_WEIGHT) { askTotal++; if (AnswerCheck.askedWeight(text)) asked++ }
                     if (p.kind == AnswerCheck.Kind.ALGORITHM) { flowTotal++; if (AnswerCheck.followable(text)) flows++
-                        println("    STEPS: " + FlowKit.parse(text).joinToString(" | ") { "${it.n}. ${it.text.take(60)} Y:${it.yes?.step ?: it.yes?.text?.take(30)} N:${it.no?.step ?: it.no?.text?.take(30)}" }) }
+                        println("    STEPS: " + FlowKit.parse(text).joinToString(" | ") { "${it.kind} ${it.label}: ${it.text.take(60)} Y:${it.yes?.label ?: it.yes?.text?.take(30)} N:${it.no?.label ?: it.no?.text?.take(30)}" }) }
                     println("ANSWER [$st] ${if (good) "RIGHT" else "WRONG"} q${i + 1} run ${r + 1} (${took}s, ⚠️ lines: $flags, backed ${(share * 100).toInt()}%): ${p.question}")
                     println("    ANSWER: " + text.replace("\n", " ⏎ ").take(1500))
                     if (!good) println("    SOURCES: " + (a?.sources?.joinToString(" || ") { "${it.book} p${it.page}: " + it.text.replace("\n", " ⏎ ").take(300) } ?: ""))
