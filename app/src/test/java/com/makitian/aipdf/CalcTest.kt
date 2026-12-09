@@ -73,4 +73,14 @@ class CalcTest {
         assertTrue(Calc.disagrees(dose, "**Dose: 200 mg per dose**"))
         assertFalse(Calc.disagrees(dose, "**Dose: 300 mg**, at most **1,200 mg/day**"))
     }
+
+    @Test fun clearerQuestionsAreFullSentences() {
+        assertEquals(listOf("What is the management of stye?", "What is stye?", "What causes stye?", "How is stye diagnosed?"), SearchKit.clearer("management for stye"))
+        assertEquals("How are kidney stones diagnosed?", SearchKit.clearer("kidney stones")[2])
+        assertEquals("What is the management of dengue?", SearchKit.clearer("dengue treatment")[0])
+        assertEquals(listOf("What is the dose of paracetamol?", "What is paracetamol used for?", "What are the side effects of paracetamol?",
+            "What are the contraindications to paracetamol?"), SearchKit.clearer("paracetamol dose"))
+        assertEquals("What are the side effects of losartan?", SearchKit.clearer("losartan side effects")[0])
+        assertTrue(SearchKit.clearer("diabetes").none { it.contains(" are diabetes") })
+    }
 }

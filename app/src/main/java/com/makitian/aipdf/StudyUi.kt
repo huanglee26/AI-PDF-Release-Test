@@ -414,6 +414,5 @@ fun TipsDialog(onDismiss: () -> Unit) {
 
 /** Clearer versions of a very short question ("diabetes" → "Treatment of diabetes?" …). */
 fun clearerQuestions(q: String): List<String> {
-    val t = q.trim().trimEnd('?', '.').ifBlank { return emptyList() }
-    return listOf("What is $t?", "Causes of $t?", "Diagnosis of $t?", "Treatment of $t?")
+    return SearchKit.clearer(q)
 }

@@ -207,6 +207,71 @@ object SearchKit {
     /** The question's own words (3+ letters, not little words like "what" or "the"). */
     fun words(q: String) = Regex("[\\p{L}\\p{N}][\\p{L}\\p{N}-]+").findAll(q.lowercase()).map { it.value }.filter { it.length >= 3 && it !in STOP }.distinct().toList()
 
+    // ---------------- clearer questions ----------------
+
+    private enum class Ask { DEFINE, CAUSE, SIGNS, DIAGNOSE, TREAT, DOSE, COMPLICATIONS, USES, SIDE_EFFECTS, CONTRAINDICATIONS }
+
+    // looks like a medicine: common drug-name endings and a few everyday names
+    private val DRUG = Regex("(?i)(cillin|mycin|micin|cycline|floxacin|azole|olol|pril|sartan|statin|dipine|mab|nib|vir|tidine|prazole|semide|thiazide|" +
+        "parin|platin|taxel|sone|olone|amol|profen|fenac|caine|xaban|gatran|gliptin|glitazone|formin|tropium|terol|phylline|azepam|azolam|azepine)$|" +
+        "^(paracetamol|acetaminophen|aspirin|ibuprofen|insulin|heparin|warfarin|morphine|salbutamol|albuterol|amoxicillin|ceftriaxone|metformin|oxytocin|magnesium sulfate|ors)$")
+
+    // what a short question asks about, written before the topic ("management of stye") or after it ("stye treatment")
+    private val ASKS = listOf(
+        Ask.TREAT to "management|treatment|treatments|therapy|tx|mx|manage|treat|how to treat|how to manage|drug of choice|drugs? for",
+        Ask.CAUSE to "causes?|etiology|aetiology|cause of|risk factors?|pathophysiology",
+        Ask.SIGNS to "signs and symptoms|signs & symptoms|s/sx|symptoms?|signs?|clinical features?|presentation|manifestations?",
+        Ask.DIAGNOSE to "diagnosis|diagnose|dx|work-?up|tests?|labs?|criteria",
+        Ask.DOSE to "doses?|dosage|dosing",
+        Ask.COMPLICATIONS to "complications?",
+        Ask.SIDE_EFFECTS to "side effects|adverse effects|adverse reactions|adrs?",
+        Ask.USES to "uses|indications?|used for",
+        Ask.CONTRAINDICATIONS to "contraindications?|contraindicated",
+        Ask.DEFINE to "what is|what are|what's|define|definition|meaning",
+    )
+    // diseases whose names end in "s" but are one thing ("diabetes is…")
+    private val SINGULAR_S = Regex("(?i)(ss|us|is|sis|itis|osis|asis|diabetes|measles|mumps|rabies|scabies|herpes|rickets|shingles|tetanus|lupus|AIDS|sepsis)$")
+
+    private fun phrase(a: Ask, t: String): String {
+        val plural = t.split(' ').last().let { w -> w.length > 3 && w.endsWith("s", true) && !SINGULAR_S.containsMatchIn(w) && w != w.uppercase() }
+        val be = if (plural) "are" else "is"
+        return when (a) {
+            Ask.DEFINE -> "What $be $t?"
+            Ask.CAUSE -> "What causes $t?"
+            Ask.SIGNS -> "What are the signs and symptoms of $t?"
+            Ask.DIAGNOSE -> "How $be $t diagnosed?"
+            Ask.TREAT -> "What is the management of $t?"
+            Ask.DOSE -> "What is the dose of $t?"
+            Ask.COMPLICATIONS -> "What are the complications of $t?"
+            Ask.USES -> "What $be $t used for?"
+            Ask.SIDE_EFFECTS -> "What are the side effects of $t?"
+            Ask.CONTRAINDICATIONS -> "What are the contraindications to $t?"
+        }
+    }
+
+    /**
+     * Clearer, full-sentence versions of a very short question: "management for stye" → "What is the management of stye?",
+     * "What causes stye?", "How is stye diagnosed?", "What are the signs and symptoms of stye?". What was asked comes first.
+     */
+    fun clearer(q: String): List<String> {
+        var t = q.trim().trimEnd('?', '.', '!', ' ').replace(Regex("\\s+"), " ")
+        if (t.isBlank()) return emptyList()
+        var asked: Ask? = null
+        for ((a, words) in ASKS) {
+            val before = Regex("(?i)^(?:the\\s+)?(?:$words)\\s+(?:(?:of|for|in|to|on)\\s+)?(.+)$").find(t)
+            val after = Regex("(?i)^(.+?)\\s+(?:$words)$").find(t)
+            val m = before ?: after
+            if (m != null && m.groupValues[1].isNotBlank()) { asked = a; t = m.groupValues[1].trim(); break }
+        }
+        // "a stye" stays as typed; a capital only because it started the sentence goes ("Stye" → "stye"), abbreviations stay ("TB")
+        t = t.split(' ').let { ws -> ws.mapIndexed { i, w -> if (i == 0 && w.length > 1 && w[0].isUpperCase() && w.drop(1).all { it.isLowerCase() } && ws.size == 1) w.lowercase() else w } }.joinToString(" ")
+        // a medicine gets medicine questions ("What causes paracetamol?" makes no sense)
+        val drug = asked == Ask.DOSE || DRUG.containsMatchIn(t)
+        val rest = if (drug) listOf(Ask.DOSE, Ask.USES, Ask.SIDE_EFFECTS, Ask.CONTRAINDICATIONS) else listOf(Ask.DEFINE, Ask.CAUSE, Ask.DIAGNOSE, Ask.TREAT, Ask.SIGNS)
+        val order = listOfNotNull(asked) + rest.filter { it != asked }
+        return order.take(4).map { phrase(it, t) }
+    }
+
     // ---------------- the search check ----------------
 
     /** A question and the page(s) that answer it ([books] are names or parts of names). */
