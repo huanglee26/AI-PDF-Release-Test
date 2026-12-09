@@ -207,6 +207,46 @@ object SearchKit {
     /** The question's own words (3+ letters, not little words like "what" or "the"). */
     fun words(q: String) = Regex("[\\p{L}\\p{N}][\\p{L}\\p{N}-]+").findAll(q.lowercase()).map { it.value }.filter { it.length >= 3 && it !in STOP }.distinct().toList()
 
+    // ---------------- words to search with ----------------
+
+    private val AGE = Regex("(?i)\\b(?:aged?\\s+)?(\\d{1,3}(?:\\.\\d)?)\\s*-?\\s*(years?|yrs?|y|months?|mos?|mo|weeks?|wks?|days?|d)\\s*-?\\s*(?:old|of age)\\b" +
+        "|\\b(\\d{1,3})\\s*(?:y/?o|yo|yrs?/o)\\b|\\baged\\s+(\\d{1,3})\\b")
+
+    /**
+     * The question as words to search with: an age ("5 years old", "8-month-old", "70 y/o") becomes the age group the books
+     * use (infant, child, adolescent, adult, elderly), instead of "years" and "old", which are on almost every page.
+     */
+    fun ageless(q: String): String = AGE.replace(q) { m ->
+        val n = (m.groupValues[1].ifEmpty { m.groupValues[3].ifEmpty { m.groupValues[4] } }).toDoubleOrNull() ?: return@replace m.value
+        val unit = m.groupValues[2].lowercase()
+        val years = when { unit.startsWith("m") -> n / 12; unit.startsWith("w") -> n / 52; unit.startsWith("d") -> n / 365; else -> n }
+        when {
+            years < 1 -> "infant"
+            years < 13 -> "child"
+            years < 18 -> "adolescent"
+            years >= 65 -> "elderly"
+            else -> "adult"
+        }
+    }
+
+    // everyday words a small AI adds as "keywords" that match pages on every other topic
+    private val NOT_KEYWORDS = setOf("household", "households", "home", "family", "families", "contact", "contacts", "people", "person", "persons",
+        "individual", "individuals", "year", "years", "yr", "yrs", "old", "age", "aged", "month", "months", "week", "weeks", "day", "days",
+        "common", "general", "typical", "case", "cases", "report", "study", "studies", "patient", "patients", "question", "answer", "textbook",
+        "information", "guide", "guideline", "overview", "approach", "options", "option", "best", "recommended", "first", "line", "keywords")
+
+    /**
+     * The AI's extra search words, minus everyday words ("household", "years old"), ages and numbers, unless the question itself uses them.
+     * At most 8, kept as the AI wrote them (comma-separated).
+     */
+    fun keepKeywords(ai: String, question: String): String {
+        val asked = question.lowercase()
+        return ai.replace(Regex("(?i)^\\s*(keywords?|search keywords?)\\s*:"), "").split(',', '\n', ';')
+            .map { k -> ageless(k.trim().trim('-', '*', '•', '.', ' ')) }
+            .map { k -> k.split(Regex("\\s+")).filter { w -> val l = w.lowercase(); asked.contains(l) || (l !in NOT_KEYWORDS && !l.any { it.isDigit() }) }.joinToString(" ") }
+            .filter { it.length >= 3 }.distinctBy { it.lowercase() }.take(8).joinToString(", ")
+    }
+
     // ---------------- clearer questions ----------------
 
     private enum class Ask { DEFINE, CAUSE, SIGNS, DIAGNOSE, TREAT, DOSE, COMPLICATIONS, USES, SIDE_EFFECTS, CONTRAINDICATIONS }

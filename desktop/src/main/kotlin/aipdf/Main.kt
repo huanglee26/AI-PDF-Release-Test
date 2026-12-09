@@ -386,7 +386,7 @@ class AppState(private val scope: CoroutineScope) {
 
     /** The sources the AI would get for a question (without the AI's extra keywords). */
     fun findSources(question: String, limit: Int = 5, opts: SearchKit.Opts = SearchKit.Opts()): List<Hit> =
-        store.search(TextUtil.expand(question), null, limit, TextUtil.terms(question), null, meaningOf(question),
+        store.search(TextUtil.expand(SearchKit.ageless(question)), null, limit, TextUtil.terms(SearchKit.ageless(question)), null, meaningOf(question),
             question = question, rerank = if (opts.rerank) rerankFor(question) else null, opts = opts)
 
     fun runCheck(probes: List<SearchKit.Probe>, opts: SearchKit.Opts = SearchKit.Opts()): List<SearchKit.ProbeResult> =
@@ -570,19 +570,23 @@ class AppState(private val scope: CoroutineScope) {
                 if (model != null) reply.status = "Finding related terms…"
                 var aiWords = ""
                 if (model != null) runCatching { model.generate(AnswerKit.keywordsPrompt(rq), temp = 0.2) { aiWords = it.take(300) } }
+                // minus everyday words ("household", "years old") a small AI may add
+                aiWords = SearchKit.keepKeywords(aiWords, rq)
+                // ages become age groups ("5 years old" → child): "years" and "old" are on almost every page
+                val srq = SearchKit.ageless(rq)
                 reply.status = "Searching your library…"
-                reply.terms = TextUtil.terms(rq + " " + aiWords)
+                reply.terms = TextUtil.terms(srq + " " + aiWords)
                 val picked = chosenBooks.ifEmpty { null }
                 val qv = meaningOf(rq)
                 val n = passages
                 val max = if (compare) 800 else (5400 / n).coerceIn(450, 1600)
-                val sq = TextUtil.expand(rq) + " " + aiWords
+                val sq = TextUtil.expand(srq) + " " + aiWords
                 // two-part questions ("treatment ... and its dose") are searched part by part, then merged
                 val parts = question.split(Regex("(?i)\\s+(?:and|&|as well as|plus)\\s+(?:its |their |the |what |how )?"), limit = 2)
                     .map { it.trim() }.filter { TextUtil.terms(it).isNotEmpty() }
                 val split = !compare && parts.size == 2 && (TextUtil.terms(parts[1]) - TextUtil.terms(parts[0]).toSet()).isNotEmpty()
                 var hits = when {
-                    compare -> store.search(sq, category, 40, TextUtil.terms(question), picked, qv, question = rq, opts = SearchKit.Opts(focus = false)).distinctBy { it.fileId }.take(4)
+                    compare -> store.search(sq, category, 40, TextUtil.terms(SearchKit.ageless(question)), picked, qv, question = rq, opts = SearchKit.Opts(focus = false)).distinctBy { it.fileId }.take(4)
                     split -> {
                         val q2 = parts[1] + " " + parts[0]
                         val a = store.search(TextUtil.expand(parts[0]) + " " + aiWords, category, n, TextUtil.terms(parts[0]), picked, meaningOf(parts[0]),
@@ -591,10 +595,10 @@ class AppState(private val scope: CoroutineScope) {
                             question = parts[1], rerank = rerankFor(parts[1]))
                         (0 until n).flatMap { listOfNotNull(a.getOrNull(it), b.getOrNull(it)) }.distinctBy { it.fileId to it.page }.take(n)
                     }
-                    else -> store.search(sq, category, n, TextUtil.terms(question), picked, qv, question = rq, rerank = rerankFor(rq))
+                    else -> store.search(sq, category, n, TextUtil.terms(SearchKit.ageless(question)), picked, qv, question = rq, rerank = rerankFor(rq))
                 }
                 // relevance gate: if no passage contains any search word, don't let the AI guess
-                val own = TextUtil.terms(TextUtil.expand(rq) + " " + aiWords)
+                val own = TextUtil.terms(TextUtil.expand(srq) + " " + aiWords)
                 if (own.isNotEmpty() && hits.none { h -> own.any { t -> Regex("\\b${Regex.escape(t.take(maxOf(4, t.length - 2)))}", RegexOption.IGNORE_CASE).containsMatchIn(h.text) } })
                     hits = emptyList()
                 // "discuss / explain" questions: also read the next page of the best section

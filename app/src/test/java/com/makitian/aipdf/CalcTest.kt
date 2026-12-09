@@ -83,4 +83,13 @@ class CalcTest {
         assertEquals("What are the side effects of losartan?", SearchKit.clearer("losartan side effects")[0])
         assertTrue(SearchKit.clearer("diabetes").none { it.contains(" are diabetes") })
     }
+
+    @Test fun searchWordsWithoutEverydayWords() {
+        assertEquals("superficial skin infection child child antibiotic", SearchKit.ageless("superficial skin infection 5 years old child antibiotic"))
+        assertEquals("infant with fever", SearchKit.ageless("8-month-old with fever"))
+        assertEquals("fever for 5 days", SearchKit.ageless("fever for 5 days"))
+        assertEquals("maintenance fluid 36 kg", SearchKit.ageless("maintenance fluid 36 kg"))
+        assertEquals("impetigo, mupirocin, Staphylococcus aureus", SearchKit.keepKeywords("impetigo, household contacts, 2-5 years old, mupirocin, Staphylococcus aureus", "skin infection child"))
+        assertEquals("MDR-TB, household contacts", SearchKit.keepKeywords("MDR-TB, household contacts", "household contacts of MDR-TB"))
+    }
 }

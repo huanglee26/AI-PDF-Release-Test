@@ -609,7 +609,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
     fun saveProbes(ps: List<SearchKit.Probe>) { checkProbes = ps; runCatching { checkFile.writeText(SearchKit.encode(ps)) } }
     /** The sources the AI would get for a question (without the AI's extra keywords). */
     fun findSources(question: String, limit: Int = 5, opts: SearchKit.Opts = SearchKit.Opts()): List<Hit> =
-        db.search(Db.expand(question), emb.embed(question), null, limit, core = Db.terms(question), question = question,
+        db.search(Db.expand(SearchKit.ageless(question)), emb.embed(question), null, limit, core = Db.terms(SearchKit.ageless(question)), question = question,
             rerank = if (opts.rerank) rerankFor(question) else null, opts = opts)
     fun runCheck(probes: List<SearchKit.Probe>, opts: SearchKit.Opts = SearchKit.Opts()): List<SearchKit.ProbeResult> =
         SearchKit.check(probes) { q -> findSources(q, 5, opts).map { Triple(it.book, it.page, it.printed) } }
@@ -805,10 +805,13 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                 val rq = if (prevQ != null && Db.terms(question).size < 4) "$question $prevQ" else question
                 // widen the search: built-in synonyms, plus the AI's own keywords when a model is loaded
                 if (llm.ready) reply.status = "Finding related terms…"
-                val aiWords = if (llm.ready) runCatching { llm.keywords(rq) }.getOrDefault("") else ""
+                // the AI's extra words, minus everyday ones ("household", "years old") it may add
+                val aiWords = if (llm.ready) runCatching { SearchKit.keepKeywords(llm.keywords(rq), rq) }.getOrDefault("") else ""
                 reply.status = "Searching your library…"
-                val sq = Db.expand(rq) + " " + aiWords
-                reply.terms = Db.terms(rq + " " + aiWords)
+                // ages become age groups ("5 years old" → child): "years" and "old" are on almost every page
+                val srq = SearchKit.ageless(rq)
+                val sq = Db.expand(srq) + " " + aiWords
+                reply.terms = Db.terms(srq + " " + aiWords)
                 val qv = emb.embed(rq)
                 // keep the whole request well inside the model's memory (too long can crash the AI engine)
                 // the last answer closed the app (AI engine crash): answer this one in safe mode (less text, no picture)
@@ -832,10 +835,10 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                             question = parts[1], rerank = rerankFor(parts[1]))
                         (0 until n).flatMap { listOfNotNull(a.getOrNull(it), b.getOrNull(it)) }.distinctBy { it.fileId to it.page }.take(n)
                     }
-                    else db.search(sq, qv, category, n, core = Db.terms(question), only = picked, question = rq, rerank = rerankFor(rq))
+                    else db.search(sq, qv, category, n, core = Db.terms(SearchKit.ageless(question)), only = picked, question = rq, rerank = rerankFor(rq))
                 } catch (e: Exception) { reply.text = "Search error: ${e.message}"; return@launch }
                 // relevance gate: if no passage contains any search word (question + synonyms), don't let the AI guess
-                val own = Db.terms(Db.expand(rq) + " " + aiWords)
+                val own = Db.terms(Db.expand(srq) + " " + aiWords)
                 if (own.isNotEmpty() && hits.none { h -> own.any { t -> Regex("\\b${Regex.escape(t.take(maxOf(4, t.length - 2)))}", RegexOption.IGNORE_CASE).containsMatchIn(h.text) } })
                     hits = emptyList()
                 // "discuss / explain / overview" questions: also read the rest of the best section (next page)

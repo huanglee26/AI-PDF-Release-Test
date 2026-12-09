@@ -215,7 +215,8 @@ Rules:
     fun pediatric(name: String) = Regex("(?i)p(a)?ediatric|\\bpedia\\b|nelson|neonat|child").containsMatchIn(name)
 
     fun keywordsPrompt(q: String) = "List up to 8 search keywords, including synonyms, abbreviations and technical terms a textbook would use, " +
-            "for finding the answer to this question. Reply with the keywords only, separated by commas.\nQuestion: $q"
+            "for finding the answer to this question. Only words for the medical topic itself: diseases, organisms, drugs, tests, procedures. " +
+            "No ages, people, places or everyday words. Reply with the keywords only, separated by commas.\nQuestion: $q"
 
     /**
      * Safety net against made-up details: removes citations to sources that don't exist,
