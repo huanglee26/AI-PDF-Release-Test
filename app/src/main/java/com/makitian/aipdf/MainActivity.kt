@@ -569,7 +569,7 @@ fun ActionButton(icon: ImageVector, label: String, onClick: () -> Unit) {
     }
 }
 
-private val STYLES = listOf("quick" to "Quick", "detailed" to "Detailed", "notes" to "Study notes", "simple" to "Explain simply",
+private val STYLES = listOf("quick" to "Quick", "detailed" to "Detailed", "careful" to "Careful", "notes" to "Study notes", "simple" to "Explain simply",
     "quiz" to "Quiz", "cards" to "Flashcards")
 
 /** One card: answer-style pill on top, then the input with a mic inside and the send/stop button. */
@@ -804,7 +804,6 @@ fun highlightPage(ctx: Context, uri: Uri, page: Int, terms: List<String>, src: B
     }
 }.getOrNull()
 
-fun openUrl(ctx: Context, url: String) { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } }
 
 /** Export progress (the export runs in the background), with Cancel, then Open / Share when done. */
 @Composable

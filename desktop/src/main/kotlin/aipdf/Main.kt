@@ -65,12 +65,13 @@ import javax.swing.filechooser.FileNameExtensionFilter
 val APP_DIR = File(System.getenv("LOCALAPPDATA") ?: System.getProperty("user.home"), "AI-PDF").apply { mkdirs() }
 private val coverPool = Executors.newFixedThreadPool(2).asCoroutineDispatcher()
 
-class Msg(val user: Boolean, text: String) {
-    var text by mutableStateOf(text)
-    var status by mutableStateOf("")
+class Msg(val user: Boolean, text: String) : AnswerView {
+    override var text by mutableStateOf(text)
+    override var status by mutableStateOf("")
     var sources by mutableStateOf(emptyList<Hit>())
-    var followUps by mutableStateOf(emptyList<String>())
-    var figure by mutableStateOf(-1)
+    override var followUps by mutableStateOf(emptyList<String>())
+    override var figure by mutableStateOf(-1)
+    override fun showSources(used: List<Src>) { sources = used.mapNotNull { it.ref as? Hit } }
     var done by mutableStateOf(true)
     var savedId by mutableStateOf<Long?>(null)
     var compare = false
@@ -585,27 +586,37 @@ class AppState(private val scope: CoroutineScope) {
                 val parts = question.split(Regex("(?i)\\s+(?:and|&|as well as|plus)\\s+(?:its |their |the |what |how )?"), limit = 2)
                     .map { it.trim() }.filter { TextUtil.terms(it).isNotEmpty() }
                 val split = !compare && parts.size == 2 && (TextUtil.terms(parts[1]) - TextUtil.terms(parts[0]).toSet()).isNotEmpty()
-                var hits = when {
+                // the passages for the AI, and the next best ones in reserve (used when one of them doesn't help)
+                val spare = if (compare) 0 else 4
+                val found = when {
                     compare -> store.search(sq, category, 40, TextUtil.terms(SearchKit.ageless(question)), picked, qv, question = rq, opts = SearchKit.Opts(focus = false)).distinctBy { it.fileId }.take(4)
                     split -> {
                         val q2 = parts[1] + " " + parts[0]
-                        val a = store.search(TextUtil.expand(parts[0]) + " " + aiWords, category, n, TextUtil.terms(parts[0]), picked, meaningOf(parts[0]),
+                        val a = store.search(TextUtil.expand(parts[0]) + " " + aiWords, category, n + spare / 2, TextUtil.terms(parts[0]), picked, meaningOf(parts[0]),
                             question = parts[0], rerank = rerankFor(parts[0]))
-                        val b = store.search(TextUtil.expand(q2) + " " + aiWords, category, n, TextUtil.terms(q2), picked, meaningOf(q2),
+                        val b = store.search(TextUtil.expand(q2) + " " + aiWords, category, n + spare / 2, TextUtil.terms(q2), picked, meaningOf(q2),
                             question = parts[1], rerank = rerankFor(parts[1]))
-                        (0 until n).flatMap { listOfNotNull(a.getOrNull(it), b.getOrNull(it)) }.distinctBy { it.fileId to it.page }.take(n)
+                        (0 until n + spare).flatMap { listOfNotNull(a.getOrNull(it), b.getOrNull(it)) }.distinctBy { it.fileId to it.page }.take(n + spare)
                     }
-                    else -> store.search(sq, category, n, TextUtil.terms(SearchKit.ageless(question)), picked, qv, question = rq, rerank = rerankFor(rq))
+                    else -> store.search(sq, category, n + spare, TextUtil.terms(SearchKit.ageless(question)), picked, qv, question = rq, rerank = rerankFor(rq))
                 }
+                var hits = found.take(n)
+                var reserve = found.drop(n)
                 // relevance gate: if no passage contains any search word, don't let the AI guess
                 val own = TextUtil.terms(TextUtil.expand(srq) + " " + aiWords)
                 if (own.isNotEmpty() && hits.none { h -> own.any { t -> Regex("\\b${Regex.escape(t.take(maxOf(4, t.length - 2)))}", RegexOption.IGNORE_CASE).containsMatchIn(h.text) } })
                     hits = emptyList()
                 // "discuss / explain" questions: also read the next page of the best section
                 val discuss = Regex("(?i)^\\s*(discuss|explain|describe|overview|summari[sz]e|tell me about|what (is|are)|approach to|management of|how (do|to) (manage|treat))\\b").containsMatchIn(question)
-                if (discuss && !compare && hits.isNotEmpty()) {
-                    val h = hits[0]; val next = runCatching { store.pageText(h.fileId, h.page + 1) }.getOrDefault("")
-                    if (next.isNotBlank()) hits = listOf(h.copy(text = h.text + "\n" + next.take(1500))) + hits.drop(1)
+                // tables on PDF pages, row by row; the best passages with the rest of their section from the pages around them
+                if (!compare && hits.isNotEmpty()) {
+                    reply.status = "Reading the pages…"
+                    hits = withTables(hits).mapIndexed { i, h ->
+                        if (i >= 3) h
+                        else if (i == 0 && discuss) runCatching { store.pageText(h.fileId, h.page + 1) }.getOrDefault("").let { next -> if (next.isBlank()) h else h.copy(text = h.text + "\n" + next.take(1500)) }
+                        else runCatching { h.copy(text = SearchKit.widen(h.text, if (h.page > 1) store.pageText(h.fileId, h.page - 1) else null, store.pageText(h.fileId, h.page + 1))) }.getOrDefault(h)
+                    }
+                    reserve = withTables(reserve)
                 }
                 // different editions of the same book: keep only the newest if that's the setting
                 val all = store.books()
@@ -617,6 +628,7 @@ class AppState(private val scope: CoroutineScope) {
                     if (preferNewest) {
                         val older = ed.values.flatMap { l -> val top = l.maxOf { TextUtil.edition(it.name) ?: 0 }; l.filter { (TextUtil.edition(it.name) ?: 0) < top } }.map { it.id }.toSet()
                         hits = hits.filter { it.fileId !in older }
+                        reserve = reserve.filter { it.fileId !in older }
                         editionNote = "_Older editions were left out (Settings → Prefer the newest edition)._"
                     } else editionNote = "_Sources include different editions (" + ed.values.flatten().joinToString(", ") { it.name.take(40) } +
                         "). Doses and guidelines can differ, so check against the newest._"
@@ -632,81 +644,15 @@ class AppState(private val scope: CoroutineScope) {
                         else "No AI model loaded, so here are the best matching passages:\n\n" +
                             hits.mapIndexed { i, h -> "**[${i + 1}] ${h.book}, ${Formats.unit(h.kind)} ${h.page}**\n${h.text.take(600)}" }.joinToString("\n\n")
                     else -> {
-                        val firstMax = if (discuss) max * 2 else max
-                        val temp = when (freedom) { "open" -> 0.5; "balanced" -> 0.35; else -> 0.25 }
-                        val texts = hits.map { it.text }
-                        // sums the app works out itself (maintenance fluids, per-kg amounts from the sources)
-                        val calcLines = if (calcOn && !compare) runCatching { Calc.work(typed, texts) }.getOrDefault(emptyList()) else emptyList()
-                        val calcText = Calc.block(calcLines)
-                        val live = AnswerKit.LiveFix(texts, question, calcText)
-                        fun prompt(withFigure: Boolean) = if (compare) AnswerKit.comparePrompt(question, srcs(hits), max)
-                            else AnswerKit.prompt(question, srcs(hits), prevQ, prevA, st, max, if (withFigure) reply.figure else -1, firstMax, freedom,
-                                if (withFigure) 3800 else 5400, Calc.forAi(calcLines))
-                        var raw = ""
-                        val show: (String) -> Unit = { t ->
-                            raw = t
-                            val i = t.indexOf("ANSWER:")
-                            if (!compare && AnswerKit.plans(st)) { if (i >= 0) { reply.status = ""; reply.text = live.apply(t.substring(i + 7).trimStart()) } }
-                            else { reply.status = ""; reply.text = live.apply(t) }
-                        }
-                        val budget = AnswerKit.budget(st) + if (AnswerKit.plans(st)) 800 else 0
-                        var withFigure = see
-                        reply.status = if (see) "Reading the figure…" else if (!compare && AnswerKit.plans(st)) "Thinking…" else ""
-                        suspend fun write(extra: String = "", t: Double = temp): Boolean =
-                            model.generate(prompt(withFigure) + extra, if (withFigure) Figures.forAi(fig!!)?.path else null, t, budget, show)
-                        var looped = try { write() } catch (e: CancellationException) { throw e } catch (e: Throwable) {
-                            // reading the picture failed on this PC: answer from the text alone (the figure is still shown)
-                            if (!see) throw e
-                            ErrorLog.add("answer with figure", e)
-                            withFigure = false
-                            reply.status = "Answering from the text…"; reply.text = ""; raw = ""
-                            write()
-                        }
-                        // it got stuck repeating itself: write it once more, a little more freely, and keep the better one
-                        if (looped) {
-                            val first = reply.text
-                            reply.status = "Rewriting to avoid repetition…"; reply.text = ""
-                            write(AnswerKit.NO_REPEAT, temp + 0.2)
-                            if (reply.text.length < first.length / 2) reply.text = first
-                            reply.status = ""
-                        }
-                        if (reply.text.isBlank()) reply.text = raw.substringAfter("ANSWER:").replace(Regex("(?s)^\\s*NOTES:.*?\\n\\n"), "").trim()
-                        // "not found" although passages were found: one more careful look, since books often use other words
-                        if (!compare && AnswerKit.MISSED.containsMatchIn(reply.text)) {
-                            val first = reply.text
-                            reply.status = "Looking again more carefully…"; reply.text = ""
-                            write(AnswerKit.LOOK_AGAIN)
-                            if (reply.text.isBlank()) reply.text = raw.substringAfter("ANSWER:").trim()
-                            if (reply.text.isBlank()) reply.text = first
-                            reply.status = ""
-                        }
-                        // check pass: re-read the draft against the sources (all styles except Quick)
-                        if (st != "quick" && !compare && !reply.text.trim().startsWith("Not found", true)) {
-                            reply.status = "Double-checking against your books…"
-                            val draft = reply.text; var checked = ""
-                            runCatching { model.generate(AnswerKit.checkPrompt(question, srcs(hits), draft, (max * 0.75).toInt(), (firstMax * 0.75).toInt(), freedom),
-                                temp = 0.3, maxChars = draft.length + 600) { checked = it } }
-                            if (checked.trim().length >= draft.length * 0.4) reply.text = checked.trim()
-                        }
-                        // wrong arithmetic in the working: one more careful try, kept only if it has fewer mistakes
-                        val wrong = MathCheck.errors(reply.text)
-                        if (wrong.isNotEmpty() && !compare) {
-                            reply.status = "Checking the calculation…"
-                            var redone = ""
-                            runCatching { model.generate(AnswerKit.fixMathPrompt(question, srcs(hits), reply.text, wrong, max), temp = 0.2,
-                                maxChars = reply.text.length + 800) { redone = it } }
-                            if (redone.trim().length >= reply.text.length * 0.4 && MathCheck.errors(redone).size < wrong.size) reply.text = redone.trim()
-                        }
-                        reply.text = AnswerKit.guard(AnswerKit.tidy(reply.text), texts, question, extra = calcText)
-                        if (reply.text.trim().startsWith("Not found", true)) reply.text = reply.text.trim() + "\n\nThe closest passages are listed below. Click one to check it yourself."
-                        if (calcText.isNotEmpty()) reply.text = calcText + "\n\n" + reply.text +
-                            if (Calc.disagrees(calcLines, reply.text)) "\n\n" + Calc.DISAGREE else ""
-                        reply.status = ""
-                        if (!reply.text.startsWith("Not found")) runCatching {
-                            var f = ""
-                            model.generate(AnswerKit.followUpPrompt(question, reply.text)) { f = it }
-                            reply.followUps = f.lines().map { Markdown.clean(it.trim().trimStart('-', '*', '•', ' ').trim()) }.filter { it.length in 8..120 && it.endsWith("?") }.take(3)
-                        }
+                        val image = if (see) runCatching { Figures.forAi(fig!!)?.path }.getOrNull() else null
+                        val flow = AnswerFlow(
+                            gen = { p, img, t, mx, on -> model.generate(p, img, t, mx, on) },
+                            score = rerankFor(rq)?.let { r -> { _: String, ps: List<String> -> r(ps) } },
+                            more = { s -> withTables(store.search(TextUtil.expand(s), category, 3, TextUtil.terms(s), picked, meaningOf(s), question = s)).let(::srcs) },
+                        )
+                        val used = flow.write(Ask(question, typed, prevQ, prevA, st, freedom, compare, max, if (discuss) max * 2 else max,
+                            if (image != null) 3800 else 5400, image, calcOn), srcs(hits), srcs(reserve), reply)
+                        hits = used.mapNotNull { it.ref as? Hit }
                     }
                 }
                 if (compare && hits.map { it.fileId }.distinct().size == 1) reply.text += "\n\n_(Only one book in your library covers this.)_"
@@ -1124,7 +1070,7 @@ fun FilterMenu(s: AppState) {
     }
 }
 
-private val STYLES = listOf("quick" to "Quick", "detailed" to "Detailed", "notes" to "Study notes", "simple" to "Explain simply",
+private val STYLES = listOf("quick" to "Quick", "detailed" to "Detailed", "careful" to "Careful", "notes" to "Study notes", "simple" to "Explain simply",
     "quiz" to "Quiz", "cards" to "Flashcards")
 
 // ======================= Ask =======================

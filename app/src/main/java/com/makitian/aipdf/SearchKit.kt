@@ -201,6 +201,45 @@ object SearchKit {
         return (if (a > 0) "… " else "") + body + (if (b < sents.lastIndex) " …" else "")
     }
 
+    private val PAGE_LABEL = Regex("^\\s*\\[[^\\]\\n]{1,160}\\]\\s*")
+    private fun row(l: String) = l.trimStart().startsWith("| ")
+
+    /**
+     * A passage with the rest of its section from the pages around it: a table that runs on to the next page, a sentence cut
+     * at the page end, or one that started on the page before. At most [room] characters are added.
+     */
+    fun widen(text: String, prev: String?, next: String?, room: Int = 600): String {
+        var out = text
+        val body = text.trimEnd()
+        if (!next.isNullOrBlank()) {
+            val n = next.replace(PAGE_LABEL, "").trimStart()
+            val nl = n.lines()
+            val add = when {
+                // the table goes on: its rows at the top of the next page
+                body.lines().lastOrNull()?.let(::row) == true && nl.firstOrNull()?.let(::row) == true -> nl.takeWhile(::row).joinToString("\n")
+                // the last sentence is cut at the page end: the rest of it
+                body.isNotEmpty() && body.last() !in ".!?:)\"”" && !row(body.lines().last()) ->
+                    Regex("^[^\\n]*?[.!?](?=\\s|$)").find(n.take(room))?.value ?: ""
+                else -> ""
+            }
+            if (add.isNotBlank()) out = out.trimEnd() + (if (row(add)) "\n" else " ") + add.take(room)
+        }
+        if (!prev.isNullOrBlank()) {
+            val p = prev.trimEnd()
+            val first = text.replace(PAGE_LABEL, "").trimStart()
+            // the page starts in the middle of a sentence: its beginning, from the page before
+            if (first.isNotEmpty() && first[0].isLowerCase() && !row(p.lines().last())) {
+                val cut = maxOf(p.lastIndexOf(". "), p.lastIndexOf(".\n"), p.lastIndexOf('\n'))
+                val tail = p.substring(if (cut >= 0) cut + 1 else 0).trim()
+                if (tail.isNotEmpty() && tail.length <= room) {
+                    val label = PAGE_LABEL.find(text)?.value ?: ""
+                    out = label + tail + " " + text.substring(label.length).trimStart()
+                }
+            }
+        }
+        return out
+    }
+
     private val STOP = setOf("the", "and", "for", "with", "what", "which", "who", "how", "are", "is", "was", "can", "does", "should", "when", "why",
         "that", "this", "from", "into", "about", "give", "take", "you", "your", "its", "not", "has", "have", "there", "their", "any", "all")
 

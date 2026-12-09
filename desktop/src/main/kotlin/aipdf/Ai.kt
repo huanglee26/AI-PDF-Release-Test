@@ -173,7 +173,20 @@ class LlamaAi(model: File, gpu: Boolean, progress: (String) -> Unit) : Ai {
 }
 
 /** Search results as sources for the shared prompts (AnswerKit). */
-fun srcs(hits: List<Hit>) = hits.map { Src(it.book, Formats.unit(it.kind), it.page, it.text, AnswerKit.pediatric(it.book)) }
+/** Passages for the AI (the shared answer code keeps each Hit to hand back). */
+fun srcs(hits: List<Hit>) = hits.map { Src(it.book, Formats.unit(it.kind), it.page, it.text, AnswerKit.pediatric(it.book), it) }
+
+/** PDF pages' tables written row by row (PdfTables), each book opened once; a page stays as it is if that fails. */
+fun withTables(hs: List<Hit>): List<Hit> {
+    if (hs.none { it.kind == "pdf" }) return hs
+    val done = HashMap<Pair<Long, Int>, String?>()
+    hs.filter { it.kind == "pdf" }.groupBy { it.fileId }.forEach { (_, l) ->
+        runCatching {
+            Formats.openPdf(File(l[0].path)).use { doc -> l.forEach { h -> done[h.fileId to h.page] = runCatching { PdfTables.rebuild(h.text, Formats.glyphs(doc, h.page)) }.getOrNull() } }
+        }
+    }
+    return hs.map { h -> done[h.fileId to h.page]?.let { h.copy(text = it) } ?: h }
+}
 
 /** Thrown to stop an answer on purpose (long enough, or repeating). */
 private object Stuck : Exception() { private fun readResolve(): Any = Stuck }

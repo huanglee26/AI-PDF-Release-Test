@@ -126,6 +126,19 @@ object Formats {
     }.getOrNull()
 
     // ---------- PDF ----------
+    /** Each letter on a page (from 1) with its box, for finding tables (PdfTables). */
+    fun glyphs(doc: PDDocument, page: Int): List<PdfTables.Glyph> {
+        val out = ArrayList<PdfTables.Glyph>()
+        val st = object : PDFTextStripper() {
+            override fun writeString(text: String, pos: MutableList<TextPosition>) {
+                pos.forEach { p -> p.unicode.forEach { c -> out += PdfTables.Glyph(c, p.xDirAdj, p.yDirAdj - p.heightDir, p.xDirAdj + p.widthDirAdj, p.yDirAdj) } }
+            }
+        }
+        st.startPage = page; st.endPage = page
+        st.getText(doc)
+        return out
+    }
+
     /** Page image with the matched words marked in yellow. */
     fun renderPage(doc: PDDocument, index: Int, scale: Float, terms: List<String>): BufferedImage {
         val img = PDFRenderer(doc).renderImage(index, scale)

@@ -18,6 +18,7 @@ import org.apache.pdfbox.pdmodel.PDPage
 import org.apache.pdfbox.pdmodel.PDPageContentStream
 import org.apache.pdfbox.pdmodel.font.PDType1Font
 import org.apache.pdfbox.pdmodel.font.Standard14Fonts
+import org.apache.pdfbox.text.PDFTextStripper
 import java.io.File
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -428,6 +429,19 @@ fun selfTest(args: List<String>) {
         check("the AI gets the part of a long page with the question's words", trimmed.contains("skin pinch") && trimmed.length < 700, trimmed)
     }
 
+    // ---- a PDF table read row by row from the letters' positions (PdfTables) ----
+    run {
+        val f = File(work, "table.pdf")
+        AnswerCheck.writeTablePdf(f)
+        val rows = runCatching { Formats.openPdf(f).use { doc ->
+            val flat = PDFTextStripper().apply { startPage = 1; endPage = 1 }.getText(doc)
+            PdfTables.rebuild(flat, Formats.glyphs(doc, 1))
+        } }.getOrElse { "error: ${it.message}" }
+        println("PDF TABLE:\n$rows")
+        check("PDF table read row by row", rows?.contains("| Drug: Clindamycin | Children: 10 mg/kg every 8 hours | Adults: 300 mg every 8 hours | Duration: 7 days |") == true &&
+            rows.contains("Doxycycline is not given to children under 8 years."), rows)
+    }
+
     // ---- the answer check: questions with known answers, asked with the real AI (only when asked for: it takes a while) ----
     val answerRuns = System.getenv("ANSWER_RUNS")?.trim()?.toIntOrNull() ?: 0
     if (answerRuns > 0 && model != null && !s.modelInfo.startsWith("Failed") && !s.modelInfo.startsWith("None")) {
@@ -441,7 +455,7 @@ fun selfTest(args: List<String>) {
         val styles = (System.getenv("ANSWER_STYLES")?.trim()?.ifEmpty { null } ?: "detailed").split(',').map { it.trim() }.filter { it.isNotEmpty() }
         for (st in styles) {
             s.setAnswerStyle(st)
-            var ok = 0; var total = 0; var secs = 0L; var clean = 0; var asked = 0; var askTotal = 0
+            var ok = 0; var total = 0; var secs = 0L; var clean = 0; var asked = 0; var askTotal = 0; var backed = 0.0
             AnswerCheck.PROBES.forEachIndexed { i, p ->
                 repeat(answerRuns) { r ->
                     s.newChat()
@@ -451,14 +465,16 @@ fun selfTest(args: List<String>) {
                     val text = a?.text ?: ""
                     val good = AnswerCheck.right(p, text)
                     val flags = AnswerCheck.flagged(text)
-                    total++; if (good) ok++; if (flags == 0) clean++
+                    val share = AnswerKit.backedShare(text, a?.sources?.map { it.text } ?: emptyList())
+                    total++; if (good) ok++; if (flags == 0) clean++; backed += share
                     if (p.kind == AnswerCheck.Kind.ASK_WEIGHT) { askTotal++; if (AnswerCheck.askedWeight(text)) asked++ }
-                    println("ANSWER [$st] ${if (good) "RIGHT" else "WRONG"} q${i + 1} run ${r + 1} (${took}s, ⚠️ lines: $flags): ${p.question}")
+                    println("ANSWER [$st] ${if (good) "RIGHT" else "WRONG"} q${i + 1} run ${r + 1} (${took}s, ⚠️ lines: $flags, backed ${(share * 100).toInt()}%): ${p.question}")
                     println("    ANSWER: " + text.replace("\n", " ⏎ ").take(1500))
                     if (!good) println("    SOURCES: " + (a?.sources?.joinToString(" || ") { "${it.book} p${it.page}: " + it.text.replace("\n", " ⏎ ").take(300) } ?: ""))
                 }
             }
             println("ANSWER CHECK ($st): $ok of $total right (${if (total > 0) ok * 100 / total else 0}%) · no ⚠️ lines in $clean of $total · " +
+                "sentences the cited pages back up: ${if (total > 0) (backed * 100 / total).toInt() else 0}% · " +
                 "asked for the weight in $asked of $askTotal · average ${if (total > 0) secs / total else 0}s per answer")
         }
     }

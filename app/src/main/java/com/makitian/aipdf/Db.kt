@@ -852,16 +852,6 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 14), NoteStor
             return out.joinToString(" › ")
         }
 
-        /**
-         * Short forms some books use (drug references like MIMS: "childn", "overwt", "w/"), written out in answers.
-         * Only whole words; units such as "mg" are left alone.
-         */
-        /** Tidies the answer: repeats, the books' short forms in full words (shared with the PC app: AnswerKit.tidy). */
-        fun tidy(answer: String): String = AnswerKit.tidy(answer)
-
-        /** Books for children (shown as PEDIATRIC so their doses aren't mistaken for adult ones). */
-        fun pediatric(name: String) = AnswerKit.pediatric(name)
-
         /** Edition number from a book's name: "22nd Ed", "3E", "3-Ed", "20th". */
         fun edition(name: String): Int? =
             (Regex("(?i)(\\d{1,2})\\s*[-_ ]?(?:ed|edn|edition|e)\\b").find(name) ?: Regex("(?i)\\b(\\d{1,2})(?:st|nd|rd|th)\\b").find(name))

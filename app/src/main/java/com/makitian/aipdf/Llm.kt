@@ -19,9 +19,6 @@ class Llm(private val ctx: Context) {
     /** True when the loaded model can look at pictures. */
     var vision = false; private set
     val ready get() = lm != null
-    /** Models with a short memory get shorter sources (none of the current ones). */
-    val small = false
-
     fun load(path: String, gpu: Boolean) {
         close()
         require(path.endsWith(".litertlm", true)) { "Older .task models aren't supported anymore. Download Gemma 4 E2B or E4B in Settings." }
@@ -40,10 +37,6 @@ class Llm(private val ctx: Context) {
         if (lm == null) { lm = make(false, false); backend = "CPU"; vision = false }
     }
 
-    /** How freely the model writes (Settings → AI freedom): low sticks to the text, higher is more natural. */
-    @Volatile var temperature = 0.2
-
-    /** Streams the answer; onText always receives the full text so far. */
     /**
      * Streams the answer; onText always receives the full text so far.
      * [maxChars]: stop at the first sentence end after this length. Returns true if it stopped because it was looping.
@@ -53,7 +46,7 @@ class Llm(private val ctx: Context) {
         var looped = false
         lm?.let { engine ->
             // a short list of next-word choices: far fewer slipped digits ("4000" for "400"); the loop guard handles repeats
-            engine.createConversation(ConversationConfig(samplerConfig = SamplerConfig(topK = 5, topP = 0.8, temperature = temp ?: temperature))).use { conv ->
+            engine.createConversation(ConversationConfig(samplerConfig = SamplerConfig(topK = 5, topP = 0.8, temperature = temp ?: 0.25))).use { conv ->
                 val flow = if (image != null && vision) conv.sendMessageAsync(Contents.of(Content.ImageFile(image), Content.Text(content)))
                            else conv.sendMessageAsync(content)
                 try {
@@ -62,7 +55,7 @@ class Llm(private val ctx: Context) {
                         // some versions stream the whole text so far, others only the new piece
                         if (sb.isNotEmpty() && s.length >= sb.length && s.startsWith(sb)) { sb.setLength(0); sb.append(s) } else sb.append(s)
                         // small models sometimes get stuck repeating the same line: stop there and keep one copy
-                        if (looping(sb)) { looped = true; onText(unloop(sb.toString())); throw Stuck }
+                        if (AnswerKit.looping(sb)) { looped = true; onText(AnswerKit.unloop(sb.toString())); throw Stuck }
                         // word budget for the answer style: end at a full sentence once it's reached
                         if (sb.length > maxChars && (sb.endsWith(".") || sb.endsWith("\n"))) { onText(sb.toString()); throw Stuck }
                         onText(sb.toString())
@@ -86,21 +79,4 @@ class Llm(private val ctx: Context) {
     }
 
     private object Stuck : Exception() { private fun readResolve(): Any = Stuck }
-
-    companion object {
-        // the prompts and checks are shared with the PC app (Answers.kt)
-        fun looping(sb: CharSequence) = AnswerKit.looping(sb)
-        fun unloop(s: String) = AnswerKit.unloop(s)
-        fun freedomRule(freedom: String) = AnswerKit.freedomRule(freedom)
-        fun styleRule(style: String) = AnswerKit.styleRule(style)
-        fun budget(style: String) = AnswerKit.budget(style)
-        fun plans(style: String) = AnswerKit.plans(style)
-        fun src(hits: List<Hit>) = hits.map { Src(it.book, Formats.unit(it.kind), it.page, it.text, Db.pediatric(it.book)) }
-        fun prompt(q: String, hits: List<Hit>, prevQ: String?, prevA: String?, style: String, max: Int, figure: Int = -1, firstMax: Int = max,
-                   freedom: String = "strict", cap: Int? = null, calc: String = "") = AnswerKit.prompt(q, src(hits), prevQ, prevA, style, max, figure, firstMax, freedom, cap, calc)
-        fun comparePrompt(q: String, hits: List<Hit>, max: Int) = AnswerKit.comparePrompt(q, src(hits), max)
-        fun checkPrompt(q: String, hits: List<Hit>, draft: String, max: Int, firstMax: Int = max, freedom: String = "strict") =
-            AnswerKit.checkPrompt(q, src(hits), draft, max, firstMax, freedom)
-        fun followUpPrompt(q: String, answer: String) = AnswerKit.followUpPrompt(q, answer)
-    }
 }

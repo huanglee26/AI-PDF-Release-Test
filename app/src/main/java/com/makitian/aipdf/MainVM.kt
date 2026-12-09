@@ -23,16 +23,17 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-class Msg(val user: Boolean, text: String, val compare: Boolean = false) {
-    var text by mutableStateOf(text)
+class Msg(val user: Boolean, text: String, val compare: Boolean = false) : AnswerView {
+    override var text by mutableStateOf(text)
     var sources by mutableStateOf(emptyList<Hit>())
     var terms = emptyList<String>()
     var done by mutableStateOf(true)
     var savedId by mutableStateOf<Long?>(null)
-    var status by mutableStateOf("")
-    var followUps by mutableStateOf(emptyList<String>())
+    override var status by mutableStateOf("")
+    override var followUps by mutableStateOf(emptyList<String>())
     /** Index of the source shown as a picture in the chat, or -1. */
-    var figure by mutableStateOf(-1)
+    override var figure by mutableStateOf(-1)
+    override fun showSources(used: List<Src>) { sources = used.mapNotNull { it.ref as? Hit } }
     /** Source numbers the answer actually cites. */
     val cited: Set<Int> get() = Regex("\\[(\\d+(?:\\s*,\\s*\\d+)*)\\]").findAll(text)
         .flatMap { m -> m.groupValues[1].split(',').mapNotNull { it.trim().toIntOrNull() } }.toSet()
@@ -345,7 +346,6 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
         prefs.edit().putString("recent_find", recentSearches.joinToString("\n")).apply()
     }
 
-    fun setToken(t: String) { hfToken = t.trim(); prefs.edit().putString("hf", hfToken).apply() }
 
     private fun modelFile(m: ModelInfo) = File(app.getExternalFilesDir("models"), m.file)
 
@@ -818,35 +818,44 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                 val safe = prefs.getBoolean("answer_crash", false)
                 prefs.edit().putBoolean("answer_crash", true).commit()
                 // Settings → Passages per answer; the total text stays about the same, so more passages are shorter
-                val n = if (llm.small || safe) 4 else passages
+                val n = if (safe) 4 else passages
                 val picked = chosenBooks.ifEmpty { null }
-                val max = if (llm.small) 600 else if (compare) 800 else (5400 / n).coerceIn(450, 900)
+                val max = if (compare) 800 else (5400 / n).coerceIn(450, 900)
                 // two-part questions ("treatment ... and its dose") are searched part by part, then merged
                 val parts = question.split(Regex("(?i)\\s+(?:and|&|as well as|plus)\\s+(?:its |their |the |what |how )?"), limit = 2)
                     .map { it.trim() }.filter { Db.terms(it).isNotEmpty() }
                 val split = !compare && parts.size == 2 && (Db.terms(parts[1]) - Db.terms(parts[0]).toSet()).isNotEmpty()
-                var hits = try {
+                // the passages for the AI, and the next best ones in reserve (used when one of them doesn't help)
+                val spare = if (compare) 0 else 4
+                val found = try {
                     if (compare) db.search(sq, qv, category, 40, only = picked, question = rq, opts = SearchKit.Opts(focus = false)).distinctBy { it.fileId }.take(4)
                     else if (split) {
                         val q2 = parts[1] + " " + parts[0]
-                        val a = db.search(Db.expand(parts[0]) + " " + aiWords, qv, category, n, core = Db.terms(parts[0]), only = picked,
+                        val a = db.search(Db.expand(parts[0]) + " " + aiWords, qv, category, n + spare / 2, core = Db.terms(parts[0]), only = picked,
                             question = parts[0], rerank = rerankFor(parts[0]))
-                        val b = db.search(Db.expand(q2) + " " + aiWords, emb.embed(q2), category, n, core = Db.terms(q2), only = picked,
+                        val b = db.search(Db.expand(q2) + " " + aiWords, emb.embed(q2), category, n + spare / 2, core = Db.terms(q2), only = picked,
                             question = parts[1], rerank = rerankFor(parts[1]))
-                        (0 until n).flatMap { listOfNotNull(a.getOrNull(it), b.getOrNull(it)) }.distinctBy { it.fileId to it.page }.take(n)
+                        (0 until n + spare).flatMap { listOfNotNull(a.getOrNull(it), b.getOrNull(it)) }.distinctBy { it.fileId to it.page }.take(n + spare)
                     }
-                    else db.search(sq, qv, category, n, core = Db.terms(SearchKit.ageless(question)), only = picked, question = rq, rerank = rerankFor(rq))
+                    else db.search(sq, qv, category, n + spare, core = Db.terms(SearchKit.ageless(question)), only = picked, question = rq, rerank = rerankFor(rq))
                 } catch (e: Exception) { reply.text = "Search error: ${e.message}"; return@launch }
+                var hits = found.take(n)
+                var reserve = found.drop(n)
                 // relevance gate: if no passage contains any search word (question + synonyms), don't let the AI guess
                 val own = Db.terms(Db.expand(srq) + " " + aiWords)
                 if (own.isNotEmpty() && hits.none { h -> own.any { t -> Regex("\\b${Regex.escape(t.take(maxOf(4, t.length - 2)))}", RegexOption.IGNORE_CASE).containsMatchIn(h.text) } })
                     hits = emptyList()
                 // "discuss / explain / overview" questions: also read the rest of the best section (next page)
                 val discuss = Regex("(?i)^\\s*(discuss|explain|describe|overview|summari[sz]e|tell me about|what (is|are)|approach to|management of|how (do|to) (manage|treat))\\b").containsMatchIn(question)
-                if (discuss && !compare && hits.isNotEmpty()) {
-                    val h = hits[0]
-                    val next = runCatching { db.pageText(h.fileId, h.page + 1) }.getOrDefault("")
-                    if (next.isNotBlank()) hits = listOf(h.copy(text = h.text + "\n" + next.take(1500))) + hits.drop(1)
+                // tables on PDF pages, row by row; the best passages with the rest of their section from the pages around them
+                if (!compare && hits.isNotEmpty()) {
+                    reply.status = "Reading the pages…"
+                    hits = withTables(hits).mapIndexed { i, h ->
+                        if (i >= 3) h
+                        else if (i == 0 && discuss) runCatching { db.pageText(h.fileId, h.page + 1) }.getOrDefault("").let { next -> if (next.isBlank()) h else h.copy(text = h.text + "\n" + next.take(1500)) }
+                        else runCatching { h.copy(text = SearchKit.widen(h.text, if (h.page > 1) db.pageText(h.fileId, h.page - 1) else null, db.pageText(h.fileId, h.page + 1))) }.getOrDefault(h)
+                    }
+                    reserve = withTables(reserve)
                 }
                 // different editions of the same book: keep only the newest if that's the setting
                 val ed = hits.map { it.fileId }.distinct().mapNotNull { id -> books.firstOrNull { it.id == id } }
@@ -857,6 +866,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                     if (preferNewest) {
                         val older = ed.values.flatMap { l -> val top = l.maxOf { Db.edition(it.name) ?: 0 }; l.filter { (Db.edition(it.name) ?: 0) < top } }.map { it.id }.toSet()
                         hits = hits.filter { it.fileId !in older }
+                        reserve = reserve.filter { it.fileId !in older }
                         editionNote = "_Older editions were left out (Settings → Prefer the newest edition)._"
                     } else editionNote = "_Sources include different editions (" + ed.values.flatten().joinToString(", ") { it.name.take(40) } +
                         "). Doses and guidelines can differ, so check against the newest._"
@@ -875,93 +885,16 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                         else "No AI model loaded, so here are the best matching passages:\n\n" +
                             hits.mapIndexed { i, h -> "**[${i + 1}] ${h.book}, ${Formats.unit(h.kind)} ${h.page}**\n${h.text.take(600)}" }.joinToString("\n\n")
                     else -> {
-                        val firstMax = if (discuss && !safe) max * 2 else max
                         // keep the whole request inside the model's memory: a page picture takes room too
                         val cap = if (safe) 2600 else if (seeFig) 3800 else 5400
-                        llm.temperature = when (freedom) { "open" -> 0.5; "balanced" -> 0.35; else -> 0.25 }
-                        // sums the app works out itself (maintenance fluids, per-kg amounts from the sources)
-                        val calcLines = if (calcOn && !compare) runCatching { Calc.work(typed, hits.map { it.text }) }.getOrDefault(emptyList()) else emptyList()
-                        val calcText = Calc.block(calcLines)
-                        val prompt = if (compare) Llm.comparePrompt(question, hits, max)
-                            else Llm.prompt(question, hits, prevQ, prevA, st, max, if (seeFig) reply.figure else -1, firstMax, freedom, cap, Calc.forAi(calcLines))
-                        reply.status = if (!compare && Llm.plans(st)) "Thinking…" else ""
-                        var raw = ""
-                        if (seeFig) reply.status = "Reading the figure…"
-                        // numbers are checked against the books line by line while the answer is written,
-                        // so a slipped digit is fixed on screen within a line instead of at the very end
-                        val lineFix = HashMap<String, String>()
-                        fun live(t: String): String {
-                            val cut = t.lastIndexOf('\n')
-                            if (cut < 0) return t
-                            val done = t.substring(0, cut).lines().joinToString("\n") { l ->
-                                if (l.none { it.isDigit() }) l else lineFix.getOrPut(l) { runCatching { guard(l, hits, question, whole = false, extra = calcText).substringBefore("\n\n_⚠️") }.getOrDefault(l) }
-                            }
-                            return done + t.substring(cut)
-                        }
-                        val show: (String) -> Unit = { t ->
-                            raw = t
-                            val i = t.indexOf("ANSWER:")
-                            if (!compare && Llm.plans(st)) { if (i >= 0) { reply.status = ""; reply.text = live(t.substring(i + 7).trimStart()) } }
-                            else reply.text = live(t)
-                        }
-                        val budget = Llm.budget(st) + if (Llm.plans(st)) 800 else 0
-                        val looped = llm.generate(prompt, if (seeFig) figFile.path else null, maxChars = budget, onText = show)
-                        // it got stuck repeating itself: write it once more, a little more freely, and keep the better one
-                        if (looped) {
-                            val first = reply.text
-                            reply.status = "Rewriting to avoid repetition…"
-                            reply.text = ""
-                            llm.generate(prompt + "\n\nWrite each point only once. Do not repeat any sentence.", if (seeFig) figFile.path else null,
-                                temp = llm.temperature + 0.2, maxChars = budget, onText = show)
-                            if (reply.text.length < first.length / 2) reply.text = first
-                            reply.status = ""
-                        }
-                        // the model skipped the plan format: show everything except a stray NOTES block
-                        if (reply.text.isBlank()) reply.text = raw.substringAfter("ANSWER:").replace(Regex("(?s)^\\s*NOTES:.*?\\n\\n"), "").trim()
-                        // "not found" although passages were found: one more careful look, since books often use other words
-                        val missed = Regex("(?i)^\\s*(not found|the (provided )?sources do not|the sources don't|none of the sources)").containsMatchIn(reply.text)
-                        if (missed && !compare && hits.isNotEmpty()) {
-                            val first = reply.text
-                            reply.status = "Looking again more carefully…"
-                            reply.text = ""
-                            llm.generate(prompt + "\n\nLook again carefully. The sources may use different words for the same thing " +
-                                "(synonyms, abbreviations, drug or brand names). If any source answers the question or part of it, answer that part with citations. " +
-                                "Only if truly nothing is relevant, start with \"Not found\".", if (seeFig) figFile.path else null, maxChars = budget, onText = show)
-                            if (reply.text.isBlank()) reply.text = raw.substringAfter("ANSWER:").trim()
-                            if (reply.text.isBlank()) reply.text = first
-                            reply.status = ""
-                        }
-                        // check pass: re-read the draft against the sources (all styles except Quick)
-                        if (st != "quick" && !reply.text.trim().startsWith("Not found", true)) {
-                            reply.status = "Double-checking against your books…"
-                            val draft = reply.text
-                            var checked = ""
-                            runCatching { llm.generate(Llm.checkPrompt(question, hits, draft, (max * 0.75).toInt(), (firstMax * 0.75).toInt(), freedom), temp = 0.3,
-                                maxChars = draft.length + 600) { checked = it } }
-                            if (checked.trim().length >= draft.length * 0.4) reply.text = checked.trim()
-                        }
-                        // wrong arithmetic in the working: one more careful try, kept only if it has fewer mistakes
-                        val wrong = MathCheck.errors(reply.text)
-                        if (wrong.isNotEmpty()) {
-                            reply.status = "Checking the calculation…"
-                            var redone = ""
-                            runCatching { llm.generate(AnswerKit.fixMathPrompt(question, Llm.src(hits), reply.text, wrong, max), temp = 0.2,
-                                maxChars = reply.text.length + 800) { redone = it } }
-                            if (redone.trim().length >= reply.text.length * 0.4 && MathCheck.errors(redone).size < wrong.size) reply.text = redone.trim()
-                        }
-                        reply.text = guard(Db.tidy(reply.text), hits, question, extra = calcText)
-                        if (reply.text.trim().startsWith("Not found", true))
-                            reply.text = reply.text.trim() + "\n\nThe closest passages are linked below. Tap a source to check them yourself."
-                        if (calcText.isNotEmpty()) reply.text = calcText + "\n\n" + reply.text +
-                            if (Calc.disagrees(calcLines, reply.text)) "\n\n" + Calc.DISAGREE else ""
-                        reply.status = ""
-                        // follow-up suggestions
-                        if (!reply.text.startsWith("Not found")) runCatching {
-                            var f = ""
-                            llm.generate(Llm.followUpPrompt(question, reply.text)) { f = it }
-                            reply.followUps = f.lines().map { Markdown.clean(it.trim().trimStart('-', '*', '•', ' ').trim()) }
-                                .filter { it.length in 8..120 && it.endsWith("?") }.take(3)
-                        }
+                        val flow = AnswerFlow(
+                            gen = { p, img, t, mx, on -> llm.generate(p, img, t, mx, on) },
+                            score = rerankFor(rq)?.let { r -> { _: String, ps: List<String> -> r(ps) } },
+                            more = { s -> db.search(Db.expand(s), emb.embed(s), category, 3, core = Db.terms(s), only = picked, question = s).let(::withTables).map(::src) },
+                        )
+                        val used = flow.write(Ask(question, typed, prevQ, prevA, st, freedom, compare, max, if (discuss && !safe) max * 2 else max, cap,
+                            if (seeFig) figFile?.path else null, calcOn), hits.map(::src), reserve.map(::src), reply)
+                        hits = used.mapNotNull { it.ref as? Hit }
                     }
                 }
                 if (compare && hits.map { it.fileId }.distinct().size == 1) reply.text += "\n\n_(Only one book in your library covers this.)_"
@@ -1001,9 +934,27 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Number and citation check (shared with the PC app: AnswerKit.guard). */
-    private fun guard(answer: String, hits: List<Hit>, question: String = "", whole: Boolean = true, extra: String = ""): String =
-        AnswerKit.guard(answer, hits.map { it.text }, question, whole, extra)
+    /** A passage for the AI (the shared answer code keeps the Hit to hand back). */
+    private fun src(h: Hit) = Src(h.book, Formats.unit(h.kind), h.page, h.text, AnswerKit.pediatric(h.book), h)
+
+    /** PDF pages' tables written row by row (PdfTables), each book opened once; a page stays as it is if that fails. */
+    private fun withTables(hs: List<Hit>): List<Hit> {
+        if (!Pdfium.ok || hs.none { it.kind == "pdf" }) return hs
+        val done = HashMap<Pair<Long, Int>, String?>()
+        hs.filter { it.kind == "pdf" }.groupBy { it.fileId }.forEach { (_, l) ->
+            runCatching {
+                Pdfium.Doc(app, android.net.Uri.parse(l[0].uri)).use { d ->
+                    l.forEach { h ->
+                        done[h.fileId to h.page] = runCatching {
+                            val pc = d.chars(h.page - 1)
+                            PdfTables.rebuild(h.text, (0 until pc.size).filter { pc.has(it) }.map { i -> PdfTables.Glyph(pc.text[i], pc.left(i), pc.top(i), pc.right(i), pc.bottom(i)) })
+                        }.getOrNull()
+                    }
+                }
+            }
+        }
+        return hs.map { h -> done[h.fileId to h.page]?.let { h.copy(text = it) } ?: h }
+    }
 
     override fun onCleared() { llm.close() }
 }

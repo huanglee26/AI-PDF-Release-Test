@@ -3,8 +3,13 @@ package aipdf
 // Shared by the phone and PC apps (the same file is in both, only the package line differs).
 // How answers are asked for and checked: the prompts, the number check, and repeat detection. Pure Kotlin.
 
-/** One source passage for the AI: book name, its unit ("p.", "ch."…), page, text, and whether it's a children's book. */
-class Src(val book: String, val unit: String, val page: Int, val text: String, val pediatric: Boolean = false)
+/**
+ * One source passage for the AI: book name, its unit ("p.", "ch."…), page, text, and whether it's a children's book.
+ * [ref] is the app's own record of the passage (handed back when the answer is done).
+ */
+class Src(val book: String, val unit: String, val page: Int, val text: String, val pediatric: Boolean = false, val ref: Any? = null) {
+    fun with(text: String) = Src(book, unit, page, text, pediatric, ref)
+}
 
 object AnswerKit {
     private fun norm(l: String) = l.lowercase().replace(Regex("\\[[\\d,\\s]+\\]|[^a-z0-9]+"), " ").trim()
@@ -56,7 +61,7 @@ Rules:
         "notes" -> "STYLE: Study notes, under 450 words. Start with a one-line summary, then ### headings with at most 10 bullet points in total; bold the key terms; end with ### Key takeaways (2 to 3 bullets). Never repeat a point."
         "simple" -> "STYLE: Explain simply, as to a first-year student, under 220 words. Main idea first, short sentences, and explain any technical term in plain words. Never repeat a point."
         else -> "STYLE: Start with a one-sentence direct answer. Then explain the key points as a list of at most 6 bullet points, each a full sentence, under 320 words in total. Never repeat a point. Only if part of the question is not covered, say so in one short line at the end."
-    } + " " + SHAPE
+    }
 
     /** When the question gives values (a weight, an age…), the AI applies the book's formula and shows its working. */
     private const val CALC = "CALCULATION: The QUESTION gives values (such as a weight, age or dose). If a source gives a formula, rule or per-kg amount for this, apply it to those values:\n" +
@@ -70,28 +75,38 @@ Rules:
 
     /** "VALUES FROM THE QUESTION: 36 kg, 4 years", so a small model can't misread "36kg" as 6 kg. */
     fun givenValues(q: String): String? {
-        val vs = Regex("(\\d+(?:\\.\\d+)?)\\s*(kg|g|mg|mcg|ml|mL|L|years?|yrs?|y/o|yo|months?|mos?|weeks?|wks?|days?|hours?|hrs?|cm|m2|m²|%)(?![A-Za-z])", RegexOption.IGNORE_CASE)
+        val vs = Regex("(\\d+(?:\\.\\d+)?)\\s*(kg|lbs?|g|mg|mcg|ml|mL|L|years?|yrs?|y/o|yo|months?|mos?|weeks?|wks?|days?|hours?|hrs?|cm|m2|m²|%)(?![A-Za-z])", RegexOption.IGNORE_CASE)
             .findAll(q).map { "${it.groupValues[1]} ${it.groupValues[2]}" }.distinct().toList()
         return if (vs.isEmpty()) null else "VALUES FROM THE QUESTION (use exactly these, unchanged): " + vs.joinToString(", ")
     }
 
-    /** Match the answer's shape to what was asked. */
-    private const val SHAPE = "FORMAT: If the question asks for criteria, steps, causes or a list, use a numbered list. " +
-        "If it asks to compare, use a small table. For a dose, give the amount, unit, route and how often exactly as the source writes them."
+    /** The answer's shape for the kind of question (a dose, a treatment, criteria…). Quick answers stay as a few sentences. */
+    fun shape(q: String, style: String): String = if (style == "quick") "" else when (SearchKit.qtype(q)) {
+        SearchKit.QType.DOSE -> "FORMAT: Give the dose exactly as the source writes it: drug, amount and unit, route, how often, maximum and duration " +
+            "(only the parts the sources give). If it differs for children and adults, or by weight or age, give each on its own line."
+        SearchKit.QType.TREAT -> "FORMAT: Give the first-line treatment first, then the alternatives, how long to treat, and when to refer or admit " +
+            "(only what the sources say)."
+        SearchKit.QType.DIAGNOSE -> "FORMAT: Give the criteria or tests as a numbered list, with the exact cut-off values from the sources."
+        SearchKit.QType.SIGNS -> "FORMAT: List the signs and symptoms as bullet points; put warning or danger signs in a list of their own."
+        SearchKit.QType.CAUSE -> "FORMAT: Give the main cause first, then the others as bullet points."
+        SearchKit.QType.DEFINE -> "FORMAT: Start with a one-sentence definition, then the key features as bullet points."
+        SearchKit.QType.COMPARE -> "FORMAT: Compare them in a small table, one row per feature."
+        else -> "FORMAT: If the question asks for criteria, steps, causes or a list, use a numbered list. If it asks to compare, use a small table."
+    }
 
     /** Rough length limit (characters) per answer style, a little above the words asked for. */
     fun budget(style: String) = when (style) { "quick" -> 1000; "simple" -> 1700; "notes" -> 3400; else -> 2500 }
 
-    /** Styles that first plan which source answers what ("thinking first"). */
+    /** Styles that first plan which source answers what ("thinking first"). Careful answers pick the lines first instead. */
     fun plans(style: String) = style == "detailed" || style == "notes"
 
-    /** The sources for the prompt, with a total size cap so long questions can't overload the model. */
     /** How tables reach the AI (see RichSection.indexText). */
     const val TABLE_ROWS = "Tables in the sources are written one row per line: | Column: value | Column: value |. " +
         "Take the numbers for a patient only from the row whose range fits them (for example the >20 kg row for 36 kg), and keep each number with its own column."
 
     private fun isTable(t: String) = t.lines().count { it.trimStart().startsWith("| ") } >= 2
 
+    /** The sources for the prompt, with a total size cap so long questions can't overload the model. */
     private fun sources(q: String, hits: List<Src>, max: Int, firstMax: Int = max, cap: Int? = null) = buildString {
         val words = SearchKit.words(q)
         append("SOURCES:\n")
@@ -111,10 +126,11 @@ Rules:
     }
 
     fun prompt(q0: String, hits: List<Src>, prevQ: String?, prevA: String?, style: String, max: Int, figure: Int = -1, firstMax: Int = max,
-               freedom: String = "strict", cap: Int? = null, calc: String = "") = buildString {
+               freedom: String = "strict", cap: Int? = null, calc: String = "", facts: Boolean = false) = buildString {
         // "36kg" → "36 kg": small models misread numbers stuck to units
         val q = Calc.spaced(q0)
-        append(RULES).append("\n").append(freedomRule(freedom)).append("\n").append(styleRule(style)).append("\n\n")
+        append(RULES).append("\n").append(freedomRule(freedom)).append("\n").append(styleRule(style)).append(" ").append(shape(q, style)).append("\n\n")
+        if (facts) append("Each source below gives only its lines that answer the question (picked from the book page). Use all of them that fit the question.\n\n")
         if (figure >= 0) append("The attached image is the page of source [${figure + 1}]. Use it to follow flowcharts, boxes, arrows, tables and figures " +
             "(for a flowchart, give the steps in order with their Yes/No branches). Numbers must still match the sources.\n\n")
         if (plans(style)) append("First write NOTES: and, in a few short lines, list which source answers which part of the question. " +
@@ -181,9 +197,7 @@ Rules:
         Regex("(?<![\\w/])" + Regex.escape(k) + (if (k.endsWith("/")) "" else "(?![\\w/])"), RegexOption.IGNORE_CASE) to v
     }
 
-    /** Writes out short forms and removes stuttered repeats ("10 10 yr & & adolescents" → "10 years & adolescents"). */
-
-    /** Tidies an answer: repeated lines, the books' short forms written in full, doubled numbers. */
+    /** Tidies an answer: repeated lines, the books' short forms written in full, doubled numbers, stuttered "& &". */
     fun tidy(answer: String): String {
         var t = unloop(answer)
         ABBREV_RE.forEach { (re, v) -> t = t.replace(re) { m -> if (m.value.first().isUpperCase()) v.replaceFirstChar { it.uppercase() } else v } }
@@ -218,10 +232,6 @@ Rules:
             "for finding the answer to this question. Only words for the medical topic itself: diseases, organisms, drugs, tests, procedures. " +
             "No ages, people, places or everyday words. Reply with the keywords only, separated by commas.\nQuestion: $q"
 
-    /**
-     * Safety net against made-up details: removes citations to sources that don't exist,
-     * and flags any number that appears in none of the sources.
-     */
     /**
      * Safety check on the answer: removes citations to sources that don't exist, and marks every number
      * that isn't in the source the sentence cites (or in any source, if it cites none) with ⚠️.
@@ -291,6 +301,164 @@ Rules:
             }
             return done + t.substring(cut)
         }
+    }
+
+    // ---------------- Careful answers: pick the lines first, then write from them ----------------
+
+    private val LABEL = Regex("^\\s*\\[[^\\]\\n]{1,160}\\]\\s*")
+
+    /** A passage split into lines the AI can pick by number: table rows, headings and sentences (very short pieces joined). */
+    fun lines(text: String, room: Int = 1400): List<String> {
+        val body = text.replace(LABEL, "").take(room)
+        val out = ArrayList<String>()
+        body.lines().map { it.trim() }.filter { it.isNotEmpty() }.forEach { l ->
+            if (l.startsWith("| ")) { out += l; return@forEach }
+            // sentences, but not at decimals ("7.0 mmol") or short forms ("e.g.")
+            Regex("(?<=[a-z\\)%][.!?])\\s+(?=[A-Z(])").split(l).map { it.trim() }.filter { it.isNotEmpty() }.forEach { out += it }
+        }
+        val joined = ArrayList<String>()
+        // a few words on their own that aren't a sentence (a cut-off end) go with the line before
+        out.forEach { l -> if (joined.isNotEmpty() && l.length < 25 && !l.endsWith(".") && !l.startsWith("| ") && !joined.last().startsWith("| ") && !joined.last().endsWith(":")) joined[joined.lastIndex] = joined.last() + " " + l else joined += l }
+        return joined.take(40)
+    }
+
+    /** Step 1 of a careful answer: which numbered lines of each source answer the question. */
+    fun pickPrompt(q: String, srcs: List<Src>, room: Int = 1400, first: Int = 1) = buildString {
+        append("You are choosing the lines of each SOURCE that answer a QUESTION. Each source is split into numbered lines.\n")
+        append("Reply with one line per source, in this form:\n[1] 2, 3, 5\n[2] none\n")
+        append("List a line if it gives facts the answer needs (names, numbers, doses, steps, criteria, warnings). ")
+        append("Write none if the source doesn't help answer this question. Reply with the list only.\n\n")
+        append("SOURCES:\n")
+        srcs.forEachIndexed { i, s ->
+            append("[${i + first}] (${s.book}, ${s.unit} ${s.page})\n")
+            lines(s.text, room).forEachIndexed { j, l -> append("  ${j + 1}) ").append(l).append("\n") }
+            append("\n")
+        }
+        append("QUESTION: ${Calc.spaced(q)}")
+    }
+
+    /** The AI's picks: source number → its line numbers (empty = "none"). Sources it skipped are left out. */
+    fun parsePick(out: String, first: Int, count: Int): Map<Int, List<Int>> {
+        val m = LinkedHashMap<Int, List<Int>>()
+        out.lines().forEach { l ->
+            val r = Regex("^\\s*\\*{0,2}\\[?(?:source\\s*)?(\\d+)\\]?\\*{0,2}\\s*[:.)\\-–]?\\s*(.*)$", RegexOption.IGNORE_CASE).find(l) ?: return@forEach
+            val k = r.groupValues[1].toInt()
+            if (k !in first until first + count || k in m) return@forEach
+            val rest = r.groupValues[2]
+            m[k] = if (Regex("(?i)^\\s*(none|no|nothing|n/a|-)\\b").containsMatchIn(rest)) emptyList()
+                else Regex("\\d+").findAll(rest).map { it.value.toInt() }.filter { it in 1..40 }.distinct().toList()
+        }
+        return m
+    }
+
+    /** The source cut down to the picked lines (with the heading line just above a picked line, and the section label). */
+    fun facts(s: Src, picked: List<Int>, room: Int = 1400): Src {
+        val ls = lines(s.text, room)
+        val keep = sortedSetOf<Int>()
+        picked.filter { it in 1..ls.size }.forEach { i ->
+            keep += i
+            val above = ls.getOrNull(i - 2)
+            if (above != null && above.length < 70 && !above.trimEnd().endsWith(".") && !above.startsWith("| ")) keep += i - 1
+        }
+        if (keep.isEmpty()) return s
+        val label = LABEL.find(s.text)?.value?.trim()
+        return s.with(listOfNotNull(label).plus(keep.map { ls[it - 1] }).joinToString("\n"))
+    }
+
+    // ---------------- does the book back up each sentence? ----------------
+
+    private val COMMON = setOf("should", "would", "could", "also", "used", "uses", "given", "give", "include", "includes", "including", "such", "these",
+        "those", "which", "within", "after", "before", "more", "most", "less", "need", "needs", "other", "others", "first", "then", "than", "them",
+        "they", "will", "while", "where", "there", "here", "each", "every", "only", "very", "some", "when", "what", "into", "onto", "over", "under",
+        "both", "either", "like", "make", "makes", "help", "helps", "important", "usually", "often", "always", "patient", "patients", "source",
+        "sources", "book", "books", "according", "recommended", "recommends", "based", "however", "therefore", "because", "about", "this", "that",
+        "with", "from", "have", "been", "being", "their", "your")
+
+    private fun key(w: String) = if (w.length > 5) w.take(5) else w
+
+    /** The words of a sentence that carry its meaning, cut to short stems. */
+    fun meaning(s: String) = Regex("[\\p{L}][\\p{L}-]{3,}").findAll(s.lowercase()).map { it.value }.filter { it !in COMMON }.map(::key).distinct().toList()
+
+    /** 0..1: how much of the sentence's meaning words the text has. */
+    fun backed(sentence: String, text: String): Double {
+        val w = meaning(sentence)
+        if (w.isEmpty()) return 1.0
+        val have = Regex("[\\p{L}][\\p{L}-]{3,}").findAll(text.lowercase()).map { key(it.value) }.toHashSet()
+        return w.count { it in have }.toDouble() / w.size
+    }
+
+    /** One sentence of an answer, where it sits, and the sources it cites. */
+    class Sentence(val line: Int, val start: Int, val end: Int, val text: String, val cites: List<Int>)
+
+    private val CITE = Regex("\\[(\\d+(?:\\s*,\\s*\\d+)*)\\]")
+
+    /**
+     * The sentences worth checking: not headings, working steps, tables, notes or general-knowledge lines,
+     * and with at least 4 meaning words. A sentence's citations may stand just after its full stop.
+     */
+    fun sentences(answer: String): List<Sentence> {
+        val out = ArrayList<Sentence>()
+        var free = false
+        answer.lines().forEachIndexed { li, line ->
+            val t = line.trim()
+            if (t.startsWith("#")) { free = t.contains("not from your books", true) || t.contains("Working", true); return@forEachIndexed }
+            if (free || t.isEmpty() || t.startsWith("|") || t.startsWith("_") || t.contains("(general knowledge)", true) || t.startsWith("**Calculated")) return@forEachIndexed
+            if (t.contains('=') && t.any { it.isDigit() }) return@forEachIndexed
+            val lineCites = CITE.findAll(line).flatMap { m -> m.groupValues[1].split(',').mapNotNull { it.trim().toIntOrNull() } }.distinct().toList()
+            var a = 0
+            var i = 0
+            while (i <= line.length) {
+                val end = i == line.length || (line[i] in ".!?" && (i + 1 == line.length || line[i + 1] == ' '))
+                if (end) {
+                    var e = minOf(i + 1, line.length)
+                    // "… fever. [2]": the citation after the full stop belongs to this sentence
+                    CITE.find(line, e)?.takeIf { it.range.first <= e + 1 && line.substring(e, it.range.first).isBlank() }?.let { e = it.range.last + 1 }
+                    val piece = line.substring(a, e)
+                    val cites = CITE.findAll(piece).flatMap { m -> m.groupValues[1].split(',').mapNotNull { it.trim().toIntOrNull() } }.distinct().toList()
+                    val plain = piece.replace(CITE, "").replace("**", "").trim().trimStart('-', '*', '•', ' ').replace(Regex("^\\d+\\.\\s+"), "")
+                    if (meaning(plain).size >= 4) out += Sentence(li, a, e, plain, cites.ifEmpty { lineCites })
+                    if (e >= line.length) break
+                    a = e; i = e
+                    continue
+                }
+                i++
+            }
+        }
+        return out
+    }
+
+    /** Share of the answer's checkable sentences that the cited pages (or, without a citation, any page) back up. */
+    fun backedShare(answer: String, texts: List<String>): Double {
+        val ss = sentences(answer)
+        if (ss.isEmpty()) return 1.0
+        return ss.count { s -> val src = s.cites.filter { it in 1..texts.size }.map { texts[it - 1] }.ifEmpty { texts }; src.any { backed(s.text, it) >= SUPPORTED } }.toDouble() / ss.size
+    }
+
+    const val SUPPORTED = 0.5
+    const val UNBACKED_NOTE = "_⚠️ after a sentence: your books' pages don't clearly say this. Check it before using it._"
+
+    // ---------------- what a dose answer still needs to know ----------------
+
+    /**
+     * For a dose question: what the books' dose depends on that the question doesn't say (the weight, child or adult,
+     * kidney problems, pregnancy), as one line asking for it. Null when nothing is missing.
+     */
+    fun askBack(q: String, texts: List<String>): String? {
+        if (SearchKit.qtype(q) != SearchKit.QType.DOSE) return null
+        val all = texts.joinToString("\n")
+        val low = q.lowercase()
+        val adult = Regex("\\badults?\\b").containsMatchIn(low)
+        val young = Regex("\\b(child|children|kid|infant|baby|newborn|neonat|toddler|pediatric|paediatric|adolescent|boy|girl)").containsMatchIn(low)
+        val age = adult || young || Regex("\\b\\d+\\s*-?\\s*(years?|yrs?|months?|mos?|weeks?|y/?o)\\b|\\belderly\\b").containsMatchIn(low)
+        val need = ArrayList<String>()
+        if (Calc.weight(q) == null && !adult && Regex("(?i)/\\s*kg\\b").containsMatchIn(all)) need += "the weight"
+        if (!age && Regex("(?i)\\bchild").containsMatchIn(all) && Regex("(?i)\\badult").containsMatchIn(all)) need += "whether it's for a child or an adult"
+        if (!Regex("kidney|renal|crcl|creatinine|egfr").containsMatchIn(low) && Regex("(?i)renal (impairment|failure|function)|kidney (function|problems?|disease)|creatinine clearance|\\bCrCl\\b|\\beGFR\\b").containsMatchIn(all))
+            need += "any kidney problems"
+        if (!Regex("pregnan|breastfe|lactat").containsMatchIn(low) && Regex("(?i)pregnan|breastfe|lactat").containsMatchIn(all)) need += "pregnancy or breastfeeding, if either applies"
+        if (need.isEmpty()) return null
+        val list = if (need.size == 1) need[0] else need.dropLast(1).joinToString(", ") + " and " + need.last()
+        return "_To work out the exact dose for your patient, tell me $list" + (if ("the weight" in need) " (for example “… for a 20 kg child”)" else "") + "._"
     }
 
     /** "Not found" though passages were found: the answer to retry with a more careful look. */
