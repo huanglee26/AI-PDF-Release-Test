@@ -10,8 +10,8 @@ android {
         applicationId = "com.makitian.aipdf"
         minSdk = 26
         targetSdk = 35
-        versionCode = 38
-        versionName = "1.6.1"
+        versionCode = 39
+        versionName = "1.6.2"
         // phones today are 64-bit ARM: shipping only that halves the download
         ndk { abiFilters += "arm64-v8a" }
     }

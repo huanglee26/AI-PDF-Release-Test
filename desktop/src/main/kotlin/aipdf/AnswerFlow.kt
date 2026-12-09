@@ -241,6 +241,10 @@ class AnswerFlow(
                 .onFailure { if (it is CancellationException) throw it }
             if (redone.trim().length >= plain.length * 0.4 && MathCheck.errors(redone).size < wrong.size) plain = redone.trim()
         }
+        // a result the AI states differently from the app's exact sum gets the app's number
+        var corrected = false
+        val formulas = calcLines.filter { it.source == 0 && it.what != "Dose" }.map { it.result }
+        if (formulas.isNotEmpty()) AnswerKit.toApp(plain, formulas, a.typed).let { (t2, c) -> plain = t2; corrected = c }
         var text = AnswerKit.tidy(plain)
         // Careful: each sentence against the page it cites (others, the next best pages, one more search; else ⚠️)
         if (careful && !notFound) {
@@ -255,7 +259,8 @@ class AnswerFlow(
         text = AnswerKit.samePatient(text, q)
         if (notFound) text = text.trim() + "\n\nThe closest passages are linked below. Open one to check it yourself."
         else if (!a.compare) AnswerKit.askBack(a.typed, srcs.map { it.text })?.takeIf { calcLines.isEmpty() }?.let { text += "\n\n$it" }
-        if (calcText.isNotEmpty()) text = calcText + "\n\n" + text + if (Calc.disagrees(calcLines, text)) "\n\n" + Calc.DISAGREE else ""
+        if (calcText.isNotEmpty()) text = calcText + "\n\n" + text + (if (corrected) "\n\n" + AnswerKit.CORRECTED_NOTE else "") +
+            if (Calc.disagrees(calcLines, text)) "\n\n" + Calc.DISAGREE else ""
         view.text = text
         view.status = ""
 

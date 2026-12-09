@@ -14,7 +14,7 @@ import java.io.File
  * Run by the self-test when ANSWER_RUNS is set (ANSWER_STYLES picks the answer styles to compare).
  */
 object AnswerCheck {
-    enum class Kind { FACT, NOT_FOUND, ASK_WEIGHT }
+    enum class Kind { FACT, NOT_FOUND, ASK_WEIGHT, ALGORITHM }
 
     /** A question and the facts a right answer has: every group must be there (any spelling within a group, any case). */
     class Probe(val question: String, val need: List<List<String>>, val kind: Kind = Kind.FACT)
@@ -58,6 +58,8 @@ object AnswerCheck {
         Probe("How is appendicitis diagnosed?", emptyList(), Kind.NOT_FOUND),
         Probe("What is the dose of amoxicillin for a child with pneumonia?", listOf(n("40"), n("45")), Kind.ASK_WEIGHT),
         Probe("What is the ceftriaxone dose for a child?", listOf(n("50 mg/kg")), Kind.ASK_WEIGHT),
+        // a flowchart in a book: the answer must be steps the app can follow with Yes / No
+        Probe("What is the algorithm for fever in a young infant?", listOf(n("admit"), n("culture")), Kind.ALGORITHM),
     )
 
     private val NOT_FOUND = Regex("(?i)not found in your library|(?:books?|sources?|library) (?:do(?:es)?n['’]t|do(?:es)? not) (?:cover|mention|include|contain|say|specify|provide|give|state|address)|not covered|no information")
@@ -74,8 +76,35 @@ object AnswerCheck {
     /** How many lines carry a ⚠️ (a number or sentence the cited page doesn't back up). */
     fun flagged(answer: String) = answer.lines().count { l -> l.contains("⚠") && !l.trimStart().startsWith("_") }
 
+    /** An algorithm answer the app can show step by step (3 or more steps with Yes / No). */
+    fun followable(answer: String) = FlowKit.isAlgorithm(FlowKit.parse(answer))
+
     /** It asked for the weight (or said the dose depends on it). */
     fun askedWeight(answer: String) = Regex("(?i)\\bweight\\b").containsMatchIn(answer)
+
+    /** A one-page PDF with a flowchart written as boxes, as many guidelines have. */
+    fun writeAlgorithmPdf(f: File) {
+        val font = PDType1Font(Standard14Fonts.FontName.HELVETICA)
+        val bold = PDType1Font(Standard14Fonts.FontName.HELVETICA_BOLD)
+        PDDocument().use { d ->
+            val page = PDPage(); d.addPage(page)
+            PDPageContentStream(d, page).use { cs ->
+                var y = 740f
+                fun text(t: String, b: Boolean = false) { cs.beginText(); cs.setFont(if (b) bold else font, if (b) 13f else 10f); cs.newLineAtOffset(60f, y); cs.showText(t); cs.endText(); y -= 16f }
+                text("Algorithm: fever without a source in a young infant", true); y -= 8f
+                listOf("Box A: Is the infant younger than 3 months of age?",
+                    "   Yes: admit, take blood and urine cultures and give intravenous antibiotics.",
+                    "   No: go to Box B.",
+                    "Box B: Are there danger signs (lethargy, poor feeding, poor perfusion, bulging fontanelle)?",
+                    "   Yes: admit, take cultures and give intravenous antibiotics.",
+                    "   No: go to Box C.",
+                    "Box C: Is the temperature 39 C or higher with a white cell count above 15,000?",
+                    "   Yes: take a blood culture and give ceftriaxone, then review in 24 hours.",
+                    "   No: treat at home with paracetamol and review in 48 hours.").forEach { text(it) }
+            }
+            d.save(f)
+        }
+    }
 
     /** A one-page PDF with a drug table, laid out in columns as most PDFs are (the text alone runs the cells together). */
     fun writeTablePdf(f: File) {

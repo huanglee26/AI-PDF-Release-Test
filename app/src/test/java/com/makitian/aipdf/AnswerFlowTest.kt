@@ -200,4 +200,50 @@ class AnswerFlowTest {
         check("flow: app box, no AI working, right patient", v.text.startsWith("**Calculated by the app**") && v.text.contains("68 mL/min/1.73 m²") &&
             !v.text.contains("### Working") && v.text.contains("70 kg patient"), v.text)
     }
+
+    @Test fun resultsAgreeWithTheApp() = runBlocking {
+        // the phone's BMI answer (v1.6): a wrong result in a sentence, a garbled working, and useful bullets after it
+        val q = "compute for BMI 70kg and 149cm"
+        val ai = "The Body Mass Index (BMI) for a patient weighing 70 kg and measuring 149 cm is 19.0 kg/m².\n\n### Working\nBMI = weight (in kg) / [height (in m)]²\n" +
+            "BMI = 70 kg / (1.49 m)²\nBMI = 70 / 2.2201\n**BMI: 19.0 kg/m²** [1]\n\n- The formula for BMI is the weight in kilograms divided by the square of the height in meters [1].\n" +
+            "- A BMI <18.5 kg/m² is considered underweight [2]."
+        val v = V()
+        AnswerFlow({ p, _, _, _, on -> on(if (p.contains("follow-up questions")) "" else ai); false })
+            .write(Ask(q, q, null, null, "detailed", "strict", false, 900, 900, 5400),
+                listOf(Src("Harrison", "p.", 1, "BMI is the weight in kilograms divided by the square of the height in meters."),
+                    Src("Nutrition", "p.", 2, "A BMI <18.5 kg/m2 is underweight; 18.5-24.9 normal; 25-29.9 overweight; 30 or more obese.")), emptyList(), v)
+        check("app's BMI and what it means", v.text.contains("**31.5 kg/m²**") && v.text.contains("obese class I") && v.text.contains("Asia-Pacific cut-offs: obese"), v.text)
+        check("AI's sentence corrected to the app's number", v.text.contains("149 cm is 31.5 kg/m²") && !v.text.contains("19.0") && v.text.contains(AnswerKit.CORRECTED_NOTE), v.text)
+        check("working gone, bullets kept", !v.text.contains("2.2201") && v.text.contains("square of the height") && v.text.contains("<18.5 kg/m² is considered underweight"), v.text)
+        // a book's rule with the same unit isn't changed
+        check("book rule kept", AnswerKit.toApp("For the first 10 kg, give 1000 mL/day [1].", listOf("1,840 mL/day"), "maintenance fluid for a 37kg").first == "For the first 10 kg, give 1000 mL/day [1].")
+        check("patient result corrected", AnswerKit.toApp("A 37 kg child needs 1500 mL/day [1].", listOf("1,840 mL/day"), "maintenance fluid for a 37kg").first == "A 37 kg child needs 1,840 mL/day [1].")
+        check("mL/min not taken for mL/min/1.73 m²", AnswerKit.toApp("For this patient the eGFR is 70 mL/min/1.73 m².", listOf("61.4 mL/min", "68 mL/min/1.73 m²"), "x").first ==
+            "For this patient the eGFR is 68 mL/min/1.73 m².")
+        // the calculator picker's calculators
+        val bmiCalc = Calc.CALCULATORS.first { it.name == "BMI" }
+        check("picker BMI", Calc.shown(bmiCalc.run(mapOf("w" to "70", "h" to "149"))).contains("**31.5 kg/m²**\n→ WHO: obese class I"), Calc.shown(bmiCalc.run(mapOf("w" to "70", "h" to "149"))))
+        check("picker waits for all values", bmiCalc.run(mapOf("w" to "70")).isEmpty())
+        val kid = Calc.CALCULATORS.first { it.name.startsWith("eGFR") }.run(mapOf("a" to "65", "sex" to "Male", "cr" to "105", "cu" to "µmol/L", "w" to "70"))
+        check("picker eGFR", Calc.shown(kid).let { it.contains("68 mL/min/1.73 m²") && it.contains("KDIGO G2") && it.contains("61.4 mL/min") }, Calc.shown(kid))
+        val dose = Calc.CALCULATORS.first { it.name == "Dose by weight" }.run(mapOf("d" to "40", "u" to "mg", "p" to "per dose", "w" to "60", "max" to "2000", "s" to "250", "ml" to "5"))
+        check("picker dose with maximum and syrup", Calc.shown(dose).let { it.contains("**2,000 mg per dose**") && it.contains("**40 mL per dose**") }, Calc.shown(dose))
+        check("picker GCS", Calc.shown(Calc.CALCULATORS.first { it.name == "Glasgow Coma Scale" }.run(mapOf("e" to "2", "v" to "2", "m" to "4"))).contains("8 out of 15**\n→ severe"))
+        check("picker CURB-65", Calc.shown(Calc.CALCULATORS.first { it.name == "CURB-65" }.run(mapOf("c" to "Yes", "urea" to "9", "a" to "70"))).contains("3 out of 5**\n→ high risk"))
+        check("picker corrected calcium mmol", Calc.shown(Calc.CALCULATORS.first { it.name == "Corrected calcium" }.run(mapOf("ca" to "2.0", "alb" to "30", "u" to "mmol/L and g/L"))).contains("2.2 mmol/L"))
+        check("every calculator runs on empty values", Calc.CALCULATORS.all { c -> runCatching { c.run(emptyMap()) }.getOrNull()?.isEmpty() == true })
+    }
+
+    @Test fun algorithmsAreFollowable() {
+        val a = "### Approach to fever in a young infant\n1. **Is the infant younger than 3 months?** [1]\n   - If yes → Admit, take blood and urine cultures and give antibiotics [1].\n" +
+            "   - If no → Go to step 2.\n2. Are there danger signs (lethargy, poor feeding)? If yes → admit. If no → go to step 3.\n3. Look for a focus of infection and treat it.\n" +
+            "   - Review after 48 hours.\n\n_Check the source._"
+        val s = FlowKit.parse(a)
+        check("three steps", s.map { it.n } == listOf(1, 2, 3), s.map { it.n })
+        check("block branches", s[0].text == "Is the infant younger than 3 months?" && s[0].yes?.text?.startsWith("Admit, take blood") == true && s[0].no?.step == 2, s[0].text)
+        check("inline branches", s[1].text.startsWith("Are there danger signs") && s[1].yes?.text == "Admit" && s[1].no?.step == 3, s[1].text + " / " + s[1].yes?.text)
+        check("details kept", s[2].text.contains("Review after 48 hours"), s[2].text)
+        check("an algorithm", FlowKit.isAlgorithm(s))
+        check("plain lists are not", !FlowKit.isAlgorithm(FlowKit.parse("1. Fever\n2. Rash\n3. Joint pain")))
+    }
 }

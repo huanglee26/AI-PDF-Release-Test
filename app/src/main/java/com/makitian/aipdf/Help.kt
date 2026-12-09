@@ -51,6 +51,10 @@ private val GUIDE = listOf(
         "One question at a time, and say what you want back: \"dose in mg/kg\", \"list the criteria\", \"compare in a table\".",
         "Use the book's words (\"STEMI\" finds more than \"heart attack\"), and pick the books with Choose books.",
         "Tap 💡 Tips above the question box for more."),
+    "Calculators and algorithms" to listOf(
+        "Tap 🧮 Calculators above the question box: BMI, eGFR, doses by weight, fluids, GCS, CURB-65 and more, with what the result means.",
+        "Questions with values (\"maintenance fluid for 37 kg\") get the app's own sum at the top of the answer.",
+        "When an answer is an algorithm, tap Steps under it to follow it one question at a time, with Yes and No."),
     "Keep and share" to listOf(
         "Tap the bookmark under an answer to keep it in the Saved tab.",
         "Always check important facts, doses and numbers on the source page. A ⚠️ means a number wasn't found on that page."),

@@ -1083,6 +1083,8 @@ fun AskScreen(s: AppState, open: (Hit, List<String>) -> Unit) {
     var modeMenu by remember { mutableStateOf(false) }
     var history by remember { mutableStateOf(false) }
     var tips by remember { mutableStateOf(false) }
+    var calcs by remember { mutableStateOf(false) }
+    if (calcs) CalculatorsDialog { calcs = false }
     var nudge by remember { mutableStateOf<List<String>?>(null) }
     if (tips) TipsDialog { tips = false }
     // a very short, broad question: offer clearer versions first (never blocks: "Ask anyway")
@@ -1168,6 +1170,13 @@ fun AskScreen(s: AppState, open: (Hit, List<String>) -> Unit) {
                                 }
                                 if (!notFound) ActionButton(if (m.savedId != null) Icons.Outlined.Bookmark else Icons.Outlined.BookmarkBorder,
                                     if (m.savedId != null) "Saved" else "Save") { s.toggleSave(m) }
+                                // an algorithm in the answer: follow it one step at a time
+                                val steps = remember(m.text, m.done) { if (m.done) FlowKit.parse(m.text).takeIf { FlowKit.isAlgorithm(it) } else null }
+                                if (steps != null) {
+                                    var follow by remember { mutableStateOf(false) }
+                                    ActionButton(Icons.Outlined.AccountTree, "Step by step") { follow = true }
+                                    if (follow) FlowDialog(steps) { follow = false }
+                                }
                                 if (!notFound) {
                                     var toNote by remember { mutableStateOf(false) }
                                     var added by remember { mutableStateOf<String?>(null) }
@@ -1215,6 +1224,8 @@ fun AskScreen(s: AppState, open: (Hit, List<String>) -> Unit) {
                     }
                 }
                 AssistChip({ tips = true }, { Text("💡 Tips") })
+                Spacer(Modifier.width(6.dp))
+                AssistChip({ calcs = true }, { Text("🧮 Calculators") })
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TextField(q, { q = it }, Modifier.weight(1f).onPreviewKeyEvent { e ->

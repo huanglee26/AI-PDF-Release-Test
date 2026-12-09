@@ -46,7 +46,7 @@ Rules:
 - If something is not in the sources, say so plainly.
 - Copy numbers, doses, units, formulas and names exactly as written (use the values in the QUESTION exactly as given). Write everything else in your own clear words, in complete sentences with correct grammar.
 - Write the books' short forms in full words (e.g. childn → children, overwt → overweight, w/ → with, pts → patients, yr → years).
-- Books often name things differently from the question. If the sources describe the steps of a process, a flowchart, boxes (Box A, Box B...) or a recommended approach, that IS the algorithm or procedure asked for: present it as numbered steps, with "If yes →" / "If no →" branches where the source has them.
+- Books often name things differently from the question. If the sources describe the steps of a process, a flowchart, boxes (Box A, Box B...) or a recommended approach, that IS the algorithm or procedure asked for: present it as numbered steps, with "If yes →" / "If no →" branches where the source has them. Write each decision as its own numbered step (a question), then "If yes → …" and "If no → …" on their own lines, saying "go to step N" when the steps continue.
 - If the sources only partly answer the question, answer that part and say what is missing. If none of the sources is relevant, reply only: Not found in your library.
 - Format with Markdown: **bold** only for key terms, "- " for bullet points, "1. " for steps, "### " for short headings.
 - Write symbols as plain characters (→ ≥ ≤ × ± °), never LaTeX such as $\\rightarrow$."""
@@ -324,16 +324,77 @@ Rules:
 
     private val WORKING = Regex("(?i)^\\s*(#{1,4}\\s*|\\*\\*)?\\s*(working|calculation|computation)s?\\s*:?\\s*(\\*\\*)?\\s*:?\\s*$")
 
-    /** The answer without its Working section (from a "Working" heading to the next heading). */
+    // a result line: "**BMI: 19.0 kg/m²** [1]"
+    private val RESULT_LINE = Regex("^[-*•\\s]*\\**[^.:\\n]{1,60}:\\s*\\**\\s*[\\d.,]+[^.]*$")
+
+    /** A line of working: an equation, a result line, or a short line of numbers with + − × ÷. */
+    private fun workingLine(x: String) = x.contains('=') || x.contains('≈') || RESULT_LINE.matches(x) ||
+        (x.any { it.isDigit() } && Regex("[×÷*/+−]\\s*\\(?\\d").containsMatchIn(x) && meaning(x).size < 6)
+
+    /**
+     * The answer without the AI's working: the "Working" heading and the working lines under it (equations, results).
+     * What follows them (an explanation, bullet points, the next heading) stays.
+     */
     fun dropWorking(t: String): String {
         val out = ArrayList<String>()
         var skip = false
         for (l in t.lines()) {
             if (WORKING.matches(l)) { skip = true; continue }
-            if (skip && (l.trimStart().startsWith("#") || (l.trimStart().startsWith("**") && l.trimEnd().endsWith("**") && l.length < 80))) skip = false
-            if (!skip) out += l
+            if (skip) {
+                val x = l.trim()
+                if (x.isEmpty() || workingLine(x)) continue
+                skip = false
+                if (out.isNotEmpty() && out.last().isNotBlank()) out += ""
+            }
+            out += l
         }
         return out.joinToString("\n").replace(Regex("\\n{3,}"), "\n\n").trim()
+    }
+
+    // words just before a number that make it a range or a comparison, not this patient's result
+    private val COMPARE = Regex("(?i)([<>≤≥]|\\b(below|above|less than|more than|under|over|between|from|at least|up to|greater|lower|higher|exceeds?|than|normal|range|cut-?offs?|targets?|aim|goal|if)\\b)[^.\\d]{0,20}$")
+
+    /** A result's number and unit pattern: "31.5 kg/m²" → 31.5 and a pattern for "kg/m²" (also written kg/m2). */
+    private fun unitPattern(u: String) = u.trim().split(Regex("\\s+")).joinToString("\\s*") { w ->
+        Regex.escape(w).replace("²", "\\E(?:²|2|\\^2)\\Q") }.replace("\\Q\\E", "")
+
+    const val CORRECTED_NOTE = "_A result in the AI's text that differed from the app's calculation was changed to the app's (see its working at the top)._"
+
+    /**
+     * A sentence giving this patient's result in the same unit as one of the app's [results] ("31.5 kg/m²"), but another number
+     * ("… 70 kg and 149 cm is 19.0 kg/m²"), gets the app's number: the app's sum is exact. Ranges and comparisons ("below 18.5 kg/m²"),
+     * and units the app gives two different results in, are left alone. Only a sentence about this patient is changed: it has one of
+     * the question's own values ("70 kg") or says "patient". Returns the text and whether anything changed.
+     */
+    fun toApp(answer: String, results: List<String>, question: String): Pair<String, Boolean> {
+        val asked = Regex("\\d+(?:\\.\\d+)?").findAll(Calc.spaced(question)).map { it.value }.toSet()
+        val parsed = results.mapNotNull { r -> Regex("^\\s*([\\d,]+(?:\\.\\d+)?)\\s+([^()\\d][^()]*?)\\s*(?:\\(|$)").find(r)?.let { m ->
+            m.groupValues[1] to m.groupValues[2].trim() } }.filter { it.second.isNotEmpty() && !it.second.startsWith("to ") }
+        val byUnit = parsed.groupBy { it.second.lowercase().replace("²", "2") }.filterValues { l -> l.map { it.first }.distinct().size == 1 }
+        var text = answer; var changed = false
+        // longest units first, so "mL/min/1.73 m²" isn't read as "mL/min"
+        for ((_, l) in byUnit.entries.sortedByDescending { it.key.length }) {
+            val (num, unit) = l.first()
+            val want = num.replace(",", "").toDouble()
+            val rx = Regex("(?<![\\d.,])(\\d[\\d,]*(?:\\.\\d+)?)\\s*(?=${unitPattern(unit)}(?![/\\w]))", RegexOption.IGNORE_CASE)
+            text = text.lines().joinToString("\n") { line ->
+                if (line.trimStart().startsWith("|") || line.trimStart().startsWith("**Calculated")) line
+                else rx.replace(line) { m ->
+                    val got = m.groupValues[1].replace(",", "").toDoubleOrNull() ?: return@replace m.value
+                    val before = line.substring(0, m.range.first)
+                    val start = maxOf(before.lastIndexOf(". "), before.lastIndexOf("; ")) + 1
+                    val end = line.indexOf(". ", m.range.last).let { if (it < 0) line.length else it }
+                    val sentence = line.substring(start, end)
+                    val patient = Regex("(?i)\\bpatient\\b").containsMatchIn(sentence) ||
+                        Regex("(?<![\\d.])(\\d+(?:\\.\\d+)?)(?![\\d.])").findAll(sentence.replace(m.value, " ")).any { it.value in asked }
+                    val tol = maxOf(0.051, kotlin.math.abs(want) * 0.006)
+                    if (!patient || kotlin.math.abs(got - want) <= tol || COMPARE.containsMatchIn(before) || Regex("[–-]\\s*$").containsMatchIn(before) ||
+                        Regex("^\\s*(?:-|–|to)\\s*\\d").containsMatchIn(line.substring(m.range.last + 1))) m.value
+                    else { changed = true; m.value.replace(m.groupValues[1], num) }
+                }
+            }
+        }
+        return text to changed
     }
 
     const val GARBLED_NOTE = "_The AI's working had several numbers that aren't in your books, so it was taken out. Check the formula on the source page._"

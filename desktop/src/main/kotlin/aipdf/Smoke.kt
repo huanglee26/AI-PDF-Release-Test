@@ -458,13 +458,14 @@ fun selfTest(args: List<String>) {
         File(work, "check-books").listFiles()?.forEach { it.copyTo(File(dir, it.name), true) }
         CalcCheck.writeBook(File(dir, "Dengue HighYield Reviewer.docx"))
         AnswerCheck.writeTablePdf(File(dir, "Skin Infection Guide.pdf"))
+        AnswerCheck.writeAlgorithmPdf(File(dir, "Fever Algorithms.pdf"))
         s.useFolder(dir.path)
         Thread.sleep(500)
         check("answer check library read", waitFor("answer library", 600) { !s.busy && s.status.contains("up to date") }, s.status)
         val styles = (System.getenv("ANSWER_STYLES")?.trim()?.ifEmpty { null } ?: "detailed").split(',').map { it.trim() }.filter { it.isNotEmpty() }
         for (st in styles) {
             s.setAnswerStyle(st)
-            var ok = 0; var total = 0; var secs = 0L; var clean = 0; var asked = 0; var askTotal = 0; var backed = 0.0
+            var ok = 0; var total = 0; var secs = 0L; var clean = 0; var asked = 0; var askTotal = 0; var backed = 0.0; var flows = 0; var flowTotal = 0
             AnswerCheck.PROBES.forEachIndexed { i, p ->
                 repeat(answerRuns) { r ->
                     s.newChat()
@@ -477,6 +478,8 @@ fun selfTest(args: List<String>) {
                     val share = AnswerKit.backedShare(text, a?.sources?.map { it.text } ?: emptyList(), p.question)
                     total++; if (good) ok++; if (flags == 0) clean++; backed += share
                     if (p.kind == AnswerCheck.Kind.ASK_WEIGHT) { askTotal++; if (AnswerCheck.askedWeight(text)) asked++ }
+                    if (p.kind == AnswerCheck.Kind.ALGORITHM) { flowTotal++; if (AnswerCheck.followable(text)) flows++
+                        println("    STEPS: " + FlowKit.parse(text).joinToString(" | ") { "${it.n}. ${it.text.take(60)} Y:${it.yes?.step ?: it.yes?.text?.take(30)} N:${it.no?.step ?: it.no?.text?.take(30)}" }) }
                     println("ANSWER [$st] ${if (good) "RIGHT" else "WRONG"} q${i + 1} run ${r + 1} (${took}s, ⚠️ lines: $flags, backed ${(share * 100).toInt()}%): ${p.question}")
                     println("    ANSWER: " + text.replace("\n", " ⏎ ").take(1500))
                     if (!good) println("    SOURCES: " + (a?.sources?.joinToString(" || ") { "${it.book} p${it.page}: " + it.text.replace("\n", " ⏎ ").take(300) } ?: ""))
@@ -484,7 +487,7 @@ fun selfTest(args: List<String>) {
             }
             println("ANSWER CHECK ($st): $ok of $total right (${if (total > 0) ok * 100 / total else 0}%) · no ⚠️ lines in $clean of $total · " +
                 "sentences the cited pages back up: ${if (total > 0) (backed * 100 / total).toInt() else 0}% · " +
-                "asked for the weight in $asked of $askTotal · average ${if (total > 0) secs / total else 0}s per answer")
+                "asked for the weight in $asked of $askTotal · algorithms to follow step by step: $flows of $flowTotal · average ${if (total > 0) secs / total else 0}s per answer")
         }
     }
 

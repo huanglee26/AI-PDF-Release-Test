@@ -40,11 +40,12 @@ object CalcCheck {
         // asked on a phone (v1.6): the AI's own working came out garbled, and a creatinine without its unit
         p("maintenance fluid for a 37kg", "37", n("1840", "1,840"), n("77")),
         p("if the creatinine is 105, what is the gfr of a 65 year old male", "105", n("68")),
+        p("compute for BMI 70kg and 149cm", "70", n("31.5")),
     )
 
     /** No garbled working left in the answer: no Working section with ⚠️ numbers, no run-on digits. */
     fun clean(answer: String) = !Regex("(\\d)\\1{5,}").containsMatchIn(answer) &&
-        answer.lines().none { l -> Regex("⚠").findAll(l).count() >= 3 }
+        answer.lines().none { l -> Regex("⚠").findAll(l).count() >= 3 } && !Regex("\\b19\\.0 kg/m").containsMatchIn(answer)
 
     private fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     private fun para(t: String, style: String? = null) =

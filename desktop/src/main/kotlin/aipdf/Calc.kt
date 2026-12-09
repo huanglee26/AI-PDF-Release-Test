@@ -13,8 +13,11 @@ import kotlin.math.sqrt
  * Shown as "Calculated by the app" above the AI's explanation, and given to the AI as fixed numbers.
  */
 object Calc {
-    /** One worked line: what was calculated, the working, the result, which source (1-based; 0 = a standard formula), and a note. */
-    data class Line(val what: String, val working: String, val result: String, val source: Int, val note: String = "")
+    /**
+     * One worked line: what was calculated, the working, the result, which source (1-based; 0 = a standard formula), a note,
+     * and what the result means (a standard category, such as "Obese class I").
+     */
+    data class Line(val what: String, val working: String, val result: String, val source: Int, val note: String = "", val means: String = "")
 
     private val WEIGHT = Regex("(?i)(\\d+(?:\\.\\d+)?)\\s*(kg|kilos?|kilograms?)\\b")
     private val POUNDS = Regex("(?i)(\\d+(?:\\.\\d+)?)\\s*(lbs?|pounds?)\\b")
@@ -178,106 +181,233 @@ object Calc {
     private fun value(q: String, names: String): Double? =
         Regex("(?i)\\b(?:$names)(?![a-z])\\s*(?:of|is|was|level|=|:)?\\s*(\\d+(?:\\.\\d+)?)").find(q)?.groupValues?.get(1)?.toDoubleOrNull()
 
+    /** The standard formulas the question asks for, with the values it gives. */
     fun standard(q: String): List<Line> {
         val low = q.lowercase()
         val out = ArrayList<Line>()
         val w = weight(q); val h = height(q)
-        if (Regex("\\bbmi\\b|body mass").containsMatchIn(low) && w != null && h != null) {
-            val m = h / 100
-            out += Line("BMI", "${plain(w)} kg ÷ (${plain(m)} m)²", "${num(r1(w / (m * m)))} kg/m²", 0)
-        }
-        if (Regex("\\bbsa\\b|body surface").containsMatchIn(low) && w != null && h != null)
-            out += Line("Body surface area (Mosteller)", "√(${plain(h)} cm × ${plain(w)} kg ÷ 3600)", "${num(sqrt(h * w / 3600))} m²", 0)
+        if (Regex("\\bbmi\\b|body mass").containsMatchIn(low) && w != null && h != null) out += bmi(w, h)
+        if (Regex("\\bbsa\\b|body surface").containsMatchIn(low) && w != null && h != null) out += bsa(w, h)
         val pct = Regex("(\\d+(?:\\.\\d+)?)\\s*%").find(q)?.groupValues?.get(1)?.toDoubleOrNull()
         val burn = Regex("\\bburns?\\b|\\bburned\\b|\\bparkland\\b|\\btbsa\\b").containsMatchIn(low)
-        if (burn && w != null && pct != null && pct in 1.0..100.0) {
-            val total = 4 * w * pct
-            out += Line("Fluid for the first 24 hours (Parkland)", "4 mL × ${plain(w)} kg × ${plain(pct)} (% burned)", "${num(total)} mL", 0)
-            out += Line("First 8 hours from the burn (half)", "${num(total)} mL ÷ 2", "${num(total / 2)} mL (about ${num(r1(total / 2 / 8))} mL/hr)", 0)
-            out += Line("Next 16 hours (the other half)", "${num(total)} mL ÷ 2", "${num(total / 2)} mL (about ${num(r1(total / 2 / 16))} mL/hr)", 0)
-        }
-        if (!burn && Regex("\\bdeficit\\b|dehydrat").containsMatchIn(low) && w != null && pct != null && pct in 1.0..15.0)
-            out += Line("Fluid deficit", "${plain(pct)} (% dehydration) × ${plain(w)} kg × 10", "${num(pct * w * 10)} mL", 0)
+        if (burn && w != null && pct != null && pct in 1.0..100.0) out += parkland(w, pct)
+        if (!burn && Regex("\\bdeficit\\b|dehydrat").containsMatchIn(low) && w != null && pct != null && pct in 1.0..15.0) out += deficit(w, pct)
         Regex("(?i)\\bE\\s*([1-4])\\s*,?\\s*V\\s*([1-5]|T)\\s*,?\\s*M\\s*([1-6])\\b").find(q)?.let { m ->
-            val e = m.groupValues[1].toInt(); val v = m.groupValues[2]; val mo = m.groupValues[3].toInt()
-            out += if (v.equals("T", true)) Line("Glasgow Coma Scale", "E$e + V(intubated) + M$mo", "${e + mo}T", 0)
-                else Line("Glasgow Coma Scale", "E$e + V$v + M$mo", "${e + v.toInt() + mo} out of 15", 0)
+            out += gcs(m.groupValues[1].toInt(), m.groupValues[2].toIntOrNull(), m.groupValues[3].toInt())
         }
-        if (Regex("\\bcurb").containsMatchIn(low)) curb65(q, low)?.let { out += it }
+        if (Regex("\\bcurb").containsMatchIn(low)) {
+            val urea = value(q, "urea"); val bun = value(q, "bun|blood urea nitrogen")
+            val rr = value(q, "rr|respiratory rate|resp rate|breathing rate")
+            val bp = Regex("\\b(\\d{2,3})\\s*/\\s*(\\d{2,3})\\b(?!\\s*(?:mg|ml|mmol|kg))").find(q)
+            val confused = Regex("confus|disorient").containsMatchIn(low) && !Regex("\\b(no|not|without)\\s+(\\w+\\s+)?(confus|disorient)").containsMatchIn(low)
+            val a = age(q)
+            if (listOf(a, urea ?: bun, rr, bp).count { it != null } >= 2)
+                out += curb65(confused, urea, bun, rr, bp?.groupValues?.get(1)?.toDouble(), bp?.groupValues?.get(2)?.toDouble(), a)
+        }
         if (Regex("anion gap").containsMatchIn(low)) {
             val na = value(q, "na\\+?|sodium"); val cl = value(q, "cl-?|chloride"); val hco3 = value(q, "hco3-?|bicarbonate|bicarb|tco2")
-            if (na != null && cl != null && hco3 != null) out += Line("Anion gap", "${plain(na)} − (${plain(cl)} + ${plain(hco3)})", "${num(na - cl - hco3)} mmol/L", 0)
+            if (na != null && cl != null && hco3 != null) out += anionGap(na, cl, hco3)
         }
         if (Regex("corrected (calcium|ca)\\b").containsMatchIn(low)) {
             val ca = value(q, "calcium|ca"); val alb = value(q, "albumin|alb")
-            if (ca != null && alb != null) {
-                if (ca < 4 && alb > 10) out += Line("Corrected calcium", "${plain(ca)} + 0.02 × (40 − ${plain(alb)} g/L)", "${num(ca + 0.02 * (40 - alb))} mmol/L", 0)
-                else if (ca >= 4 && alb <= 10) out += Line("Corrected calcium", "${plain(ca)} + 0.8 × (4 − ${plain(alb)} g/dL)", "${num(ca + 0.8 * (4 - alb))} mg/dL", 0)
-            }
+            if (ca != null && alb != null) correctedCalcium(ca, alb)?.let { out += it }
         }
         if (Regex("corrected (sodium|na)\\b").containsMatchIn(low)) {
-            val na = value(q, "sodium|na"); val g0 = value(q, "glucose|sugar|rbs|fbs|cbg")
-            if (na != null && g0 != null) {
-                val mmol = g0 < 40
-                val g = if (mmol) g0 * 18 else g0
-                out += Line("Corrected sodium", "${plain(na)} + 1.6 × (${if (mmol) "${plain(g0)} mmol/L × 18" else plain(g0)} − 100) ÷ 100", "${num(na + 1.6 * (g - 100) / 100)} mmol/L", 0)
+            val na = value(q, "sodium|na"); val g = value(q, "glucose|sugar|rbs|fbs|cbg")
+            if (na != null && g != null) out += correctedSodium(na, g, g < 40)
+        }
+        if (Regex("creatinine clearance|\\bcrcl\\b|cockcroft|\\be?gfr\\b|glomerular filtration|kidney function|renal function").containsMatchIn(low)) {
+            val a = age(q); val cr = value(q, "serum creatinine|creatinine|creat|scr|cr")
+            if (a != null && cr != null) {
+                val stated = Regex("µmol|umol|micromol|mg/dl").containsMatchIn(low)
+                val umol = Regex("µmol|umol|micromol").containsMatchIn(low) || (!low.contains("mg/dl") && cr > 20)
+                val male = Regex("\\b(male|man|men|boy|he|his|mr)\\b").containsMatchIn(low)
+                val female = Regex("\\b(female|woman|women|girl|she|her|mrs|ms|pregnant)\\b").containsMatchIn(low)
+                out += kidney(a, cr, umol, !stated, if (male == female) null else female, w)
             }
         }
-        if (Regex("creatinine clearance|\\bcrcl\\b|cockcroft|\\be?gfr\\b|glomerular filtration|kidney function|renal function").containsMatchIn(low)) kidney(q, low, w)?.let { out += it }
         return out
     }
 
-    /**
-     * Kidney function from the creatinine, age and sex: eGFR by CKD-EPI 2021 (no weight needed), and creatinine clearance by
-     * Cockcroft–Gault when the weight is given. A creatinine above 20 is taken as µmol/L (÷ 88.4 for mg/dL), and the box says so.
-     * Without the sex, the eGFR is given for both. Adults only (18 and over).
-     */
-    private fun kidney(q: String, low: String, w: Double?): List<Line>? {
-        val a = age(q) ?: return null
-        val cr0 = value(q, "serum creatinine|creatinine|creat|scr|cr") ?: return null
-        if (a < 18 || cr0 <= 0) return null
-        val umol = Regex("µmol|umol|micromol").containsMatchIn(low) || (!low.contains("mg/dl") && cr0 > 20)
-        val cr = if (umol) cr0 / 88.4 else cr0
-        val male = Regex("\\b(male|man|men|boy|he|his|mr)\\b").containsMatchIn(low)
-        val female = Regex("\\b(female|woman|women|girl|she|her|mrs|ms|pregnant)\\b").containsMatchIn(low)
-        val out = ArrayList<Line>()
-        if (umol) out += Line("Creatinine in mg/dL", "${plain(cr0)} µmol/L ÷ 88.4", "${num(cr)} mg/dL", 0,
-            if (low.contains("mol")) "" else "${plain(cr0)} taken as µmol/L")
-        fun egfr(f: Boolean): Line {
-            val k = if (f) 0.7 else 0.9; val al = if (f) -0.241 else -0.302
-            val r = cr / k
-            val v = 142 * Math.pow(minOf(r, 1.0), al) * Math.pow(maxOf(r, 1.0), -1.2) * Math.pow(0.9938, a) * if (f) 1.012 else 1.0
-            return Line("eGFR (CKD-EPI 2021${if (male == female) if (f) ", if female" else ", if male" else ""})",
-                "142 × min(${num(cr)} ÷ $k, 1)^${al} × max(${num(cr)} ÷ $k, 1)^−1.200 × 0.9938^${plain(a)}" + if (f) " × 1.012" else "",
-                "${Math.round(v)} mL/min/1.73 m²", 0)
-        }
-        if (female && !male) out += egfr(true) else if (male && !female) out += egfr(false) else { out += egfr(false); out += egfr(true) }
-        if (w != null) {
-            val v = (140 - a) * w / (72 * cr) * if (female && !male) 0.85 else 1.0
-            out += Line("Creatinine clearance (Cockcroft–Gault)", "(140 − ${plain(a)}) × ${plain(w)} kg ÷ (72 × ${num(cr)} mg/dL)" +
-                if (female && !male) " × 0.85" else "", "${num(r1(v))} mL/min", 0)
-        }
-        return out
+    // ---------------- the calculators (for questions, and in the calculator picker) ----------------
+
+    private fun band(v: Double, vararg bands: Pair<Double, String>) = bands.firstOrNull { v < it.first }?.second ?: bands.last().second
+
+    fun bmi(w: Double, hCm: Double): List<Line> {
+        val m = hCm / 100; val b = r1(w / (m * m))
+        val who = band(b, 18.5 to "underweight", 25.0 to "normal", 30.0 to "overweight", 35.0 to "obese class I", 40.0 to "obese class II", Double.MAX_VALUE to "obese class III")
+        val asian = band(b, 18.5 to "underweight", 23.0 to "normal", 25.0 to "overweight", Double.MAX_VALUE to "obese")
+        return listOf(Line("BMI", "${plain(w)} kg ÷ (${plain(m)} m)²", "${num(b)} kg/m²", 0, means = "WHO: $who; Asia-Pacific cut-offs: $asian"))
     }
 
-    /** CURB-65 from what the question says; a sign it doesn't mention counts 0. */
-    private fun curb65(q: String, low: String): Line? {
-        val a = age(q)
-        val urea = value(q, "urea"); val bun = value(q, "bun|blood urea nitrogen")
-        val rr = value(q, "rr|respiratory rate|resp rate|breathing rate")
-        val bp = Regex("\\b(\\d{2,3})\\s*/\\s*(\\d{2,3})\\b(?!\\s*(?:mg|ml|mmol|kg))").find(q)
-        val confused = Regex("confus|disorient").containsMatchIn(low) && !Regex("\\b(no|not|without)\\s+(\\w+\\s+)?(confus|disorient)").containsMatchIn(low)
-        if (listOf(a, urea ?: bun, rr, bp).count { it != null } < 2) return null
+    fun bsa(w: Double, hCm: Double) = listOf(Line("Body surface area (Mosteller)", "√(${plain(hCm)} cm × ${plain(w)} kg ÷ 3600)", "${num(sqrt(hCm * w / 3600))} m²", 0))
+
+    fun parkland(w: Double, pct: Double): List<Line> {
+        val total = 4 * w * pct
+        return listOf(
+            Line("Fluid for the first 24 hours (Parkland)", "4 mL × ${plain(w)} kg × ${plain(pct)} (% burned)", "${num(total)} mL", 0),
+            Line("First 8 hours from the burn (half)", "${num(total)} mL ÷ 2", "${num(total / 2)} mL (about ${num(r1(total / 2 / 8))} mL/hr)", 0),
+            Line("Next 16 hours (the other half)", "${num(total)} mL ÷ 2", "${num(total / 2)} mL (about ${num(r1(total / 2 / 16))} mL/hr)", 0),
+        )
+    }
+
+    fun deficit(w: Double, pct: Double) = listOf(Line("Fluid deficit", "${plain(pct)} (% dehydration) × ${plain(w)} kg × 10", "${num(pct * w * 10)} mL", 0))
+
+    /** Glasgow Coma Scale; [v] null when intubated (V "T"). */
+    fun gcs(e: Int, v: Int?, m: Int): Line = if (v == null) Line("Glasgow Coma Scale", "E$e + V(intubated) + M$m", "${e + m}T", 0)
+        else (e + v + m).let { t -> Line("Glasgow Coma Scale", "E$e + V$v + M$m", "$t out of 15", 0, means = band(t.toDouble(), 9.0 to "severe (3–8)", 13.0 to "moderate (9–12)", 16.0 to "mild (13–15)")) }
+
+    /** CURB-65; a sign that isn't given counts 0. Urea in mmol/L, or BUN in mg/dL. */
+    fun curb65(confused: Boolean, urea: Double?, bun: Double?, rr: Double?, sbp: Double?, dbp: Double?, age: Double?): Line {
         val parts = listOf(
             "confusion" to (if (confused) 1 else 0),
             (if (bun != null && urea == null) "BUN ${plain(bun)} (>19)" else if (urea != null) "urea ${plain(urea)} (>7)" else "urea not given") to
                 (if ((urea ?: 0.0) > 7 || (bun ?: 0.0) > 19) 1 else 0),
             (if (rr != null) "RR ${plain(rr)} (≥30)" else "RR not given") to (if ((rr ?: 0.0) >= 30) 1 else 0),
-            (if (bp != null) "BP ${bp.value} (<90 or ≤60)" else "BP not given") to
-                (if (bp != null && (bp.groupValues[1].toInt() < 90 || bp.groupValues[2].toInt() <= 60)) 1 else 0),
-            (if (a != null) "age ${plain(a)} (≥65)" else "age not given") to (if ((a ?: 0.0) >= 65) 1 else 0),
+            (if (sbp != null && dbp != null) "BP ${plain(sbp)}/${plain(dbp)} (<90 or ≤60)" else "BP not given") to
+                (if ((sbp != null && sbp < 90) || (dbp != null && dbp <= 60)) 1 else 0),
+            (if (age != null) "age ${plain(age)} (≥65)" else "age not given") to (if ((age ?: 0.0) >= 65) 1 else 0),
         )
-        return Line("CURB-65", parts.joinToString(" + ") { "${it.second} ${it.first}" }, "${parts.sumOf { it.second }} out of 5", 0)
+        val t = parts.sumOf { it.second }
+        return Line("CURB-65", parts.joinToString(" + ") { "${it.second} ${it.first}" }, "$t out of 5", 0,
+            means = when { t <= 1 -> "low risk: may be treated at home"; t == 2 -> "moderate risk: consider hospital treatment"; else -> "high risk: hospital care; consider ICU if 4–5" })
+    }
+
+    fun anionGap(na: Double, cl: Double, hco3: Double): Line = (na - cl - hco3).let { g ->
+        Line("Anion gap", "${plain(na)} − (${plain(cl)} + ${plain(hco3)})", "${num(g)} mmol/L", 0,
+            means = (if (g > 12) "raised" else if (g < 8) "low" else "within the usual range") + " (usual range about 8–12 mmol/L without potassium; labs differ)")
+    }
+
+    /** Corrected calcium: mg/dL with albumin in g/dL, or mmol/L with albumin in g/L ([mmol]; null: told apart by the values). */
+    fun correctedCalcium(ca: Double, alb: Double, mmol: Boolean? = null): Line? = when (mmol ?: if (ca < 4 && alb > 10) true else if (ca >= 4 && alb <= 10) false else null) {
+        true -> (ca + 0.02 * (40 - alb)).let { c ->
+            Line("Corrected calcium", "${plain(ca)} + 0.02 × (40 − ${plain(alb)} g/L)", "${num(c)} mmol/L", 0, means = range(c, 2.1, 2.6, "2.1–2.6 mmol/L", "low", "high")) }
+        false -> (ca + 0.8 * (4 - alb)).let { c ->
+            Line("Corrected calcium", "${plain(ca)} + 0.8 × (4 − ${plain(alb)} g/dL)", "${num(c)} mg/dL", 0, means = range(c, 8.5, 10.5, "8.5–10.5 mg/dL", "low", "high")) }
+        null -> null
+    }
+
+    /** Corrected sodium for a high glucose (mg/dL, or mmol/L when [mmol]). */
+    fun correctedSodium(na: Double, g0: Double, mmol: Boolean): Line {
+        val g = if (mmol) g0 * 18 else g0
+        val c = na + 1.6 * (g - 100) / 100
+        return Line("Corrected sodium", "${plain(na)} + 1.6 × (${if (mmol) "${plain(g0)} mmol/L × 18" else plain(g0)} − 100) ÷ 100", "${num(c)} mmol/L", 0,
+            means = range(c, 135.0, 145.0, "135–145 mmol/L", "low (hyponatraemia)", "high (hypernatraemia)"))
+    }
+
+    private fun range(v: Double, lo: Double, hi: Double, text: String, low: String, high: String) =
+        (if (v < lo) low else if (v > hi) high else "within the usual range") + " (usual range $text)"
+
+    /**
+     * Kidney function from the creatinine, age and sex: eGFR by CKD-EPI 2021 (no weight needed), and creatinine clearance by
+     * Cockcroft–Gault when the weight is given. [umol]: the creatinine is in µmol/L (÷ 88.4 for mg/dL); [assumed]: the unit wasn't
+     * given, and the box says so. [female] null: the eGFR is given for both. Adults only (18 and over).
+     */
+    fun kidney(age: Double, cr0: Double, umol: Boolean, assumed: Boolean, female: Boolean?, w: Double?): List<Line> {
+        if (age < 18 || cr0 <= 0) return emptyList()
+        val cr = if (umol) cr0 / 88.4 else cr0
+        val out = ArrayList<Line>()
+        if (umol) out += Line("Creatinine in mg/dL", "${plain(cr0)} µmol/L ÷ 88.4", "${num(cr)} mg/dL", 0, if (assumed) "${plain(cr0)} taken as µmol/L" else "")
+        fun egfr(f: Boolean): Line {
+            val k = if (f) 0.7 else 0.9; val al = if (f) -0.241 else -0.302
+            val r = cr / k
+            val v = Math.round(142 * Math.pow(minOf(r, 1.0), al) * Math.pow(maxOf(r, 1.0), -1.2) * Math.pow(0.9938, age) * if (f) 1.012 else 1.0)
+            return Line("eGFR (CKD-EPI 2021${if (female == null) if (f) ", if female" else ", if male" else ""})",
+                "142 × min(${num(cr)} ÷ $k, 1)^${al} × max(${num(cr)} ÷ $k, 1)^−1.200 × 0.9938^${plain(age)}" + if (f) " × 1.012" else "",
+                "$v mL/min/1.73 m²", 0, means = "KDIGO " + band(v.toDouble(), 15.0 to "G5: kidney failure", 30.0 to "G4: severely decreased",
+                    45.0 to "G3b: moderately to severely decreased", 60.0 to "G3a: mildly to moderately decreased", 90.0 to "G2: mildly decreased",
+                    Double.MAX_VALUE to "G1: normal or high") + if (v >= 60) " (CKD only with other signs of kidney damage)" else "")
+        }
+        if (female == null) { out += egfr(false); out += egfr(true) } else out += egfr(female)
+        if (w != null) {
+            val v = (140 - age) * w / (72 * cr) * if (female == true) 0.85 else 1.0
+            out += Line("Creatinine clearance (Cockcroft–Gault)", "(140 − ${plain(age)}) × ${plain(w)} kg ÷ (72 × ${num(cr)} mg/dL)" +
+                if (female == true) " × 0.85" else "", "${num(r1(v))} mL/min", 0, means = "used for adjusting drug doses")
+        }
+        return out
+    }
+
+    /** A dose by weight for the calculator picker: [perKg] (to [hi]) × weight, kept under [max], and in mL of a [strength] mg per [inMl] mL form. */
+    fun byWeight(perKg: Double, hi: Double?, unit: String, per: String, w: Double, max: Double?, strength: Double?, inMl: Double?): List<Line> {
+        var a = perKg * w; var b = hi?.times(w)
+        var note = ""
+        if (max != null && max > 0 && (b ?: a) > max) {
+            note = "${if (b != null) "${num(a)}–${num(b)}" else num(a)} $unit is above the maximum of ${num(max)} $unit"
+            if (a >= max) { a = max; b = null } else b = max
+        }
+        val perText = if (per.isNotEmpty()) " $per" else ""
+        val amount = if (b != null) "${num(a)}–${num(b)} $unit" else "${num(a)} $unit"
+        val out = arrayListOf(Line("Dose", "${plain(perKg)}${if (hi != null) "–${plain(hi)}" else ""} $unit/kg × ${plain(w)} kg", amount + perText, 0, note))
+        if (unit == "mg" && strength != null && inMl != null && strength > 0 && inMl > 0)
+            out += Line("Volume of the ${plain(strength)} mg/${plain(inMl)} mL form", "${amount.substringBefore(" $unit")} mg ÷ ${plain(strength)} mg × ${plain(inMl)} mL",
+                (if (b != null) "${num(a / strength * inMl)}–${num(b / strength * inMl)} mL" else "${num(a / strength * inMl)} mL") + perText, 0)
+        return out
+    }
+
+    // ---------------- the calculator picker's list ----------------
+
+    /** A value to fill in: a number, or one of [choices]. */
+    class Field(val key: String, val label: String, val unit: String = "", val choices: List<String> = emptyList(), val optional: Boolean = false)
+
+    /** A calculator: its name, what it's for, what to fill in, and the working for the values given (empty until they're all there). */
+    class Calculator(val name: String, val about: String, val fields: List<Field>, val run: (Map<String, String>) -> List<Line>)
+
+    private fun Map<String, String>.n(k: String) = this[k]?.trim()?.replace(",", ".")?.toDoubleOrNull()
+
+    val CALCULATORS: List<Calculator> = listOf(
+        Calculator("BMI", "Body mass index, with the WHO and Asia-Pacific categories",
+            listOf(Field("w", "Weight", "kg"), Field("h", "Height", "cm"))) { v -> val w = v.n("w"); val h = v.n("h"); if (w != null && h != null && w > 0 && h > 0) bmi(w, h) else emptyList() },
+        Calculator("Body surface area", "Mosteller formula",
+            listOf(Field("w", "Weight", "kg"), Field("h", "Height", "cm"))) { v -> val w = v.n("w"); val h = v.n("h"); if (w != null && h != null && w > 0 && h > 0) bsa(w, h) else emptyList() },
+        Calculator("Maintenance fluids", "Holliday–Segar per day and the 4-2-1 rule per hour",
+            listOf(Field("w", "Weight", "kg"))) { v -> v.n("w")?.takeIf { it > 0 }?.let { maintenance(it, false) } ?: emptyList() },
+        Calculator("Dose by weight", "A per-kg dose for the weight, kept under the maximum, and the mL of a liquid",
+            listOf(Field("d", "Dose per kg"), Field("hi", "Up to (for a range)", optional = true), Field("u", "Unit", choices = listOf("mg", "mcg", "g", "mL", "units")),
+                Field("p", "How often", choices = listOf("per dose", "per day")), Field("w", "Weight", "kg"), Field("max", "Maximum (same unit)", optional = true),
+                Field("s", "Liquid strength", "mg", optional = true), Field("ml", "in", "mL", optional = true))) { v ->
+            val d = v.n("d"); val w = v.n("w")
+            if (d != null && w != null && d > 0 && w > 0) byWeight(d, v.n("hi")?.takeIf { it > d }, v["u"] ?: "mg", v["p"] ?: "per dose", w, v.n("max"), v.n("s"), v.n("ml")) else emptyList()
+        },
+        Calculator("eGFR and creatinine clearance", "CKD-EPI 2021 (adults), and Cockcroft–Gault when the weight is given",
+            listOf(Field("a", "Age", "years"), Field("sex", "Sex", choices = listOf("Male", "Female")), Field("cr", "Creatinine"),
+                Field("cu", "Creatinine unit", choices = listOf("µmol/L", "mg/dL")), Field("w", "Weight (for Cockcroft–Gault)", "kg", optional = true))) { v ->
+            val a = v.n("a"); val cr = v.n("cr")
+            if (a != null && cr != null) kidney(a, cr, v["cu"] != "mg/dL", false, v["sex"] == "Female", v.n("w")) else emptyList()
+        },
+        Calculator("Burns fluid (Parkland)", "4 mL × kg × % burned, half in the first 8 hours",
+            listOf(Field("w", "Weight", "kg"), Field("pct", "Burned", "%"))) { v -> val w = v.n("w"); val p = v.n("pct"); if (w != null && p != null && w > 0 && p in 1.0..100.0) parkland(w, p) else emptyList() },
+        Calculator("Fluid deficit", "% dehydration × kg × 10",
+            listOf(Field("w", "Weight", "kg"), Field("pct", "Dehydration", "%"))) { v -> val w = v.n("w"); val p = v.n("pct"); if (w != null && p != null && w > 0 && p > 0) deficit(w, p) else emptyList() },
+        Calculator("Glasgow Coma Scale", "Eyes, verbal and motor response",
+            listOf(Field("e", "Eyes", choices = listOf("1", "2", "3", "4")), Field("v", "Verbal", choices = listOf("1", "2", "3", "4", "5", "T (intubated)")),
+                Field("m", "Motor", choices = listOf("1", "2", "3", "4", "5", "6")))) { v ->
+            val e = v["e"]?.toIntOrNull(); val m = v["m"]?.toIntOrNull(); val vb = v["v"]
+            if (e != null && m != null && vb != null) listOf(gcs(e, vb.toIntOrNull(), m)) else emptyList()
+        },
+        Calculator("CURB-65", "Pneumonia severity; a sign left empty counts 0",
+            listOf(Field("c", "Confusion", choices = listOf("No", "Yes")), Field("urea", "Urea", "mmol/L", optional = true), Field("bun", "or BUN", "mg/dL", optional = true),
+                Field("rr", "Respiratory rate", "/min", optional = true), Field("sbp", "Systolic BP", "mmHg", optional = true), Field("dbp", "Diastolic BP", "mmHg", optional = true),
+                Field("a", "Age", "years", optional = true))) { v ->
+            if (v["c"] == null) emptyList() else listOf(curb65(v["c"] == "Yes", v.n("urea"), v.n("bun"), v.n("rr"), v.n("sbp"), v.n("dbp"), v.n("a")))
+        },
+        Calculator("Anion gap", "Na − (Cl + HCO₃)",
+            listOf(Field("na", "Sodium", "mmol/L"), Field("cl", "Chloride", "mmol/L"), Field("hco3", "Bicarbonate", "mmol/L"))) { v ->
+            val na = v.n("na"); val cl = v.n("cl"); val b = v.n("hco3"); if (na != null && cl != null && b != null) listOf(anionGap(na, cl, b)) else emptyList()
+        },
+        Calculator("Corrected calcium", "For a low albumin",
+            listOf(Field("ca", "Calcium"), Field("alb", "Albumin"), Field("u", "Units", choices = listOf("mg/dL and g/dL", "mmol/L and g/L")))) { v ->
+            val ca = v.n("ca"); val alb = v.n("alb")
+            if (ca == null || alb == null || v["u"] == null) emptyList() else listOfNotNull(correctedCalcium(ca, alb, v["u"] == "mmol/L and g/L"))
+        },
+        Calculator("Corrected sodium", "For a high glucose",
+            listOf(Field("na", "Sodium", "mmol/L"), Field("g", "Glucose"), Field("gu", "Glucose unit", choices = listOf("mg/dL", "mmol/L")))) { v ->
+            val na = v.n("na"); val g = v.n("g"); if (na != null && g != null && v["gu"] != null) listOf(correctedSodium(na, g, v["gu"] == "mmol/L")) else emptyList()
+        },
+    )
+
+    /** The working and what it means, as the picker shows it (no "Calculated by the app" title). */
+    fun shown(lines: List<Line>) = lines.joinToString("\n") { l ->
+        "${l.what}: ${l.working} = **${l.result}**" + (if (l.note.isNotEmpty()) " (${l.note})" else "") + (if (l.means.isNotEmpty()) "\n→ ${l.means}" else "")
     }
 
     private val AMOUNT = Regex("(?i)(\\d[\\d,]*(?:\\.\\d+)?)(?:\\s*(?:-|–|to)\\s*(\\d[\\d,]*(?:\\.\\d+)?))?\\s*(mg|mL|ml|g|mcg)(?!\\s*/\\s*kg)(?:\\s*/\\s*|\\s+per\\s+)?(day|24\\s*h(?:ours?)?|hr|hour|h|dose)?\\b")
@@ -307,11 +437,11 @@ object Calc {
     fun block(lines: List<Line>): String = if (lines.isEmpty()) "" else
         "**Calculated by the app** (check it against the source):\n" + lines.joinToString("\n") { l ->
             "- ${l.what}: ${l.working} = **${l.result}**" + (if (l.source > 0) " [${l.source}]" else " (standard formula" + (if (l.note.isNotEmpty()) "; ${l.note}" else "") + ")") +
-                if (l.source > 0 && l.note.isNotEmpty()) " (${l.note})" else ""
+                (if (l.source > 0 && l.note.isNotEmpty()) " (${l.note})" else "") + if (l.means.isNotEmpty()) " → ${l.means} (standard categories)" else ""
         }
 
     /** The same, for the AI: fixed numbers to use, not to redo. */
     fun forAi(lines: List<Line>): String = if (lines.isEmpty()) "" else
         "APP CALCULATION (already worked out exactly; use these results as they are, explain them, do not recalculate):\n" +
-            lines.joinToString("\n") { l -> "- ${l.what}: ${l.working} = ${l.result}" + if (l.note.isNotEmpty()) " (${l.note})" else "" }
+            lines.joinToString("\n") { l -> "- ${l.what}: ${l.working} = ${l.result}" + (if (l.note.isNotEmpty()) " (${l.note})" else "") + if (l.means.isNotEmpty()) "; this means: ${l.means}" else "" }
 }

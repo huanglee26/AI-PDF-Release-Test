@@ -527,12 +527,19 @@ fun Messages(vm: MainVM, modifier: Modifier, onSource: (Hit, List<String>) -> Un
                         if (expand) others.forEach { (i, h) -> SourceRow(i + 1, h, false) { onSource(h, m.terms) } }
                     }
                 }
-                if (m.done && m.sources.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (m.done && m.sources.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     val q = vm.msgs.getOrNull(vm.msgs.indexOf(m) - 1)?.text ?: ""
                     val fig = m.sources.getOrNull(m.figure)
                     ActionButton(if (m.savedId != null) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder, if (m.savedId != null) "Saved" else "Save") { vm.toggleSave(m) }
                     ActionButton(Icons.Outlined.Share, "Share") {
                         Figures.share(ctx, vm.asText(q, m.text, m.sources), fig?.let { Figures.file(ctx, it) })
+                    }
+                    // an algorithm in the answer: follow it one step at a time
+                    val steps = remember(m.text) { FlowKit.parse(m.text).takeIf { FlowKit.isAlgorithm(it) } }
+                    if (steps != null) {
+                        var follow by remember { mutableStateOf(false) }
+                        ActionButton(Icons.Outlined.AccountTree, "Steps") { follow = true }
+                        if (follow) FlowDialog(steps) { follow = false }
                     }
                     var toNote by remember { mutableStateOf(false) }
                     ActionButton(Icons.Outlined.EditNote, "Add to note") { toNote = true }
@@ -579,6 +586,8 @@ fun Composer(vm: MainVM) {
     var q by remember { mutableStateOf("") }
     var modeMenu by remember { mutableStateOf(false) }
     var tips by remember { mutableStateOf(false) }
+    var calcs by remember { mutableStateOf(false) }
+    if (calcs) CalculatorsDialog { calcs = false }
     var nudge by remember { mutableStateOf<List<String>?>(null) }
     if (tips) TipsDialog { tips = false }
     // a very short, broad question: offer clearer versions first (never blocks: "Ask anyway")
@@ -607,7 +616,7 @@ fun Composer(vm: MainVM) {
                     AssistChip({ nudge = null; vm.ask(q.trim()); q = "" }, { Text("Ask anyway") })
                 }
             }
-            if (!compact) Row(verticalAlignment = Alignment.CenterVertically) { Box {
+            if (!compact) Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) { Box {
                 Surface(onClick = { modeMenu = true }, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.secondaryContainer) {
                     Row(Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(if (vm.compareMode) Icons.AutoMirrored.Outlined.CompareArrows else Icons.Outlined.AutoAwesome, null, Modifier.size(14.dp),
@@ -631,6 +640,10 @@ fun Composer(vm: MainVM) {
                 Spacer(Modifier.width(6.dp))
                 Surface(onClick = { tips = true }, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
                     Text("💡 Tips", Modifier.padding(10.dp, 4.dp), style = MaterialTheme.typography.labelMedium)
+                }
+                Spacer(Modifier.width(6.dp))
+                Surface(onClick = { calcs = true }, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+                    Text("🧮 Calculators", Modifier.padding(10.dp, 4.dp), style = MaterialTheme.typography.labelMedium)
                 }
             }
             Row(Modifier.heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
