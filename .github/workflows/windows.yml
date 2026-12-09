@@ -50,7 +50,8 @@ jobs:
           done
           ls llama-dl
           mkdir -p desktop/resources/windows/llama
-          unzip -q -o llama-dl/*.zip -d llama-tmp
+          # (the Windows runner has no unzip any more)
+          powershell -NoProfile -Command "Expand-Archive -Path (Get-ChildItem llama-dl/*.zip)[0].FullName -DestinationPath llama-tmp -Force"
           exe=$(find llama-tmp -name llama-server.exe | head -1)
           src=$(dirname "$exe")
           # only the server and the shared libraries it needs (skip the other tools)
