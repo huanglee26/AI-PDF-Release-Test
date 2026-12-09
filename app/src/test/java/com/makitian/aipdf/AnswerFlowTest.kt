@@ -239,11 +239,22 @@ class AnswerFlowTest {
             "   - If no → Go to step 2.\n2. Are there danger signs (lethargy, poor feeding)? If yes → admit. If no → go to step 3.\n3. Look for a focus of infection and treat it.\n" +
             "   - Review after 48 hours.\n\n_Check the source._"
         val s = FlowKit.parse(a)
-        check("three steps", s.map { it.n } == listOf(1, 2, 3), s.map { it.n })
-        check("block branches", s[0].text == "Is the infant younger than 3 months?" && s[0].yes?.text?.startsWith("Admit, take blood") == true && s[0].no?.step == 2, s[0].text)
-        check("inline branches", s[1].text.startsWith("Are there danger signs") && s[1].yes?.text == "Admit" && s[1].no?.step == 3, s[1].text + " / " + s[1].yes?.text)
+        check("three steps", s.map { it.label } == listOf("1", "2", "3"), s.map { it.label })
+        check("block branches", s[0].text == "Is the infant younger than 3 months?" && s[0].yes?.text?.startsWith("Admit, take blood") == true && s[0].no?.label == "2", s[0].text)
+        check("inline branches", s[1].text.startsWith("Are there danger signs") && s[1].yes?.text == "Admit" && s[1].no?.label == "3", s[1].text + " / " + s[1].yes?.text)
         check("details kept", s[2].text.contains("Review after 48 hours"), s[2].text)
         check("an algorithm", FlowKit.isAlgorithm(s))
         check("plain lists are not", !FlowKit.isAlgorithm(FlowKit.parse("1. Fever\n2. Rash\n3. Joint pain")))
+        // the real AI's answer (v1.6.2 check): the book's boxes as bullets, "If yes," inline, "No: go to Box B." under them, then a summary
+        val real = "The algorithm for fever in a young infant is as follows:\n- Box A: Is the infant younger than 3 months of age? If yes, admit, take blood and urine cultures, and give intravenous antibiotics [1].\n" +
+            "- No: go to Box B.\n- Box B: Are there danger signs (lethargy, poor feeding, poor perfusion, bulging fontanelle)? If yes, admit, take cultures, and give intravenous antibiotics [1].\n" +
+            "- No: go to Box C.\n- Box C: Is the temperature 39 C or higher with a white cell count above 15,000? If yes, take a blood culture and give ceftriaxone, then review in 24 hours [1].\n" +
+            "- No: treat at home with paracetamol and review in 48 hours [1].\n\nThe algorithm is structured as a series of decision boxes:\n" +
+            "- Box A asks if the infant is younger than 3 months of age; if yes, the infant should be admitted [1].\n- If the condition in Box C is not met, treat at home [1]."
+        val r = FlowKit.parse(real)
+        check("boxes", r.map { it.kind + " " + it.label } == listOf("Box A", "Box B", "Box C"), r.map { it.kind + " " + it.label })
+        check("box branches", r[0].text == "Is the infant younger than 3 months of age?" && r[0].yes?.text?.startsWith("Admit, take blood") == true && r[0].no?.label == "B" &&
+            r[2].no?.text == "Treat at home with paracetamol and review in 48 hours", r.map { "${it.text} Y=${it.yes?.text} N=${it.no?.label ?: it.no?.text}" })
+        check("the summary isn't more steps", FlowKit.isAlgorithm(r) && r.size == 3)
     }
 }

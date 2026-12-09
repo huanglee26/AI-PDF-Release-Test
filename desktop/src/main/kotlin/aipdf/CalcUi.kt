@@ -94,12 +94,12 @@ fun FlowDialog(steps: List<FlowKit.Step>, onDismiss: () -> Unit) {
     val back = remember { mutableStateListOf<Pair<Int, String?>>() }
     fun go(g: FlowKit.Go?) {
         back += at to end
-        val i = g?.step?.let { s -> steps.indexOfFirst { it.n == s } } ?: -1
+        val i = g?.label?.let { l -> steps.indexOfFirst { it.label == l } } ?: -1
         if (i >= 0) { at = i; end = null } else if (g != null) end = g.text else if (at + 1 < steps.size) { at += 1; end = null } else end = "End of the steps."
     }
     val s = steps[at]
     AlertDialog(onDismissRequest = onDismiss,
-        title = { Text(if (end != null) "Result" else "Step ${s.n} of ${steps.last().n}") },
+        title = { Text(if (end != null) "Result" else if (s.kind == "Step") "Step ${at + 1} of ${steps.size}" else "${s.kind} ${s.label} (${at + 1} of ${steps.size})") },
         text = {
             Column(Modifier.widthIn(min = 280.dp, max = 560.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (end != null) Text(boldText(end!!), style = MaterialTheme.typography.bodyLarge)
