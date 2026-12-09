@@ -219,7 +219,7 @@ class AnswerFlow(
         if (Regex("\\[\\d").containsMatchIn(plain) && !plain.trim().startsWith("Not found", true))
             plain = plain.lines().filterNot { Regex("(?i)^\\s*_?not found in your library\\.?_?\\s*$").matches(it) }.joinToString("\n").trim()
         // the app worked the sum out itself: its box is the working, so the AI's own (often garbled) working goes
-        if (calcLines.isNotEmpty()) plain = AnswerKit.dropWorking(plain)
+        if (calcLines.isNotEmpty()) plain = AnswerKit.dropSums(AnswerKit.dropWorking(plain))
         val notFound = plain.trim().startsWith("Not found", true)
 
         // 5. check
@@ -230,7 +230,7 @@ class AnswerFlow(
             runCatching { gen(AnswerKit.checkPrompt(q, srcs, draft, (a.max * 0.75).toInt(), (a.firstMax * 0.75).toInt(), a.freedom), null, 0.3, draft.length + 600) { checked = it } }
                 .onFailure { if (it is CancellationException) throw it }
             if (checked.trim().length >= draft.length * 0.4) plain = checked.trim()
-            if (calcLines.isNotEmpty()) plain = AnswerKit.dropWorking(plain)
+            if (calcLines.isNotEmpty()) plain = AnswerKit.dropSums(AnswerKit.dropWorking(plain))
         }
         // wrong arithmetic in the working: one more careful try, kept only if it has fewer mistakes
         val wrong = if (a.compare) emptyList() else MathCheck.errors(plain)

@@ -297,4 +297,13 @@ class AnswerFlowTest {
                 listOf(Src("IM Platinum", "p.", 160, scan)), emptyList(), v)
         check("note under the answer", v.text.contains("Source [1] is a scanned page whose text may be misread"), v.text)
     }
+
+    @Test fun ownSumsGoWhenTheAppCalculated() {
+        val a = "The hourly maintenance rate for an 18 kg child is 56 mL/hr. This uses the 4-2-1 rule [1].\n\n" +
+            "The rate is found with the 4-2-1 rule [1]. For an 18 kg child, this results in 18 kg × 4 mL/kg + (18 kg - 10 kg) × 2 mL/kg = 72 mL + 16 mL = 88 mL/hr. " +
+            "However, the provided calculation in the prompt states the rate is 56 mL/hr [1].\n- Give it as isotonic fluid [1]."
+        val d = AnswerKit.dropSums(a)
+        check("own sum and prompt remark gone", !d.contains("88 mL/hr") && !d.contains("prompt") && d.contains("is 56 mL/hr") && d.contains("found with the 4-2-1 rule") &&
+            d.contains("isotonic fluid"), d)
+    }
 }

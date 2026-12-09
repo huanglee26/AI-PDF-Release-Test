@@ -364,6 +364,22 @@ Rules:
         return out.joinToString("\n").replace(Regex("\\n{3,}"), "\n\n").trim()
     }
 
+    /**
+     * When the app has done the sum: the AI's own arithmetic in its sentences ("18 kg × 4 mL/kg + … = 88 mL/hr") and remarks about
+     * "the prompt" are taken out too, since the box at the top has the working. Other sentences on those lines stay.
+     */
+    fun dropSums(t: String): String = t.lines().mapNotNull { line ->
+        if (line.trimStart().startsWith("|") || line.trimStart().startsWith("#")) return@mapNotNull line
+        val parts = Regex("(?<=[.!?])\\s+(?=[A-Z(*])").split(line)
+        val keep = parts.filterNot { p -> (p.contains('=') && p.count { it.isDigit() } >= 2 && Regex("[×x*+÷/−-]\\s*\\(?\\d").containsMatchIn(p)) ||
+            Regex("(?i)\\bthe (prompt|app calculation|provided calculation)\\b").containsMatchIn(p) }
+        when {
+            keep.size == parts.size -> line
+            keep.isEmpty() || keep.all { it.isBlank() } -> null
+            else -> keep.joinToString(" ")
+        }
+    }.joinToString("\n").replace(Regex("\\n{3,}"), "\n\n").trim()
+
     // words just before a number that make it a range or a comparison, not this patient's result
     private val COMPARE = Regex("(?i)([<>≤≥]|\\b(below|above|less than|more than|under|over|between|from|at least|up to|greater|lower|higher|exceeds?|than|normal|range|cut-?offs?|targets?|aim|goal|if)\\b)[^.\\d]{0,20}$")
 
