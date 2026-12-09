@@ -314,6 +314,51 @@ Rules:
         }
     }
 
+    // ---------------- "the sources don't cover…" when they do ----------------
+
+    private val GAP = Regex("(?i)\\b(?:the |these |your )?(?:provided )?(?:sources?|books?|passages?|texts?)\\b[^.\\n]{0,40}?\\b(?:do(?:es)?n['’]t|do(?:es)? not)\\s+" +
+        "(?:specifically |explicitly |clearly )?(?:cover|provide|mention|include|contain|address|give|discuss|describe|list|specify|detail)\\s+(?:any |specific |the |details (?:on|about|of) |information (?:on|about|regarding) )*([^.\\n]{6,160})")
+
+    /** One sentence that says the books don't cover something, and that something (the words after "cover"). */
+    class Gap(val line: Int, val sentence: String, val topic: String)
+
+    /**
+     * Sentences that say the books don't cover something a passage does mention (most of its meaning words are in one passage),
+     * like "The sources do not cover additional options for severe exacerbations" when the page lists them.
+     */
+    fun falseGaps(answer: String, texts: List<String>, question: String = ""): List<Gap> {
+        val out = ArrayList<Gap>()
+        answer.lines().forEachIndexed { li, line ->
+            Regex("[^.!?\\n]+[.!?]?").findAll(line).forEach { m ->
+                val g = GAP.find(m.value) ?: return@forEach
+                val topic = g.groupValues[1].replace(Regex("\\[[\\d,\\s]+\\]"), "").trim().trimEnd('.', ',', ';')
+                val w = meaning(topic)
+                if (w.size < 2) return@forEach
+                // at least half of its meaning words (and 2 or more) are on one page
+                val need = maxOf(2, kotlin.math.ceil(w.size * 0.5).toInt())
+                if (texts.any { t -> val k = keys(t); w.count { it in k } >= need })
+                    out += Gap(li, m.value.trim(), topic)
+            }
+        }
+        return out
+    }
+
+    /** One more look at a part the AI said the books don't cover: answer only that part, or NONE. */
+    fun gapPrompt(q: String, topic: String, hits: List<Src>, max: Int) = buildString {
+        append(RULES).append("\n")
+        append("Answer ONLY this part of the question, in 1 to 4 bullet points (\"- \") with the source number after each, like [2]: ")
+        append(topic).append(". If no source says anything about it, reply only: NONE\n\n")
+        append(sources(q + " " + topic, hits, max))
+        append("QUESTION: $q — the part about: $topic")
+    }
+
+    /** The answer with each false "not covered" sentence replaced by what the books do say ([found]; empty: the sentence is just taken out). */
+    fun fillGaps(answer: String, found: List<Pair<Gap, String>>): String {
+        var t = answer
+        found.forEach { (g, add) -> t = t.replace(g.sentence, if (add.isBlank()) "" else "\n" + add.trim() + "\n") }
+        return t.lines().filterNot { it.trim() in setOf("-", "*", "•") }.joinToString("\n").replace(Regex("\\n{3,}"), "\n\n").trim()
+    }
+
     // ---------------- scanned pages ----------------
 
     // letters read as digits or digits as letters by a scan's text layer ("XIOO" for ×100, "1O0"), a decimal point lost ("4 0;")

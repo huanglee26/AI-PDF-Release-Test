@@ -344,6 +344,107 @@ object Calc {
         return out
     }
 
+    // ---------------- more calculators (v1.7) ----------------
+
+    /** Serum osmolality: 2 × Na + glucose + urea, in mg/dL (÷ 18 and ÷ 2.8) or in mmol/L. */
+    fun osmolality(na: Double, glucose: Double, urea: Double, mgdl: Boolean): Line {
+        val v = if (mgdl) 2 * na + glucose / 18 + urea / 2.8 else 2 * na + glucose + urea
+        return Line("Serum osmolality (calculated)", if (mgdl) "2 × ${plain(na)} + ${plain(glucose)} ÷ 18 + ${plain(urea)} (BUN) ÷ 2.8" else
+            "2 × ${plain(na)} + ${plain(glucose)} + ${plain(urea)}", "${num(r1(v))} mOsm/kg", 0, means = range(v, 275.0, 295.0, "275–295 mOsm/kg", "low", "high"))
+    }
+
+    private val TBW = mapOf("Child" to 0.6, "Adult man" to 0.6, "Adult woman" to 0.5, "Older man" to 0.5, "Older woman" to 0.45)
+
+    /** Free water deficit: total body water × (Na ÷ 140 − 1). */
+    fun freeWater(na: Double, w: Double, who: String): Line? {
+        val f = TBW[who] ?: return null
+        val tbw = w * f
+        val v = tbw * (na / 140 - 1)
+        return Line("Free water deficit", "${plain(w)} kg × $f (total body water) × (${plain(na)} ÷ 140 − 1)", "${num(r1(v))} L", 0,
+            means = if (v <= 0) "no free water deficit (sodium not high)" else "replace slowly; lower sodium by no more than about 10 mmol/L in 24 hours")
+    }
+
+    /** The fluids for the Adrogué–Madias formula: sodium and potassium in mmol/L. */
+    val INFUSATES = linkedMapOf("3% saline" to (513.0 to 0.0), "0.9% saline" to (154.0 to 0.0), "Ringer's lactate" to (130.0 to 4.0),
+        "0.45% saline" to (77.0 to 0.0), "5% dextrose" to (0.0 to 0.0))
+
+    /** Adrogué–Madias: the change in serum sodium from 1 L of a fluid = (fluid Na + K − serum Na) ÷ (total body water + 1). */
+    fun adrogue(na: Double, w: Double, who: String, fluid: String): Line? {
+        val f = TBW[who] ?: return null
+        val (fna, fk) = INFUSATES[fluid] ?: return null
+        val tbw = w * f
+        val v = (fna + fk - na) / (tbw + 1)
+        return Line("Change in sodium from 1 L of $fluid (Adrogué–Madias)", "(${plain(fna)}${if (fk > 0) " + ${plain(fk)}" else ""} − ${plain(na)}) ÷ (${plain(w)} kg × $f + 1)",
+            "${if (v > 0) "+" else ""}${num(r1(v))} mmol/L", 0,
+            means = "keep the change within about 8–10 mmol/L in 24 hours (less if at high risk of osmotic demyelination); recheck sodium often")
+    }
+
+    fun meanArterial(sbp: Double, dbp: Double): Line = ((sbp + 2 * dbp) / 3).let { v ->
+        Line("Mean arterial pressure", "(${plain(sbp)} + 2 × ${plain(dbp)}) ÷ 3", "${Math.round(v)} mmHg", 0, means = if (v < 65) "below the usual target of 65 mmHg" else "at or above the usual target of 65 mmHg")
+    }
+
+    /** QTc from the QT (ms) and heart rate: Bazett (QT ÷ √RR) and Fridericia (QT ÷ ∛RR), RR = 60 ÷ heart rate (s). */
+    fun qtc(qt: Double, hr: Double): List<Line> {
+        val rr = 60 / hr
+        val means = { v: Double -> if (v > 500) "markedly prolonged (> 500 ms)" else if (v > 470) "prolonged (> 470 ms in women, > 450 ms in men)" else if (v > 450) "prolonged in men (> 450 ms)" else "not prolonged" }
+        val b = qt / sqrt(rr); val f = qt / Math.cbrt(rr)
+        return listOf(Line("QTc (Bazett)", "${plain(qt)} ÷ √(60 ÷ ${plain(hr)})", "${Math.round(b)} ms", 0, means = means(b)),
+            Line("QTc (Fridericia)", "${plain(qt)} ÷ ∛(60 ÷ ${plain(hr)})", "${Math.round(f)} ms", 0, means = means(f)))
+    }
+
+    /** A–a gradient at sea level: FiO₂ × (760 − 47) − PaCO₂ ÷ 0.8 − PaO₂; expected about age ÷ 4 + 4. */
+    fun aaGradient(fio2pct: Double, pao2: Double, paco2: Double, age: Double?): Line {
+        val pA = fio2pct / 100 * 713 - paco2 / 0.8
+        val g = pA - pao2
+        val expected = age?.let { it / 4 + 4 }
+        return Line("A–a gradient", "${plain(fio2pct / 100)} × 713 − ${plain(paco2)} ÷ 0.8 − ${plain(pao2)}", "${num(r1(g))} mmHg", 0,
+            means = expected?.let { "expected for age about ${num(r1(it))} mmHg: " + if (g > it) "raised" else "normal" } ?: "raised if above about (age ÷ 4) + 4")
+    }
+
+    /** CHA₂DS₂-VASc. */
+    fun chadsVasc(age: Double, female: Boolean, chf: Boolean, htn: Boolean, dm: Boolean, stroke: Boolean, vascular: Boolean): Line {
+        val parts = listOf("heart failure" to (if (chf) 1 else 0), "hypertension" to (if (htn) 1 else 0),
+            "age ${plain(age)}" to (if (age >= 75) 2 else if (age >= 65) 1 else 0), "diabetes" to (if (dm) 1 else 0),
+            "stroke/TIA/embolism" to (if (stroke) 2 else 0), "vascular disease" to (if (vascular) 1 else 0), "female" to (if (female) 1 else 0))
+        val t = parts.sumOf { it.second }
+        val men = if (female) t - 1 else t
+        return Line("CHA₂DS₂-VASc", parts.filter { it.second > 0 }.joinToString(" + ") { "${it.second} ${it.first}" }.ifEmpty { "0" }, "$t", 0,
+            means = when { men <= 0 -> "low risk: no anticoagulation usually"; men == 1 -> "consider anticoagulation"; else -> "anticoagulation usually recommended" } +
+                " (check your current guideline)")
+    }
+
+    /** Centor score with the McIsaac age points. */
+    fun centor(exudate: Boolean, nodes: Boolean, fever: Boolean, noCough: Boolean, age: Double): Line {
+        val ageP = if (age < 15) 1 else if (age >= 45) -1 else 0
+        val t = listOf(exudate, nodes, fever, noCough).count { it } + ageP
+        return Line("Centor (McIsaac)", listOf("exudate/swelling" to exudate, "tender anterior nodes" to nodes, "fever > 38 °C" to fever, "no cough" to noCough)
+            .joinToString(" + ") { "${if (it.second) 1 else 0} ${it.first}" } + " + ${ageP} age ${plain(age)}", "$t", 0,
+            means = when { t <= 1 -> "strep throat unlikely: no test or antibiotic"; t <= 3 -> "test (rapid strep test or culture)"; else -> "test, or treat as your guideline says" })
+    }
+
+    fun apgar(vararg items: Int): Line = items.sum().let { t ->
+        Line("APGAR", "appearance ${items[0]} + pulse ${items[1]} + grimace ${items[2]} + activity ${items[3]} + respiration ${items[4]}", "$t out of 10", 0,
+            means = if (t >= 7) "reassuring (7–10)" else if (t >= 4) "moderately abnormal (4–6)" else "low (0–3): needs immediate help")
+    }
+
+    /** Child-Pugh from bilirubin (mg/dL), albumin (g/dL), INR, ascites and encephalopathy (1 = none … 3 = severe). */
+    fun childPugh(bili: Double, alb: Double, inr: Double, ascites: Int, enceph: Int): Line {
+        val b = if (bili < 2) 1 else if (bili <= 3) 2 else 3
+        val a = if (alb > 3.5) 1 else if (alb >= 2.8) 2 else 3
+        val i = if (inr < 1.7) 1 else if (inr <= 2.3) 2 else 3
+        val t = b + a + i + ascites + enceph
+        return Line("Child-Pugh", "$b bilirubin + $a albumin + $i INR + $ascites ascites + $enceph encephalopathy", "$t points", 0,
+            means = if (t <= 6) "class A (5–6)" else if (t <= 9) "class B (7–9)" else "class C (10–15)")
+    }
+
+    /** MELD (original): 3.78 ln(bilirubin) + 11.2 ln(INR) + 9.57 ln(creatinine) + 6.43; values under 1 count as 1, creatinine at most 4 (4 on dialysis). */
+    fun meld(bili0: Double, inr0: Double, cr0: Double, dialysis: Boolean): Line {
+        val bili = maxOf(bili0, 1.0); val inr = maxOf(inr0, 1.0); val cr = if (dialysis) 4.0 else cr0.coerceIn(1.0, 4.0)
+        val v = Math.round(3.78 * kotlin.math.ln(bili) + 11.2 * kotlin.math.ln(inr) + 9.57 * kotlin.math.ln(cr) + 6.43)
+        return Line("MELD", "3.78 × ln(${plain(bili)}) + 11.2 × ln(${plain(inr)}) + 9.57 × ln(${plain(cr)}) + 6.43", "$v", 0,
+            means = "3-month mortality roughly " + when { v < 10 -> "2%"; v < 20 -> "6%"; v < 30 -> "20%"; v < 40 -> "53%"; else -> "71%" })
+    }
+
     // ---------------- the calculator picker's list ----------------
 
     /** A value to fill in: a number, or one of [choices]. */
@@ -398,6 +499,61 @@ object Calc {
             listOf(Field("ca", "Calcium"), Field("alb", "Albumin"), Field("u", "Units", choices = listOf("mg/dL and g/dL", "mmol/L and g/L")))) { v ->
             val ca = v.n("ca"); val alb = v.n("alb")
             if (ca == null || alb == null || v["u"] == null) emptyList() else listOfNotNull(correctedCalcium(ca, alb, v["u"] == "mmol/L and g/L"))
+        },
+        Calculator("Serum osmolality", "2 × Na + glucose + urea",
+            listOf(Field("na", "Sodium", "mmol/L"), Field("g", "Glucose"), Field("u", "Urea / BUN"), Field("unit", "Units", choices = listOf("mg/dL (BUN)", "mmol/L")))) { v ->
+            val na = v.n("na"); val g = v.n("g"); val u = v.n("u"); if (na != null && g != null && u != null && v["unit"] != null) listOf(osmolality(na, g, u, v["unit"] != "mmol/L")) else emptyList()
+        },
+        Calculator("Free water deficit", "For a high sodium",
+            listOf(Field("na", "Sodium", "mmol/L"), Field("w", "Weight", "kg"), Field("who", "Patient", choices = TBW.keys.toList()))) { v ->
+            val na = v.n("na"); val w = v.n("w"); if (na != null && w != null && w > 0) listOfNotNull(freeWater(na, w, v["who"] ?: "")) else emptyList()
+        },
+        Calculator("Sodium change per litre (Adrogué–Madias)", "How much 1 L of a fluid changes the sodium",
+            listOf(Field("na", "Sodium now", "mmol/L"), Field("w", "Weight", "kg"), Field("who", "Patient", choices = TBW.keys.toList()),
+                Field("fl", "Fluid", choices = INFUSATES.keys.toList()))) { v ->
+            val na = v.n("na"); val w = v.n("w"); if (na != null && w != null && w > 0) listOfNotNull(adrogue(na, w, v["who"] ?: "", v["fl"] ?: "")) else emptyList()
+        },
+        Calculator("Mean arterial pressure", "(systolic + 2 × diastolic) ÷ 3",
+            listOf(Field("s", "Systolic", "mmHg"), Field("d", "Diastolic", "mmHg"))) { v -> val s0 = v.n("s"); val d = v.n("d"); if (s0 != null && d != null) listOf(meanArterial(s0, d)) else emptyList() },
+        Calculator("QTc", "Bazett and Fridericia",
+            listOf(Field("qt", "QT interval", "ms"), Field("hr", "Heart rate", "/min"))) { v -> val qt = v.n("qt"); val hr = v.n("hr"); if (qt != null && hr != null && hr > 0) qtc(qt, hr) else emptyList() },
+        Calculator("A–a gradient", "At sea level",
+            listOf(Field("f", "FiO₂", "%"), Field("o", "PaO₂", "mmHg"), Field("c", "PaCO₂", "mmHg"), Field("a", "Age", "years", optional = true))) { v ->
+            val f = v.n("f"); val o = v.n("o"); val c = v.n("c"); if (f != null && o != null && c != null && f in 21.0..100.0) listOf(aaGradient(f, o, c, v.n("a"))) else emptyList()
+        },
+        Calculator("CHA₂DS₂-VASc", "Stroke risk in atrial fibrillation",
+            listOf(Field("a", "Age", "years"), Field("sex", "Sex", choices = listOf("Male", "Female"))) +
+                listOf("chf" to "Heart failure", "htn" to "Hypertension", "dm" to "Diabetes", "st" to "Stroke, TIA or embolism before", "vasc" to "Vascular disease (MI, PAD, plaque)")
+                    .map { (k, l) -> Field(k, l, choices = listOf("No", "Yes")) }) { v ->
+            val a = v.n("a")
+            if (a == null || v["sex"] == null) emptyList()
+            else listOf(chadsVasc(a, v["sex"] == "Female", v["chf"] == "Yes", v["htn"] == "Yes", v["dm"] == "Yes", v["st"] == "Yes", v["vasc"] == "Yes"))
+        },
+        Calculator("Centor (McIsaac)", "Sore throat: chance of strep",
+            listOf("ex" to "Tonsillar exudate or swelling", "nd" to "Tender, swollen anterior neck nodes", "fv" to "Fever over 38 °C", "nc" to "No cough")
+                .map { (k, l) -> Field(k, l, choices = listOf("No", "Yes")) } + Field("a", "Age", "years")) { v ->
+            val a = v.n("a"); if (a != null) listOf(centor(v["ex"] == "Yes", v["nd"] == "Yes", v["fv"] == "Yes", v["nc"] == "Yes", a)) else emptyList()
+        },
+        Calculator("APGAR", "Newborn at 1 and 5 minutes",
+            listOf(Field("ap", "Appearance (colour)", choices = listOf("0 blue/pale", "1 blue hands/feet", "2 pink")),
+                Field("pu", "Pulse", choices = listOf("0 none", "1 under 100", "2 100 or more")),
+                Field("gr", "Grimace (reflexes)", choices = listOf("0 none", "1 grimace", "2 cries/pulls away")),
+                Field("ac", "Activity (tone)", choices = listOf("0 limp", "1 some flexion", "2 active")),
+                Field("re", "Respiration", choices = listOf("0 none", "1 weak/irregular", "2 good cry")))) { v ->
+            val xs = listOf("ap", "pu", "gr", "ac", "re").map { v[it]?.take(1)?.toIntOrNull() }
+            if (xs.any { it == null }) emptyList() else listOf(apgar(*xs.map { it!! }.toIntArray()))
+        },
+        Calculator("Child-Pugh", "Liver cirrhosis severity",
+            listOf(Field("b", "Bilirubin", "mg/dL"), Field("al", "Albumin", "g/dL"), Field("i", "INR"),
+                Field("as", "Ascites", choices = listOf("None", "Mild", "Moderate–severe")),
+                Field("en", "Encephalopathy", choices = listOf("None", "Grade 1–2", "Grade 3–4")))) { v ->
+            val b = v.n("b"); val al = v.n("al"); val i = v.n("i")
+            val asc = listOf("None", "Mild", "Moderate–severe").indexOf(v["as"]); val en = listOf("None", "Grade 1–2", "Grade 3–4").indexOf(v["en"])
+            if (b != null && al != null && i != null && asc >= 0 && en >= 0) listOf(childPugh(b, al, i, asc + 1, en + 1)) else emptyList()
+        },
+        Calculator("MELD", "Liver disease: 3-month mortality",
+            listOf(Field("b", "Bilirubin", "mg/dL"), Field("i", "INR"), Field("c", "Creatinine", "mg/dL"), Field("d", "Dialysis twice in the past week", choices = listOf("No", "Yes")))) { v ->
+            val b = v.n("b"); val i = v.n("i"); val c = v.n("c"); if (b != null && i != null && c != null && b > 0 && i > 0 && c > 0) listOf(meld(b, i, c, v["d"] == "Yes")) else emptyList()
         },
         Calculator("Corrected sodium", "For a high glucose",
             listOf(Field("na", "Sodium", "mmol/L"), Field("g", "Glucose"), Field("gu", "Glucose unit", choices = listOf("mg/dL", "mmol/L")))) { v ->

@@ -60,6 +60,9 @@ class Reranker private constructor(model: File, vocab: File, threads: Int) : Aut
 
         @Volatile private var open: Pair<File, Reranker>? = null
 
+        /** Lets go of the loaded model (to free memory); it loads again when next needed. */
+        @Synchronized fun release() { open?.second?.close(); open = null }
+
         /** The model, loaded once; null if it isn't downloaded or can't run here. */
         @Synchronized fun get(dir: File, threads: Int = 2, onError: (Throwable) -> Unit = {}): Reranker? {
             open?.let { if (it.first == dir) return it.second }

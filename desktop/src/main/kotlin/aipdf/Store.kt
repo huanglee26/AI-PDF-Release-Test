@@ -232,6 +232,9 @@ class Store(dbFile: File) : NoteStore {
      * [SearchKit] weighs section titles, the kind of question and index-like pages, and [rerank] (if given)
      * takes a sharper look at the best ones.
      */
+    /** Empties the cache of recent searches (to free memory). */
+    @Synchronized fun forgetSearches() = recent.clear()
+
     @Synchronized fun search(q: String, category: String?, limit: Int = 5, core: List<String> = emptyList(), only: Set<Long>? = null,
                              qv: FloatArray? = null, question: String = "", rerank: ((List<String>) -> FloatArray?)? = null,
                              opts: SearchKit.Opts = SearchKit.Opts()): List<Hit> {

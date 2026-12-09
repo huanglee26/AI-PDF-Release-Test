@@ -553,6 +553,9 @@ fun Messages(vm: MainVM, modifier: Modifier, onSource: (Hit, List<String>) -> Un
                         Toast.makeText(ctx, "Copied", Toast.LENGTH_SHORT).show()
                     }
                 }
+                // Qwen light mode writes no "Ask next" by itself: on request
+                if (m.done && m.followUps.isEmpty() && m.sources.isNotEmpty() && vm.light && !m.text.startsWith("Not found"))
+                    TextButton({ vm.suggestNext(m) }, enabled = !vm.generating) { Text("Suggest next questions") }
                 if (m.done && m.followUps.isNotEmpty()) {
                     Text("Ask next", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -642,9 +645,11 @@ fun Composer(vm: MainVM) {
                 Surface(onClick = { tips = true }, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
                     Text("💡 Tips", Modifier.padding(10.dp, 4.dp), style = MaterialTheme.typography.labelMedium)
                 }
-                Spacer(Modifier.width(6.dp))
-                Surface(onClick = { calcs = true }, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
-                    Text("🧮 Calculators", Modifier.padding(10.dp, 4.dp), style = MaterialTheme.typography.labelMedium)
+                if (vm.calcOn) {
+                    Spacer(Modifier.width(6.dp))
+                    Surface(onClick = { calcs = true }, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+                        Text("🧮 Calculators", Modifier.padding(10.dp, 4.dp), style = MaterialTheme.typography.labelMedium)
+                    }
                 }
             }
             Row(Modifier.heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -25,6 +25,8 @@ class Ask(
     val style: String, val freedom: String, val compare: Boolean,
     val max: Int, val firstMax: Int, val cap: Int,
     val image: String? = null, val calcOn: Boolean = true,
+    /** Light mode (Qwen): one AI pass per answer; the app's own checks stand in for the AI's re-read, and "Ask next" comes on request. */
+    val light: Boolean = false,
 )
 
 /**
@@ -224,7 +226,7 @@ class AnswerFlow(
 
         // 5. check
         // the AI re-reads its draft against the passages (Detailed, Study notes, Explain simply; Careful checks each sentence below instead)
-        if (!careful && a.style != "quick" && !a.compare && !notFound) {
+        if (!careful && !a.light && a.style != "quick" && !a.compare && !notFound) {
             view.status = "Double-checking against your books…"
             val draft = plain; var checked = ""
             runCatching { gen(AnswerKit.checkPrompt(q, srcs, draft, (a.max * 0.75).toInt(), (a.firstMax * 0.75).toInt(), a.freedom), null, 0.3, draft.length + 600) { checked = it } }
@@ -245,6 +247,20 @@ class AnswerFlow(
         var corrected = false
         val formulas = calcLines.filter { it.source == 0 && it.what != "Dose" }.map { it.result }
         if (formulas.isNotEmpty()) AnswerKit.toApp(plain, formulas, a.typed).let { (t2, c) -> plain = t2; corrected = c }
+        // "the books don't cover …" for something a passage does mention: one more look at that part (light mode: the claim goes)
+        if (!a.compare && !notFound) {
+            val gaps = AnswerKit.falseGaps(plain, srcs.map { it.text }, q).take(2)
+            if (gaps.isNotEmpty()) {
+                if (!a.light) view.status = "Looking again at what the books say…"
+                val found = gaps.map { g ->
+                    var add = ""
+                    if (!a.light) runCatching { gen(AnswerKit.gapPrompt(q, g.topic, srcs, a.max), null, 0.2, 700) { add = it } }
+                        .onFailure { if (it is CancellationException) throw it }
+                    g to add.trim().takeUnless { it.isBlank() || it.trimStart().startsWith("NONE", true) || AnswerKit.MISSED.containsMatchIn(it) }.orEmpty()
+                }
+                plain = AnswerKit.fillGaps(plain, found)
+            }
+        }
         var text = AnswerKit.tidy(plain)
         // Careful: each sentence against the page it cites (others, the next best pages, one more search; else ⚠️)
         if (careful && !notFound) {
@@ -267,14 +283,21 @@ class AnswerFlow(
         view.text = text
         view.status = ""
 
-        // 6. follow-up questions
-        if (!notFound) runCatching {
+        // 6. follow-up questions (light mode: only when asked for, with suggest())
+        if (!notFound && !a.light) runCatching {
             var f = ""
             gen(AnswerKit.followUpPrompt(q, text), null, 0.4, 600) { f = it }
             view.followUps = f.lines().map { AnswerKit.delatex(it.trim().trimStart('-', '*', '•', ' ').trim()) }
                 .filter { it.length in 8..120 && it.endsWith("?") }.take(3)
         }.onFailure { if (it is CancellationException) throw it }
         return srcs.toList()
+    }
+
+    /** "Ask next" questions for an answer, on request (light mode). */
+    suspend fun suggest(question: String, answer: String): List<String> {
+        var f = ""
+        runCatching { gen(AnswerKit.followUpPrompt(question, answer), null, 0.4, 600) { f = it } }.onFailure { if (it is CancellationException) throw it }
+        return f.lines().map { AnswerKit.delatex(it.trim().trimStart('-', '*', '•', ' ').trim()) }.filter { it.length in 8..120 && it.endsWith("?") }.take(3)
     }
 
     /**

@@ -78,6 +78,41 @@ fun SettingsScreen(vm: MainVM, onClose: () -> Unit) {
                 }
                 Switch(vm.useGpu, { vm.toggleGpu() })
             }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Qwen light mode")
+                    Text("With Qwen: one AI pass per answer, less memory, 3–4 pages, \"Ask next\" only when you tap for it, and shorter answers " +
+                        "when the phone is warm (40 °C or more). Turn off for the most thorough answers (use a cooler).",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(vm.qwenLight, { vm.changeQwenLight(it) })
+            }
+            // memory: what's free now, and letting the AI model go
+            var memTick by remember { mutableIntStateOf(0) }
+            val mem = remember(memTick, vm.modelInfo) { runCatching { vm.memoryText() }.getOrDefault("") }
+            Text(mem, style = MaterialTheme.typography.bodySmall)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Free up memory: lets go of the AI model and the app's caches (the model loads again with your next question).",
+                    Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedButton({ vm.freeMemory(); memTick++ }, enabled = !vm.generating) { Text("Free up") }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Release the AI model when not in use")
+                    Text("After 3 minutes without a question, so other apps get the memory back. The next answer starts a few seconds later.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(vm.autoRelease, { vm.changeAutoRelease(it) })
+            }
+            if (vm.timings.isNotEmpty()) {
+                Text("Recent answers", style = MaterialTheme.typography.labelLarge)
+                vm.timings.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1) }
+                val ctxT = LocalContext.current
+                TextButton({
+                    ctxT.getSystemService(android.content.ClipboardManager::class.java)
+                        ?.setPrimaryClip(android.content.ClipData.newPlainText("AI-PDF answer times", vm.timings.joinToString("\n")))
+                }, contentPadding = PaddingValues(0.dp)) { Text("Copy") }
+            }
 
             HorizontalDivider()
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -100,9 +135,9 @@ fun SettingsScreen(vm: MainVM, onClose: () -> Unit) {
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("Work out doses and fluids in the app")
-                    Text("For a question with a weight, the app does the sum itself (maintenance fluids, mg/kg and mL/kg from your books) " +
-                        "and shows it above the AI's answer.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Calculators")
+                    Text("🧮 Calculators on the Ask screen, and the app's own sums above answers (fluids, doses by weight, eGFR, BMI and more).",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Switch(vm.calcOn, { vm.changeCalc(it) })
             }

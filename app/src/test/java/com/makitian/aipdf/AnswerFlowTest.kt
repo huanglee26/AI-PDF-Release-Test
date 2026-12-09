@@ -306,4 +306,39 @@ class AnswerFlowTest {
         check("own sum and prompt remark gone", !d.contains("88 mL/hr") && !d.contains("prompt") && d.contains("is 56 mL/hr") && d.contains("found with the 4-2-1 rule") &&
             d.contains("isotonic fluid"), d)
     }
+
+    @Test fun moreCalculators() {
+        fun run(name: String, v: Map<String, String>) = Calc.shown(Calc.CALCULATORS.first { it.name == name }.run(v))
+        check("osmolality", run("Serum osmolality", mapOf("na" to "140", "g" to "90", "u" to "14", "unit" to "mg/dL (BUN)")).contains("**290 mOsm/kg**"))
+        check("free water", run("Free water deficit", mapOf("na" to "160", "w" to "70", "who" to "Adult man")).contains("**6 L**"), run("Free water deficit", mapOf("na" to "160", "w" to "70", "who" to "Adult man")))
+        check("Adrogué–Madias", run("Sodium change per litre (Adrogué–Madias)", mapOf("na" to "120", "w" to "70", "who" to "Adult man", "fl" to "3% saline")).contains("**+9.1 mmol/L**"))
+        check("MAP", run("Mean arterial pressure", mapOf("s" to "120", "d" to "80")).contains("**93 mmHg**"))
+        check("QTc", run("QTc", mapOf("qt" to "400", "hr" to "90")).let { it.contains("**490 ms**") && it.contains("**458 ms**") }, run("QTc", mapOf("qt" to "400", "hr" to "90")))
+        check("A–a gradient", run("A–a gradient", mapOf("f" to "21", "o" to "90", "c" to "40", "a" to "40")).let { it.contains("**9.7 mmHg**") && it.contains("normal") })
+        check("CHA2DS2-VASc", run("CHA₂DS₂-VASc", mapOf("a" to "76", "sex" to "Female", "htn" to "Yes")).let { it.contains("= **4**") && it.contains("recommended") })
+        check("Centor", run("Centor (McIsaac)", mapOf("ex" to "Yes", "nd" to "Yes", "fv" to "Yes", "nc" to "Yes", "a" to "10")).contains("= **5**"))
+        check("APGAR", run("APGAR", mapOf("ap" to "2 pink", "pu" to "2 100 or more", "gr" to "2 cries/pulls away", "ac" to "2 active", "re" to "2 good cry")).contains("**10 out of 10**"))
+        check("Child-Pugh", run("Child-Pugh", mapOf("b" to "2.5", "al" to "3.0", "i" to "1.5", "as" to "Mild", "en" to "None")).let { it.contains("**8 points**") && it.contains("class B") })
+        check("MELD", run("MELD", mapOf("b" to "2", "i" to "1.5", "c" to "1.2", "d" to "No")).contains("= **15**"), run("MELD", mapOf("b" to "2", "i" to "1.5", "c" to "1.2", "d" to "No")))
+        check("every calculator waits for its values", Calc.CALCULATORS.all { c -> runCatching { c.run(emptyMap()) }.getOrNull()?.isEmpty() == true })
+    }
+
+    @Test fun falseNotCoveredIsLookedAtAgain() = runBlocking {
+        val gina = Src("GINA", "p.", 221, "Severe exacerbation: give ipratropium bromide with SABA, oral corticosteroids (prednisolone 40–50 mg), controlled oxygen, " +
+            "and arrange transfer to acute care. Consider magnesium sulfate for severe exacerbations not responding to initial treatment.")
+        val ans = "Give SABA 4 puffs by spacer [1].\n\nThe sources do not cover additional options for moderately severe or severe exacerbations."
+        check("found", AnswerKit.falseGaps(ans, listOf(gina.text), "asthma exacerbation management").size == 1)
+        // full mode: one more look fills it in
+        val v = V()
+        AnswerFlow({ p, _, _, _, on -> on(when { p.contains("Answer ONLY this part") -> "- Add ipratropium bromide and oral corticosteroids [1]."
+            p.contains("follow-up questions") -> ""; else -> ans }); false })
+            .write(Ask("asthma exacerbation management", "asthma exacerbation management", null, null, "quick", "strict", false, 900, 900, 5400), listOf(gina), emptyList(), v)
+        check("filled in", v.text.contains("ipratropium bromide and oral corticosteroids [1]") && !v.text.contains("do not cover"), v.text)
+        // light mode: no extra AI pass; the wrong claim is taken out, and no follow-ups are written
+        val prompts = ArrayList<String>(); val v2 = V()
+        AnswerFlow({ p, _, _, _, on -> prompts += p; on(ans); false })
+            .write(Ask("asthma exacerbation management", "asthma exacerbation management", null, null, "detailed", "strict", false, 900, 900, 5400, light = true), listOf(gina), emptyList(), v2)
+        check("light: one pass, claim gone", prompts.size == 1 && !v2.text.contains("do not cover") && v2.followUps.isEmpty(), prompts.size.toString() + " / " + v2.text)
+        check("a real gap stays", AnswerKit.falseGaps("The sources do not cover vancomycin dosing for MRSA.", listOf(gina.text)).isEmpty())
+    }
 }

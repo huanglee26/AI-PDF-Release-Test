@@ -103,6 +103,12 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
     var folder by mutableStateOf(prefs.getString("tree", null)); private set
     var modelInfo by mutableStateOf("None — search-only mode"); private set
     var useGpu by mutableStateOf(prefs.getBoolean("gpu", true)); private set
+    /** Qwen light mode (Settings): one AI pass per answer, less memory, fewer passages, a heat guard. */
+    var qwenLight by mutableStateOf(prefs.getBoolean("qwenLight", true)); private set
+    /** Settings → Release the AI model when not in use (3 minutes without a question). */
+    var autoRelease by mutableStateOf(prefs.getBoolean("autoRelease", false)); private set
+    /** The last answers' times, model and memory, newest first (Settings → Recent answers). */
+    var timings by mutableStateOf(prefs.getString("timings", "")!!.lines().filter { it.isNotBlank() }); private set
     var textScale by mutableStateOf(prefs.getFloat("scale", 1f)); private set
     var modelPath by mutableStateOf(prefs.getString("model", null)); private set
     var hfToken by mutableStateOf(prefs.getString("hf", "") ?: ""); private set
@@ -532,8 +538,69 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
         loadJob = viewModelScope.launch(Dispatchers.IO) {
             if (delayMs > 0) kotlinx.coroutines.delay(delayMs)
             modelInfo = "Loading…"
-            try { llm.load(path, useGpu); modelInfo = "${File(path).name} (${llm.backend})" }
+            try {
+                // Qwen light mode: room for the longest answer the app asks for, not the model's full limit (much less memory)
+                llm.load(path, useGpu, if (isQwen(path) && qwenLight) 4096 else null)
+                modelInfo = "${File(path).name} (${llm.backend})"
+            }
             catch (e: Throwable) { modelInfo = "Failed to load: ${e.message}" }
+        }
+    }
+
+    private fun isQwen(path: String?) = path?.let { File(it).name.contains("qwen", true) } == true
+    /** Light mode is on for this answer: Qwen is the model and the switch is on. */
+    val light get() = isQwen(modelPath) && qwenLight
+
+    fun changeQwenLight(on: Boolean) {
+        qwenLight = on; prefs.edit().putBoolean("qwenLight", on).apply()
+        if (isQwen(modelPath) && !generating) modelPath?.let { if (File(it).exists()) loadModel(it) }
+    }
+    fun changeAutoRelease(on: Boolean) { autoRelease = on; prefs.edit().putBoolean("autoRelease", on).apply() }
+
+    /** Free memory now, and what the model needs while it answers (Settings). */
+    fun memoryText(): String {
+        val mi = android.app.ActivityManager.MemoryInfo().also { (app.getSystemService(android.app.ActivityManager::class.java)).getMemoryInfo(it) }
+        val need = when { isQwen(modelPath) -> "Qwen needs about 4.4 GB while answering"; modelPath?.contains("E4B") == true -> "Gemma E4B needs about 3.5 GB"
+            modelPath != null -> "Gemma E2B needs about 2.5 GB"; else -> "" }
+        return "Free memory: %.1f of %.0f GB".format(mi.availMem / 1e9, mi.totalMem / 1e9) + if (need.isNotEmpty()) " · $need" else ""
+    }
+    private fun freeGb(): Double = android.app.ActivityManager.MemoryInfo().also { (app.getSystemService(android.app.ActivityManager::class.java)).getMemoryInfo(it) }.availMem / 1e9
+
+    /** The phone's battery temperature in °C (null if unknown): the heat guard of light mode. */
+    private fun batteryC(): Double? = app.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
+        ?.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, -1)?.takeIf { it > 0 }?.let { it / 10.0 }
+
+    /** The app's own caches: searches, the sharper-search model. */
+    private fun dropCaches() { db.forgetSearches(); Reranker.release(); System.gc() }
+
+    /** Settings → Free up memory: the AI model and the app's caches let go; the model loads again with the next question. */
+    fun freeMemory() {
+        if (generating) return
+        viewModelScope.launch(Dispatchers.IO) {
+            loadJob?.join()
+            if (llm.ready) { llm.close(); asleep = true; modelInfo = "Resting (loads again with your next question)" }
+            dropCaches()
+        }
+    }
+
+    /** The model let go to save memory: load it again before answering. */
+    private suspend fun wake() {
+        if (asleep && !llm.ready) { asleep = false; modelPath?.let { if (File(it).exists()) loadModel(it) } }
+        loadJob?.join()
+    }
+
+    private fun logTiming(line: String) {
+        timings = (listOf(line) + timings).take(10)
+        prefs.edit().putString("timings", timings.joinToString("\n")).apply()
+    }
+
+    /** "Ask next" questions for an answer, on request (Qwen light mode writes none by itself). */
+    fun suggestNext(m: Msg) {
+        if (generating || !llm.ready) return
+        val q = msgs.getOrNull(msgs.indexOf(m) - 1)?.text ?: return
+        generating = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try { m.followUps = AnswerFlow({ p, img, t, mx, on -> llm.generate(p, img, t, mx, on) }).suggest(q, m.text) } finally { generating = false }
         }
     }
 
@@ -796,8 +863,14 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
         generating = true
         CrashLog.crumb(if (compare) "comparing books for: $question" else "answering ($st): $question")
         genJob = viewModelScope.launch(Dispatchers.IO) {
-            // the model may still be loading (app just opened): wait for it
-            loadJob?.let { if (it.isActive) { reply.status = "Getting the AI model ready…"; it.join() } }
+            // the model may still be loading (app just opened), or was let go to save memory: wait for it
+            idleJob?.cancel()
+            if ((loadJob?.isActive == true) || (asleep && !llm.ready)) { reply.status = "Getting the AI model ready…"; wake() }
+            val t0 = System.currentTimeMillis()
+            val lite = light
+            // light mode: a hot phone gets a shorter answer from fewer passages; low memory frees the app's caches first
+            val hot = if (lite) batteryC()?.takeIf { it >= 40.0 } else null
+            if (lite && freeGb() < 1.0) dropCaches()
             try {
                 // fix typos ("hyponatr3mia" → "hyponatremia") using the words in your books
                 val fixes = runCatching { db.spellFix(Db.terms(question)) }.getOrDefault(emptyMap())
@@ -808,7 +881,8 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                 // widen the search: built-in synonyms, plus the AI's own keywords when a model is loaded
                 if (llm.ready) reply.status = "Finding related terms…"
                 // the AI's extra words, minus everyday ones ("household", "years old") it may add
-                val aiWords = if (llm.ready) runCatching { SearchKit.keepKeywords(llm.keywords(rq), rq) }.getOrDefault("") else ""
+                // (light mode skips this AI pass: the built-in synonyms still widen the search)
+                val aiWords = if (llm.ready && !lite) runCatching { SearchKit.keepKeywords(llm.keywords(rq), rq) }.getOrDefault("") else ""
                 reply.status = "Searching your library…"
                 // ages become age groups ("5 years old" → child): "years" and "old" are on almost every page
                 val srq = SearchKit.ageless(rq)
@@ -820,9 +894,9 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                 val safe = prefs.getBoolean("answer_crash", false)
                 prefs.edit().putBoolean("answer_crash", true).commit()
                 // Settings → Passages per answer; the total text stays about the same, so more passages are shorter
-                val n = if (safe) 4 else passages
+                val n = if (safe || hot != null) 3 else if (lite) minOf(passages, 4) else passages
                 val picked = chosenBooks.ifEmpty { null }
-                val max = if (compare) 800 else (5400 / n).coerceIn(450, 900)
+                val max = if (compare) 800 else if (lite) 700 else (5400 / n).coerceIn(450, 900)
                 // two-part questions ("treatment ... and its dose") are searched part by part, then merged
                 val parts = question.split(Regex("(?i)\\s+(?:and|&|as well as|plus)\\s+(?:its |their |the |what |how )?"), limit = 2)
                     .map { it.trim() }.filter { Db.terms(it).isNotEmpty() }
@@ -890,14 +964,16 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                             hits.mapIndexed { i, h -> "**[${i + 1}] ${h.book}, ${Formats.unit(h.kind)} ${h.page}**\n${h.text.take(600)}" }.joinToString("\n\n")
                     else -> {
                         // keep the whole request inside the model's memory: a page picture takes room too
-                        val cap = if (safe) 2600 else if (seeFig) 3800 else 5400
+                        val cap = if (safe) 2600 else if (lite) 3200 else if (seeFig) 3800 else 5400
                         val flow = AnswerFlow(
                             gen = { p, img, t, mx, on -> llm.generate(p, img, t, mx, on) },
                             score = rerankFor(rq)?.let { r -> { _: String, ps: List<String> -> r(ps) } },
                             more = { s -> db.search(Db.expand(s), emb.embed(s), category, 3, core = Db.terms(s), only = picked, question = s).let(::withTables).map(::src) },
                         )
-                        val used = flow.write(Ask(AnswerKit.followUp(question, prevCase), AnswerKit.followUp(typed, prevCase), prevQ, prevA, st, freedom, compare, max, if (discuss && !safe) max * 2 else max, cap,
-                            if (seeFig) figFile?.path else null, calcOn), hits.map(::src), reserve.map(::src), reply)
+                        val used = flow.write(Ask(AnswerKit.followUp(question, prevCase), AnswerKit.followUp(typed, prevCase), prevQ, prevA,
+                            if (hot != null && st != "careful") "quick" else st, freedom, compare, max, if (discuss && !safe && !lite) max * 2 else max, cap,
+                            if (seeFig) figFile?.path else null, calcOn, light = lite), hits.map(::src), reserve.map(::src), reply)
+                        if (hot != null) reply.text += "\n\n_The phone is warm (${hot.toInt()} °C), so this answer is shorter and uses fewer pages (Qwen light mode)._"
                         hits = used.mapNotNull { it.ref as? Hit }
                     }
                 }
@@ -912,7 +988,8 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                         if (failed > 0) "$failed couldn't be read" else null).joinToString(" and ") +
                         ", so this answer may be incomplete._"
                 }
-                if (safe && reply.text.isNotBlank()) reply.text += "\n\n_Answered in safe mode (fewer passages, no page picture) because the last answer closed the app._"
+                if (safe && reply.text.isNotBlank()) reply.text += "\n\n_Answered in safe mode (fewer passages, no page picture) because the last answer closed the app" +
+                    (if (isQwen(modelPath)) ": Qwen most likely ran out of memory. Qwen light mode, fewer passages or Gemma use less._" else "._")
                 if (fixes.isNotEmpty()) reply.text = "_Showing results for “${fixes.values.joinToString("”, “")}”._\n\n" + reply.text
             } catch (e: CancellationException) {
                 reply.text = reply.text.trimEnd() + if (reply.text.isBlank()) "_(stopped)_" else "\n\n_(stopped)_"
@@ -933,6 +1010,20 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                     reply.done = true
                     generating = false
                     CrashLog.crumb(null)
+                    // Settings → Recent answers: how long it took, with which model, and the memory and heat at the end
+                    if (llm.ready && reply.text.isNotBlank()) runCatching {
+                        val secs = (System.currentTimeMillis() - t0) / 1000
+                        logTiming("${secs}s · ${modelPath?.let { File(it).name.substringBefore('.').replace("-it", "") } ?: "-"}${if (lite) " (light)" else ""} · " +
+                            "%.1f GB free".format(freeGb()) + (batteryC()?.let { " · ${it.toInt()} °C" } ?: "") + " · " + question.take(40))
+                    }
+                    // Settings → Release the AI model when not in use
+                    if (autoRelease) {
+                        idleJob?.cancel()
+                        idleJob = viewModelScope.launch(Dispatchers.IO) {
+                            kotlinx.coroutines.delay(3 * 60_000L)
+                            if (!generating && llm.ready) { llm.close(); asleep = true; modelInfo = "Resting (loads again with your next question)"; dropCaches() }
+                        }
+                    }
                 }
             }
         }

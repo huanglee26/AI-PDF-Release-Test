@@ -100,6 +100,13 @@ class AppState(private val scope: CoroutineScope) {
     var modelInfo by mutableStateOf("None — search-only mode"); private set
     var modelPath by mutableStateOf(prefs.get("model", null)); private set
     var useGpu by mutableStateOf(prefs.getBoolean("gpu", true)); private set
+    /** Qwen light mode (Settings): one AI pass per answer, less memory, fewer passages. */
+    var qwenLight by mutableStateOf(prefs.getBoolean("qwenLight", true)); private set
+    /** The last answers' times, model and memory, newest first (Settings → Recent answers). */
+    var timings by mutableStateOf(prefs.get("timings", "").lines().filter { it.isNotBlank() }); private set
+    /** The AI model was let go to free memory: it loads again with the next question. */
+    @Volatile private var resting = false
+    private var loadJob: kotlinx.coroutines.Job? = null
     var textScale by mutableStateOf(prefs.getFloat("scale", 1f)); private set
     var night by mutableStateOf(prefs.getBoolean("night", false)); private set
     var theme by mutableStateOf(prefs.get("theme", "dark")); private set
@@ -452,8 +459,46 @@ class AppState(private val scope: CoroutineScope) {
         if (fc.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) use(fc.selectedFile.path)
     }
 
-    private fun loadModel(path: String) {
+    private fun isQwen(path: String?) = path?.let { File(it).name.contains("qwen", true) } == true
+    /** Light mode is on for this answer: Qwen is the model and the switch is on. */
+    val light get() = isQwen(modelPath) && qwenLight
+    fun changeQwenLight(on: Boolean) {
+        qwenLight = on; prefs.putBoolean("qwenLight", on)
+        if (isQwen(modelPath) && !generating) modelPath?.let { if (File(it).exists()) loadModel(it) }
+    }
+
+    /** Free memory now, and what the model needs while it answers (Settings). */
+    fun memoryText(): String = runCatching {
+        val os = java.lang.management.ManagementFactory.getOperatingSystemMXBean() as com.sun.management.OperatingSystemMXBean
+        val need = when { isQwen(modelPath) -> " · Qwen needs about 4.4 GB while answering"; modelPath?.contains("E4B") == true -> " · Gemma E4B needs about 3.5 GB"
+            modelPath?.contains("E2B") == true -> " · Gemma E2B needs about 2.5 GB"; else -> "" }
+        "Free memory: %.1f of %.0f GB".format(os.freeMemorySize / 1e9, os.totalMemorySize / 1e9) + need
+    }.getOrDefault("")
+
+    /** Settings → Free up memory: the AI model and the app's caches let go; the model loads again with the next question. */
+    fun freeMemory() {
+        if (generating) return
         scope.launch(Dispatchers.IO) {
+            loadJob?.join()
+            if (ai != null) { runCatching { ai?.close() }; ai = null; resting = true; modelInfo = "Resting (loads again with your next question)" }
+            store.forgetSearches(); Reranker.release(); System.gc()
+        }
+    }
+
+    private fun logTiming(line: String) { timings = (listOf(line) + timings).take(10); prefs.put("timings", timings.joinToString("\n")) }
+
+    /** "Ask next" questions for an answer, on request (Qwen light mode writes none by itself). */
+    fun suggestNext(m: Msg) {
+        val model = ai ?: return
+        if (generating) return
+        val q = msgs.getOrNull(msgs.indexOf(m) - 1)?.text ?: return
+        generating = true
+        scope.launch(Dispatchers.IO) {
+            try { m.followUps = AnswerFlow({ p, img, t, mx, on -> model.generate(p, img, t, mx, on) }).suggest(q, m.text) } finally { generating = false }
+        }
+    }
+
+    private fun loadModel(path: String): kotlinx.coroutines.Job = scope.launch(Dispatchers.IO) {
             modelInfo = "Loading…"
             // the app closed while trying the graphics card last time: use the processor from now on
             val crashed = File(APP_DIR, "gpu-trying")
@@ -463,14 +508,16 @@ class AppState(private val scope: CoroutineScope) {
             }
             runCatching { ai?.close() }; ai = null
             try {
-                val a = if (path.endsWith(".gguf", true)) LlamaAi(File(path), useGpu) { modelInfo = it } else LiteAi(path, useGpu, File(APP_DIR, "cache"))
+                // Qwen light mode: room for the longest answer the app asks for, not the model's full limit (much less memory)
+                val a = if (path.endsWith(".gguf", true)) LlamaAi(File(path), useGpu) { modelInfo = it }
+                    else LiteAi(path, useGpu, File(APP_DIR, "cache"), if (isQwen(path) && qwenLight) 4096 else null)
                 ai = a; modelInfo = a.label + if (a.vision) " · reads figures" else ""
             } catch (e: Throwable) {
                 modelInfo = "Failed to load: ${e.message}"
                 runCatching { File(APP_DIR, "model.log").appendText("${java.time.LocalDateTime.now()} $path\n${e.stackTraceToString()}\n") }
             }
-        }
-    }
+            resting = false
+        }.also { loadJob = it }
 
     fun toggleGpu() { useGpu = !useGpu; prefs.putBoolean("gpu", useGpu); modelPath?.let { if (File(it).exists()) loadModel(it) } }
 
@@ -561,7 +608,12 @@ class AppState(private val scope: CoroutineScope) {
         val reply = Msg(false, "").also { it.done = false; it.compare = compare; it.status = "Searching your library…"; msgs += it }
         generating = true
         genJob = scope.launch(Dispatchers.IO) {
+            // the model was let go to free memory (or is still loading): load it and wait
+            if (resting && ai == null) { reply.status = "Getting the AI model ready…"; modelPath?.let { if (File(it).exists()) loadModel(it) } }
+            loadJob?.let { if (it.isActive) { reply.status = "Getting the AI model ready…"; it.join() } }
             val model = ai
+            val t0 = System.currentTimeMillis()
+            val lite = light && model != null
             try {
                 // fix typos using the words in your books
                 val fixes = runCatching { store.spellFix(TextUtil.terms(question)) }.getOrDefault(emptyMap())
@@ -572,7 +624,8 @@ class AppState(private val scope: CoroutineScope) {
                 // widen the search: built-in synonyms, plus the AI's own keywords when a model is loaded
                 if (model != null) reply.status = "Finding related terms…"
                 var aiWords = ""
-                if (model != null) runCatching { model.generate(AnswerKit.keywordsPrompt(rq), temp = 0.2) { aiWords = it.take(300) } }
+                // (light mode skips this AI pass: the built-in synonyms still widen the search)
+                if (model != null && !lite) runCatching { model.generate(AnswerKit.keywordsPrompt(rq), temp = 0.2) { aiWords = it.take(300) } }
                 // minus everyday words ("household", "years old") a small AI may add
                 aiWords = SearchKit.keepKeywords(aiWords, rq)
                 // ages become age groups ("5 years old" → child): "years" and "old" are on almost every page
@@ -581,8 +634,8 @@ class AppState(private val scope: CoroutineScope) {
                 reply.terms = TextUtil.terms(srq + " " + aiWords)
                 val picked = chosenBooks.ifEmpty { null }
                 val qv = meaningOf(rq)
-                val n = passages
-                val max = if (compare) 800 else (5400 / n).coerceIn(450, 1600)
+                val n = if (lite) minOf(passages, 4) else passages
+                val max = if (compare) 800 else if (lite) 700 else (5400 / n).coerceIn(450, 1600)
                 val sq = TextUtil.expand(srq) + " " + aiWords
                 // two-part questions ("treatment ... and its dose") are searched part by part, then merged
                 val parts = question.split(Regex("(?i)\\s+(?:and|&|as well as|plus)\\s+(?:its |their |the |what |how )?"), limit = 2)
@@ -657,8 +710,8 @@ class AppState(private val scope: CoroutineScope) {
                             score = rerankFor(rq)?.let { r -> { _: String, ps: List<String> -> r(ps) } },
                             more = { s -> withTables(store.search(TextUtil.expand(s), category, 3, TextUtil.terms(s), picked, meaningOf(s), question = s)).let(::srcs) },
                         )
-                        val used = flow.write(Ask(AnswerKit.followUp(question, prevCase), AnswerKit.followUp(typed, prevCase), prevQ, prevA, st, freedom, compare, max, if (discuss) max * 2 else max,
-                            if (image != null) 3800 else 5400, image, calcOn), srcs(hits), srcs(reserve), reply)
+                        val used = flow.write(Ask(AnswerKit.followUp(question, prevCase), AnswerKit.followUp(typed, prevCase), prevQ, prevA, st, freedom, compare, max,
+                            if (discuss && !lite) max * 2 else max, if (lite) 3200 else if (image != null) 3800 else 5400, image, calcOn, light = lite), srcs(hits), srcs(reserve), reply)
                         hits = used.mapNotNull { it.ref as? Hit }
                     }
                 }
@@ -689,6 +742,11 @@ class AppState(private val scope: CoroutineScope) {
                     }
                     refreshLists()
                     reply.done = true; generating = false
+                    // Settings → Recent answers: how long it took, with which model, and the memory left
+                    if (model != null && reply.text.isNotBlank()) runCatching {
+                        logTiming("${(System.currentTimeMillis() - t0) / 1000}s · ${modelPath?.let { File(it).name.substringBefore('.').replace("-it", "") } ?: "-"}" +
+                            (if (lite) " (light)" else "") + " · " + memoryText().substringBefore(" ·").removePrefix("Free memory: ") + " free · " + question.take(40))
+                    }
                 }
             }
         }
@@ -1191,6 +1249,9 @@ fun AskScreen(s: AppState, open: (Hit, List<String>) -> Unit) {
                                 }
                             }
                         }
+                        // Qwen light mode writes no "Ask next" by itself: on request
+                        if (m.done && m.followUps.isEmpty() && m.sources.isNotEmpty() && s.light && !m.text.startsWith("Not found"))
+                            TextButton({ s.suggestNext(m) }, enabled = !s.generating) { Text("Suggest next questions") }
                         if (m.done && m.followUps.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             m.followUps.forEach { f -> SuggestionChip({ s.ask(f) }, { Text(f) }, enabled = !s.generating) }
                         }
@@ -1230,7 +1291,7 @@ fun AskScreen(s: AppState, open: (Hit, List<String>) -> Unit) {
                 }
                 AssistChip({ tips = true }, { Text("💡 Tips") })
                 Spacer(Modifier.width(6.dp))
-                AssistChip({ calcs = true }, { Text("🧮 Calculators") })
+                if (s.calcOn) AssistChip({ calcs = true }, { Text("🧮 Calculators") })
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TextField(q, { q = it }, Modifier.weight(1f).onPreviewKeyEvent { e ->
@@ -1402,6 +1463,28 @@ fun SettingsScreen(s: AppState) {
                 Text("Much faster answers. Turn off only if the model fails to load.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Switch(s.useGpu, { s.toggleGpu() })
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Qwen light mode")
+                Text("With Qwen: one AI pass per answer, less memory, 3–4 pages, and \"Ask next\" only when you click for it. " +
+                    "Turn off for the most thorough answers.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Switch(s.qwenLight, { s.changeQwenLight(it) })
+        }
+        var memTick by remember { mutableStateOf(0) }
+        val mem = remember(memTick, s.modelInfo) { s.memoryText() }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(mem, style = MaterialTheme.typography.bodySmall)
+                Text("Free up memory lets go of the AI model and the app's caches; the model loads again with your next question.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            OutlinedButton({ s.freeMemory(); memTick++ }, enabled = !s.generating) { Text("Free up memory") }
+        }
+        if (s.timings.isNotEmpty()) {
+            Text("Recent answers", style = MaterialTheme.typography.labelLarge)
+            s.timings.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1) }
         }
         OutlinedButton({ s.pickModelFile() }) { Text("Use a model file I already have (.litertlm or .gguf)") }
 

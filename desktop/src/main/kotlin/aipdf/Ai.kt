@@ -32,7 +32,8 @@ interface Ai {
 }
 
 /** Small Gemma 4 models (E2B/E4B .litertlm) on Google's LiteRT-LM, GPU first. Can read pictures. */
-class LiteAi(path: String, gpu: Boolean, cacheDir: File) : Ai {
+/** [maxTokens]: the most text (question + answer) the engine keeps room for; smaller uses less memory (null: the model's own limit). */
+class LiteAi(path: String, gpu: Boolean, cacheDir: File, maxTokens: Int? = null) : Ai {
     private var engine: Engine
     override var label = ""; private set
     override var vision = false; private set
@@ -41,8 +42,8 @@ class LiteAi(path: String, gpu: Boolean, cacheDir: File) : Ai {
         cacheDir.mkdirs()
         fun make(g: Boolean, v: Boolean): Engine {
             val b = if (g) Backend.GPU() else Backend.CPU()
-            val cfg = if (v) EngineConfig(modelPath = path, backend = b, visionBackend = if (g) Backend.GPU() else Backend.CPU(), cacheDir = cacheDir.path)
-                      else EngineConfig(modelPath = path, backend = b, cacheDir = cacheDir.path)
+            val cfg = if (v) EngineConfig(modelPath = path, backend = b, visionBackend = if (g) Backend.GPU() else Backend.CPU(), maxNumTokens = maxTokens, cacheDir = cacheDir.path)
+                      else EngineConfig(modelPath = path, backend = b, maxNumTokens = maxTokens, cacheDir = cacheDir.path)
             return Engine(cfg).also { it.initialize() }
         }
         var e: Engine? = null

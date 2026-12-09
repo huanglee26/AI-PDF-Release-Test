@@ -19,14 +19,15 @@ class Llm(private val ctx: Context) {
     /** True when the loaded model can look at pictures. */
     var vision = false; private set
     val ready get() = lm != null
-    fun load(path: String, gpu: Boolean) {
+    /** [maxTokens]: the most text (question + answer) the engine keeps room for; smaller uses less memory (null: the model's own limit). */
+    fun load(path: String, gpu: Boolean, maxTokens: Int? = null) {
         close()
         require(path.endsWith(".litertlm", true)) { "Older .task models aren't supported anymore. Download Gemma 4 E2B or E4B in Settings." }
         // try with picture understanding first (Gemma 4 can read images), then text only
         fun make(gpu: Boolean, vis: Boolean): Engine {
             val b = if (gpu) Backend.GPU() else Backend.CPU()
-            val cfg = if (vis) EngineConfig(modelPath = path, backend = b, visionBackend = if (gpu) Backend.GPU() else Backend.CPU())
-                      else EngineConfig(modelPath = path, backend = b)
+            val cfg = if (vis) EngineConfig(modelPath = path, backend = b, visionBackend = if (gpu) Backend.GPU() else Backend.CPU(), maxNumTokens = maxTokens)
+                      else EngineConfig(modelPath = path, backend = b, maxNumTokens = maxTokens)
             return Engine(cfg).also { it.initialize() }
         }
         // a text-only model (Qwen) isn't asked for picture reading at all

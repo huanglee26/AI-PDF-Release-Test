@@ -54,7 +54,13 @@ private val GUIDE = listOf(
     "Calculators and algorithms" to listOf(
         "Tap 🧮 Calculators above the question box: BMI, eGFR, doses by weight, fluids, GCS, CURB-65 and more, with what the result means.",
         "Questions with values (\"maintenance fluid for 37 kg\") get the app's own sum at the top of the answer.",
-        "When an answer is an algorithm, tap Steps under it to follow it one question at a time, with Yes and No."),
+        "New: osmolality, free water and sodium change per litre, MAP, QTc, A–a gradient, CHA₂DS₂-VASc, Centor, APGAR, Child-Pugh and MELD.",
+        "When an answer is an algorithm, tap Steps under it to follow it one question at a time, with Yes and No.",
+        "Don't need them? Settings → Calculators turns off the 🧮 button and the app's sums."),
+    "Phone warm or slow?" to listOf(
+        "Qwen gets doses right but needs a lot of memory. Settings → Qwen light mode (on by default) makes it lighter: one AI pass, fewer pages, shorter answers when the phone is warm.",
+        "Settings → Free up memory lets go of the AI model; it loads again with your next question. Release the AI model when not in use does this by itself.",
+        "Settings → Recent answers shows how long each answer took, with the model and the memory left."),
     "Keep and share" to listOf(
         "Tap the bookmark under an answer to keep it in the Saved tab.",
         "Always check important facts, doses and numbers on the source page. A ⚠️ means a number wasn't found on that page."),

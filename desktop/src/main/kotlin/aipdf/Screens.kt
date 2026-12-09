@@ -179,9 +179,9 @@ fun AnswerSettings(s: AppState) {
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text("Work out doses and fluids in the app")
-            Text("For a question with a weight, the app does the sum itself (maintenance fluids, mg/kg and mL/kg from your books) " +
-                "and shows it above the AI's answer.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Calculators")
+            Text("🧮 Calculators on the Ask screen, and the app's own sums above answers (fluids, doses by weight, eGFR, BMI and more).",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Switch(s.calcOn, { s.changeCalc(it) })
     }
