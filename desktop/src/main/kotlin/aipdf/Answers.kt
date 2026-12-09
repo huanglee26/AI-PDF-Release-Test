@@ -409,7 +409,8 @@ Rules:
     fun backed(sentence: String, text: String, question: String = ""): Double {
         val asked = meaning(question).toSet()
         val w = meaning(sentence).filter { it !in asked }
-        if (w.isEmpty()) return 1.0
+        // a sentence that only restates the question (one new word or none) has nothing to check
+        if (w.size < 2) return 1.0
         val have = keys(text)
         val shorts = Regex("\\b[A-Z][A-Z0-9]{1,5}\\b").findAll(text).map { it.value.filter { c -> c.isLetter() } }.filter { it.length >= 2 }.toSet()
         val spelled = HashSet<String>()

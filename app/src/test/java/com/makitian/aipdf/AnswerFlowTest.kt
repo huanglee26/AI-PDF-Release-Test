@@ -136,6 +136,8 @@ class AnswerFlowTest {
         // a short form spelled out, and the question's own words, count as backed
         val mi = "ST elevation needs reperfusion: primary PCI within 120 minutes, or fibrinolysis when PCI is not available."
         check("short form spelled out", AnswerKit.backed("Fibrinolysis is an alternative when primary percutaneous coronary intervention is not available", mi, "How is STEMI treated?") >= AnswerKit.SUPPORTED)
+        check("restating the question isn't flagged", AnswerKit.backed("A non-rebreather mask provides 15 L/min of oxygen", "A non-rebreather mask with a reservoir gives 15 L/min.",
+            "How much oxygen does a non-rebreather mask give?") >= AnswerKit.SUPPORTED)
         // sentences about the books themselves aren't checked
         check("not-covered sentence skipped", AnswerKit.sentences("The sources do not provide details on the specific procedures for primary PCI [1].").isEmpty())
         check("topic", AnswerKit.topic("What is the dose of amoxicillin for a child with pneumonia?") == listOf("amoxi", "pneum"), AnswerKit.topic("What is the dose of amoxicillin for a child with pneumonia?"))
