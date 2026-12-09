@@ -30,58 +30,60 @@ fun boldText(s: String): AnnotatedString = buildAnnotatedString {
  * The calculator picker (Ask → 🧮 Calculators): pick one, fill in the values, and see the working and what the result
  * means. The same formulas the app uses for the "Calculated by the app" box (Calc.CALCULATORS).
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CalculatorsDialog(start: String? = null, filled: Map<String, String> = emptyMap(), onDismiss: () -> Unit) {
     var pick by remember { mutableStateOf(Calc.CALCULATORS.firstOrNull { it.name == start }) }
     val values = remember(pick) { mutableStateMapOf<String, String>().also { if (pick?.name == start) it.putAll(filled) } }
-    val clip = LocalClipboardManager.current
     AlertDialog(onDismissRequest = onDismiss,
         title = { Text(pick?.name ?: "Calculators") },
-        text = {
-            Column(Modifier.widthIn(min = 280.dp, max = 560.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val c = pick
-                if (c == null) {
-                    Text("Standard formulas. Always check the result against your books.", style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Calc.CALCULATORS.forEach { k ->
-                        Column(Modifier.fillMaxWidth().clickable { pick = k }.padding(vertical = 8.dp)) {
-                            Text(k.name, style = MaterialTheme.typography.titleSmall)
-                            Text(k.about, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        HorizontalDivider()
-                    }
-                } else {
-                    Text(c.about, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    c.fields.forEach { f ->
-                        if (f.choices.isNotEmpty()) {
-                            Text(f.label, style = MaterialTheme.typography.labelLarge)
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                f.choices.forEach { ch -> FilterChip(values[f.key] == ch, { values[f.key] = ch }, { Text(ch) }) }
-                            }
-                        } else OutlinedTextField(values[f.key] ?: "", { v -> values[f.key] = v.filter { it.isDigit() || it == '.' || it == ',' }.take(8) },
-                            Modifier.fillMaxWidth(), singleLine = true,
-                            label = { Text(f.label + if (f.optional) " (optional)" else "") },
-                            suffix = if (f.unit.isNotEmpty()) ({ Text(f.unit) }) else null,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
-                    }
-                    val lines = remember(values.toMap(), c) { runCatching { c.run(values.toMap()) }.getOrDefault(emptyList()) }
-                    if (lines.isEmpty()) Text("Fill in the values to see the result.", style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    else Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.medium) {
-                        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Calc.shown(lines).lines().forEach { l -> Text(boldText(l), style = MaterialTheme.typography.bodyMedium) }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("Standard formula; check it against your books.", Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
-                                TextButton({ clip.setText(AnnotatedString(c.name + "\n" + Calc.shown(lines).replace("**", ""))) }) { Text("Copy") }
-                            }
-                        }
-                    }
-                }
-            }
-        },
+        text = { Box(Modifier.widthIn(min = 280.dp, max = 560.dp).verticalScroll(rememberScrollState())) { CalculatorsPanel(pick, values) { pick = it } } },
         confirmButton = { TextButton(onDismiss) { Text("Close") } },
         dismissButton = { if (pick != null) TextButton({ pick = null }) { Text("All calculators") } })
+}
+
+/** The picker's list, or one calculator's values and result. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun CalculatorsPanel(pick: Calc.Calculator?, values: MutableMap<String, String>, onPick: (Calc.Calculator) -> Unit) {
+    val clip = LocalClipboardManager.current
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (pick == null) {
+            Text("Standard formulas. Always check the result against your books.", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Calc.CALCULATORS.forEach { k ->
+                Column(Modifier.fillMaxWidth().clickable { onPick(k) }.padding(vertical = 8.dp)) {
+                    Text(k.name, style = MaterialTheme.typography.titleSmall)
+                    Text(k.about, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                HorizontalDivider()
+            }
+            return@Column
+        }
+        Text(pick.about, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        pick.fields.forEach { f ->
+            if (f.choices.isNotEmpty()) {
+                Text(f.label, style = MaterialTheme.typography.labelLarge)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    f.choices.forEach { ch -> FilterChip(values[f.key] == ch, { values[f.key] = ch }, { Text(ch) }) }
+                }
+            } else OutlinedTextField(values[f.key] ?: "", { v -> values[f.key] = v.filter { it.isDigit() || it == '.' || it == ',' }.take(8) },
+                Modifier.fillMaxWidth(), singleLine = true,
+                label = { Text(f.label + (if (f.optional) " (optional)" else "") + (if (f.unit.isNotEmpty()) ", ${f.unit}" else "")) },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+        }
+        val lines = runCatching { pick.run(values.toMap()) }.getOrDefault(emptyList())
+        if (lines.isEmpty()) Text("Fill in the values to see the result.", style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        else Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.medium) {
+            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Calc.shown(lines).lines().forEach { l -> Text(boldText(l), style = MaterialTheme.typography.bodyMedium) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Standard formula; check it against your books.", Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
+                    TextButton({ clip.setText(AnnotatedString(pick.name + "\n" + Calc.shown(lines).replace("**", ""))) }) { Text("Copy") }
+                }
+            }
+        }
+    }
 }
 
 /** An answer's algorithm (numbered steps with Yes/No branches), followed one step at a time. */
