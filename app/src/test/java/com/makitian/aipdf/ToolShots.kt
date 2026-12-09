@@ -24,8 +24,10 @@ class ToolShots {
     @get:Rule val rule = createComposeRule()
 
     private fun shot(name: String, vararg mustShow: String, content: @androidx.compose.runtime.Composable () -> Unit) {
+        // the clock moves by hand: a focused text box blinks its cursor forever, so the screen is never "idle"
+        rule.mainClock.autoAdvance = false
         rule.setContent { MaterialTheme(colorScheme = darkColorScheme()) { content() } }
-        rule.waitForIdle(); Thread.sleep(500); rule.waitForIdle()
+        rule.mainClock.advanceTimeBy(1500)
         mustShow.forEach { t -> assertTrue("$name shows \"$t\"", rule.onAllNodesWithText(t, substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()) }
         val out = File("build/shots/$name.png"); out.parentFile.mkdirs()
         captureScreenRoboImage(out.path)
