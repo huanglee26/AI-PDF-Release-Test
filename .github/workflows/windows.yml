@@ -9,6 +9,12 @@ on:
       calc_runs:
         description: "Calculation check: how many times to ask each question (0 = skip)"
         default: "0"
+      answer_runs:
+        description: "Answer check: how many times to ask each question (0 = skip)"
+        default: "0"
+      answer_styles:
+        description: "Answer check: answer styles to compare, comma-separated"
+        default: "detailed"
 permissions:
   contents: write
 jobs:
@@ -78,8 +84,10 @@ jobs:
           $work = Join-Path $env:RUNNER_TEMP "selftest"
           $model = Resolve-Path "testmodel/gemma-4-E2B-it.litertlm"
           $env:CALC_RUNS = "${{ github.event.inputs.calc_runs }}"
+          $env:ANSWER_RUNS = "${{ github.event.inputs.answer_runs }}"
+          $env:ANSWER_STYLES = "${{ github.event.inputs.answer_styles }}"
           $p = Start-Process -FilePath $exe -ArgumentList "--self-test", "`"$work`"", "`"$model`"" -PassThru
-          if (-not $p.WaitForExit(7200000)) { Stop-Process -Id $p.Id -Force; Write-Host "Self-test timed out" }
+          if (-not $p.WaitForExit(14400000)) { Stop-Process -Id $p.Id -Force; Write-Host "Self-test timed out" }
           Get-Content (Join-Path $work "selftest.log") -ErrorAction SilentlyContinue
           Get-Content (Join-Path $env:LOCALAPPDATA "AI-PDF/model.log") -ErrorAction SilentlyContinue
           Write-Host "Exit code: $($p.ExitCode)"

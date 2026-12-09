@@ -428,6 +428,41 @@ fun selfTest(args: List<String>) {
         check("the AI gets the part of a long page with the question's words", trimmed.contains("skin pinch") && trimmed.length < 700, trimmed)
     }
 
+    // ---- the answer check: questions with known answers, asked with the real AI (only when asked for: it takes a while) ----
+    val answerRuns = System.getenv("ANSWER_RUNS")?.trim()?.toIntOrNull() ?: 0
+    if (answerRuns > 0 && model != null && !s.modelInfo.startsWith("Failed") && !s.modelInfo.startsWith("None")) {
+        val dir = File(work, "answer-books").apply { mkdirs() }
+        File(work, "check-books").listFiles()?.forEach { it.copyTo(File(dir, it.name), true) }
+        CalcCheck.writeBook(File(dir, "Dengue HighYield Reviewer.docx"))
+        AnswerCheck.writeTablePdf(File(dir, "Skin Infection Guide.pdf"))
+        s.useFolder(dir.path)
+        Thread.sleep(500)
+        check("answer check library read", waitFor("answer library", 600) { !s.busy && s.status.contains("up to date") }, s.status)
+        val styles = (System.getenv("ANSWER_STYLES")?.trim()?.ifEmpty { null } ?: "detailed").split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        for (st in styles) {
+            s.setAnswerStyle(st)
+            var ok = 0; var total = 0; var secs = 0L; var clean = 0; var asked = 0; var askTotal = 0
+            AnswerCheck.PROBES.forEachIndexed { i, p ->
+                repeat(answerRuns) { r ->
+                    s.newChat()
+                    val t0 = System.currentTimeMillis()
+                    val a = ask(p.question, 1500)
+                    val took = (System.currentTimeMillis() - t0) / 1000; secs += took
+                    val text = a?.text ?: ""
+                    val good = AnswerCheck.right(p, text)
+                    val flags = AnswerCheck.flagged(text)
+                    total++; if (good) ok++; if (flags == 0) clean++
+                    if (p.kind == AnswerCheck.Kind.ASK_WEIGHT) { askTotal++; if (AnswerCheck.askedWeight(text)) asked++ }
+                    println("ANSWER [$st] ${if (good) "RIGHT" else "WRONG"} q${i + 1} run ${r + 1} (${took}s, ⚠️ lines: $flags): ${p.question}")
+                    println("    ANSWER: " + text.replace("\n", " ⏎ ").take(1500))
+                    if (!good) println("    SOURCES: " + (a?.sources?.joinToString(" || ") { "${it.book} p${it.page}: " + it.text.replace("\n", " ⏎ ").take(300) } ?: ""))
+                }
+            }
+            println("ANSWER CHECK ($st): $ok of $total right (${if (total > 0) ok * 100 / total else 0}%) · no ⚠️ lines in $clean of $total · " +
+                "asked for the weight in $asked of $askTotal · average ${if (total > 0) secs / total else 0}s per answer")
+        }
+    }
+
     s.close()
     println(if (fails.isEmpty()) "ALL PASSED" else "FAILED: ${fails.joinToString("; ")}")
     exitProcess(if (fails.isEmpty()) 0 else 1)
