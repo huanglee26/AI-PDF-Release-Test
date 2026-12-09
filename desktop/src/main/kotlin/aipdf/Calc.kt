@@ -306,7 +306,8 @@ object Calc {
     /** The block shown above the answer. */
     fun block(lines: List<Line>): String = if (lines.isEmpty()) "" else
         "**Calculated by the app** (check it against the source):\n" + lines.joinToString("\n") { l ->
-            "- ${l.what}: ${l.working} = **${l.result}**" + (if (l.note.isNotEmpty()) " (${l.note})" else "") + if (l.source > 0) " [${l.source}]" else " (standard formula)"
+            "- ${l.what}: ${l.working} = **${l.result}**" + (if (l.source > 0) " [${l.source}]" else " (standard formula" + (if (l.note.isNotEmpty()) "; ${l.note}" else "") + ")") +
+                if (l.source > 0 && l.note.isNotEmpty()) " (${l.note})" else ""
         }
 
     /** The same, for the AI: fixed numbers to use, not to redo. */

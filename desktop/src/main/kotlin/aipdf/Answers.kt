@@ -78,7 +78,7 @@ Rules:
         "- If no source gives a formula for it, say so instead of calculating."
 
     private const val NO_WORKING = "Do not write a Working section and do not write the formula out again: the app's calculation above is shown to the reader. " +
-        "Say what the result means and what the sources add (which fluid, how to give it, what to watch)."
+        "Say in a few sentences what the result means, using what the sources say about it. Don't mention topics the question didn't ask about."
 
     /** "VALUES FROM THE QUESTION: 36 kg, 4 years", so a small model can't misread "36kg" as 6 kg. */
     fun givenValues(q: String): String? {
