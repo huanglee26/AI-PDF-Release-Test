@@ -177,7 +177,7 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
      */
     @androidx.annotation.RequiresApi(35)
     private class NativePages(ctx: Context, uri: Uri) : Pages {
-        private val fd = ctx.contentResolver.openFileDescriptor(uri, "r")!!
+        private val fd = Files.detached(ctx, uri)
         private val r = try { PdfRenderer(fd) } catch (e: Throwable) { fd.close(); throw e }
         override val n = r.pageCount
         override val engine = "Android"
@@ -346,7 +346,7 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
     private fun ocr(uri: Uri, index: Int): String = runCatching {
         if (ocrUri != uri) {
             closeOcr()
-            ocrFd = ctx.contentResolver.openFileDescriptor(uri, "r")
+            ocrFd = Files.detached(ctx, uri)
             ocrRenderer = PdfRenderer(ocrFd!!); ocrUri = uri
         }
         val bmp = ocrRenderer!!.openPage(index).use { pg ->

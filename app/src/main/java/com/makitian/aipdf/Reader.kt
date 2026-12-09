@@ -119,7 +119,7 @@ sealed interface Doc : Closeable { val count: Int }
 
 class PdfDoc(ctx: Context, private val uri: Uri) : Doc {
     private val app = ctx.applicationContext
-    private val fd = ctx.contentResolver.openFileDescriptor(uri, "r")!!
+    private val fd = Files.detached(ctx, uri)
     // PDFium, only for the reading view: where each letter is (selecting text) and the page's links
     private var pdfium: Pdfium.Doc? = null
     private var pdfiumTried = false

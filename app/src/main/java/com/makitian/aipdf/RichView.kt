@@ -77,7 +77,7 @@ class BookZip(private val ctx: Context, private val uri: Uri) : Closeable {
         if (!tried) {
             tried = true
             runCatching {
-                pfd = ctx.contentResolver.openFileDescriptor(uri, "r")
+                pfd = Files.detached(ctx, uri)
                 zip = ZipFile(File("/proc/self/fd/${pfd!!.fd}"))
             }
         }

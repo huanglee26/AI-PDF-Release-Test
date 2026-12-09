@@ -18,7 +18,7 @@ object PdfBox {
 
     /** A private copy of the document (caller closes it). Reads the file in place when possible. */
     fun open(ctx: Context, uri: Uri): Opened {
-        val fd = runCatching { ctx.contentResolver.openFileDescriptor(uri, "r") }.getOrNull()
+        val fd = runCatching { Files.detached(ctx, uri) }.getOrNull()
         if (fd != null) {
             val direct = runCatching { PDDocument.load(File("/proc/self/fd/${fd.fd}"), MemoryUsageSetting.setupTempFileOnly()) }.getOrNull()
             if (direct != null) return Opened(direct.also { it.resourceCache = null }, fd)
