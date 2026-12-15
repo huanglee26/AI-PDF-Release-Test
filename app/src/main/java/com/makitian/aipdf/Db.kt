@@ -90,7 +90,13 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 15), NoteStor
             db.execSQL("CREATE INDEX IF NOT EXISTS npages_nb ON npages(notebook)")
         }
         // your own name for a book (the file keeps its name)
-        if (o < 15) db.execSQL("ALTER TABLE files ADD COLUMN title TEXT")
+        if (o < 15) {
+            db.execSQL("ALTER TABLE files ADD COLUMN title TEXT")
+            // learned while reading: abbreviations spelled out in the books, and the books' own index entries
+            db.execSQL("CREATE TABLE IF NOT EXISTS abbrevs(abbr TEXT, full TEXT, n INTEGER DEFAULT 0, PRIMARY KEY(abbr, full))")
+            db.execSQL("CREATE TABLE IF NOT EXISTS bookindex(file_id INTEGER, term TEXT, pages TEXT)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS bookindex_term ON bookindex(term)")
+        }
     }
 
     // ---------- Notebooks ----------
@@ -414,6 +420,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 15), NoteStor
 
     private fun clearChunks(id: Long) {
         forgetSearches()
+        writableDatabase.execSQL("DELETE FROM bookindex WHERE file_id=?", arrayOf<Any>(id))
         writableDatabase.execSQL("DELETE FROM chunks WHERE file_id=?", arrayOf<Any>(id))
         writableDatabase.execSQL("DELETE FROM vecs WHERE file_id=?", arrayOf<Any>(id))
         vecCache = null
@@ -421,6 +428,62 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 15), NoteStor
 
     fun addChunk(db: SQLiteDatabase, fileId: Long, page: Int, text: String) =
         db.execSQL("INSERT INTO chunks(text, file_id, page) VALUES(?,?,?)", arrayOf<Any>(text, fileId, page))
+
+    // ---------- learned from the books (no AI) ----------
+    /** Abbreviations spelled out in [text], and index entries when it's a page of the book's own index. */
+    fun learn(db: SQLiteDatabase, fileId: Long, text: String) {
+        Learn.abbreviations(text).forEach { (a, f) ->
+            db.execSQL("INSERT OR IGNORE INTO abbrevs(abbr, full, n) VALUES(?,?,0)", arrayOf<Any>(a, f))
+            db.execSQL("UPDATE abbrevs SET n=n+1 WHERE abbr=? AND full=?", arrayOf<Any>(a, f))
+        }
+        if (Learn.isIndexPage(text)) Learn.indexEntries(text).forEach { (t, ps) ->
+            db.execSQL("INSERT INTO bookindex(file_id, term, pages) VALUES(?,?,?)", arrayOf<Any>(fileId, t, ps.joinToString(",")))
+        }
+    }
+
+    /** Once, for books read before the app learned: goes through the text already kept (no re-reading). */
+    fun learnAll(stop: () -> Boolean = { false }) {
+        val w = writableDatabase
+        if (w.rawQuery("SELECT 1 FROM abbrevs LIMIT 1", null).use { it.moveToFirst() } && w.rawQuery("SELECT 1 FROM bookindex LIMIT 1", null).use { it.moveToFirst() }) return
+        var last = 0L
+        while (!stop()) {
+            val batch = w.rawQuery("SELECT rowid, file_id, text FROM chunks WHERE rowid > ? ORDER BY rowid LIMIT 2000", arrayOf(last.toString())).use { c ->
+                buildList { while (c.moveToNext()) add(Triple(c.getLong(0), c.getLong(1), c.getString(2) ?: "")) }
+            }
+            if (batch.isEmpty()) break
+            w.beginTransaction()
+            try { batch.forEach { (_, f, t) -> learn(w, f, t.replace(LABEL, "")) }; w.setTransactionSuccessful() } finally { w.endTransaction() }
+            last = batch.last().first
+        }
+    }
+
+    /** Loads the learned abbreviations for [expand]: each one's 1–2 most common spellings-out, seen at least twice. */
+    fun loadLearned() = runCatching {
+        val m = HashMap<String, MutableList<String>>()
+        readableDatabase.rawQuery("SELECT abbr, full FROM abbrevs WHERE n >= 2 ORDER BY abbr, n DESC", null).use { c ->
+            while (c.moveToNext()) m.getOrPut(c.getString(0)) { ArrayList() }.let { l -> if (l.size < 2) l += c.getString(1) }
+        }
+        learned = m
+    }
+
+    /** Pages a book's own index gives for a question: (file id, PDF page). */
+    private fun indexPages(core: List<String>, allowed: Set<Long>?): Set<Pair<Long, Int>> {
+        val words = core.map { it.lowercase() }.filter { it.length >= 3 }.toSet()
+        if (words.isEmpty()) return emptySet()
+        val out = HashSet<Pair<Long, Int>>()
+        val offs = books().associate { it.id to it.poffset }
+        runCatching {
+            for (w in words.filter { it.length >= 4 }.take(3)) readableDatabase.rawQuery("SELECT file_id, term, pages FROM bookindex WHERE term LIKE ? LIMIT 300",
+                arrayOf(w.take(maxOf(4, w.length - 2)) + "%")).use { c ->
+                while (c.moveToNext()) {
+                    val f = c.getLong(0)
+                    if (allowed != null && f !in allowed || !Learn.fits(c.getString(1), words)) continue
+                    c.getString(2).split(',').mapNotNull { it.toIntOrNull() }.forEach { p -> out += f to p + (offs[f] ?: 0) }
+                }
+            }
+        }
+        return out
+    }
 
     fun markDone(id: Long, pages: Int) = forgetSearches().let {
         writableDatabase.execSQL("UPDATE files SET done=1, pages=?, error=NULL WHERE id=?", arrayOf<Any>(pages, id)) }
@@ -542,6 +605,8 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 15), NoteStor
         val kw = HashMap<Long, Double>()
         bm25Rank(terms(q), category, 80, only).forEachIndexed { r, id -> (1.0 / (60 + r)).let { score[id] = (score[id] ?: 0.0) + it; kw[id] = it } }
         if (qv != null) vecRank(qv, allowed, 60).forEachIndexed { r, id -> score[id] = (score[id] ?: 0.0) + 1.0 / (60 + r) }
+        // the pages a book's own index lists for these words
+        val indexed = indexPages(core.ifEmpty { terms(q) }, allowed)
         val vc = if (qv != null) vecs() else null
         val fit = Fit(core)
         val top = score.entries.sortedByDescending { it.value }.take(120)
@@ -560,7 +625,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 15), NoteStor
             val cos = vi?.let { i -> if (qv!!.size == vc.dim) (0 until vc.dim).sumOf { j -> (qv[j] * vc.data[i * vc.dim + j]).toDouble() } / 127.0 else 0.0 } ?: 0.0
             // books still being read have no meaning vectors yet: don't let that push them down
             val fair = if (qv != null && vi == null) kw[id] ?: 0.0 else 0.0
-            id to s + fair + 0.03 * cos + fit.bonus(r.text)
+            id to s + fair + 0.03 * cos + fit.bonus(r.text) + if (r.fid to r.page in indexed) 0.012 else 0.0
         }.sortedByDescending { it.second }.take(60)
         val cands = base.map { (id, sc) ->
             val r = rows[id]!!
@@ -791,9 +856,16 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 15), NoteStor
         )
 
         /** The question plus other words the books may use for the same idea. */
+        /** Abbreviations learned from the books (abbreviation → its spellings-out). */
+        @Volatile var learned: Map<String, List<String>> = emptyMap()
+
         fun expand(q: String): String {
-            val extra = terms(q).flatMap { t -> (SYN[t] ?: SYN[t.removeSuffix("s")] ?: SYN[t.removeSuffix("es")] ?: "").split(' ') }
-            return (q + " " + extra.joinToString(" ")).trim()
+            val ts = terms(q)
+            val extra = ts.flatMap { t -> (SYN[t] ?: SYN[t.removeSuffix("s")] ?: SYN[t.removeSuffix("es")] ?: "").split(' ') }
+            // "DHF" → "dengue haemorrhagic fever", and the other way round when the full name is asked
+            val lq = " " + q.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ") + " "
+            val ab = ts.flatMap { learned[it].orEmpty() } + learned.entries.filter { (_, fs) -> fs.any { lq.contains(" $it ") } }.map { it.key }
+            return (q + " " + extra.joinToString(" ") + " " + ab.joinToString(" ")).trim().replace(Regex("\\s+"), " ")
         }
 
         /** Edit distance (how many letters differ). */

@@ -78,6 +78,8 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
         val found = scan(tree, progress)
         val removed = db.removeMissing(found.map { it.uri.toString() }.toSet())
         db.dedupe()
+        // once: learn abbreviations and index entries from books read before (from the text already kept)
+        runCatching { progress("Learning abbreviations from your books…"); db.learnAll { stop } }
         // small books first, so new books are ready quickly instead of waiting behind a 4,000-page textbook
         val queue = found.sortedBy { it.size }
         queue.forEachIndexed { i, e ->
@@ -307,6 +309,15 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
                     val t = dropJunk(ocr(uri, p + k - 1))
                     if (t.isNotBlank()) { if (k < pages.size) pages[k] = t else pages += t }
                 }
+                // tables written row by row ("Amoxicillin | 40 mg/kg/dose | 2 g per dose"), so a search lands on the exact row
+                if (src is PdfiumPages) for (k in pages.indices) {
+                    val t = pages[k]
+                    if (!PdfTables.likely(t)) continue
+                    runCatching {
+                        val pc = src.doc.chars(p + k - 1)
+                        PdfTables.rebuild(t, (0 until pc.size).filter { pc.has(it) }.map { i -> PdfTables.Glyph(pc.text[i], pc.left(i), pc.top(i), pc.right(i), pc.bottom(i)) })
+                    }.getOrNull()?.let { pages[k] = it }
+                }
                 w.beginTransaction()
                 try {
                     for (k in 0..(end - p)) {
@@ -321,6 +332,8 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
                             val tag = Db.labelParts(listOfNotNull(base, sec, sb).distinct().joinToString(" › ")).split(" › ").takeLast(2).joinToString(" › ").ifBlank { null }
                             chunk(seg).forEach { db.addChunk(w, id, page, if (tag != null) "[$tag] $it" else it) }
                         }
+                        // abbreviations spelled out on the page, and the book's own index entries
+                        runCatching { db.learn(w, id, pages.getOrElse(k) { "" }) }
                     }
                     db.setProgress(w, id, end)
                     w.setTransactionSuccessful()

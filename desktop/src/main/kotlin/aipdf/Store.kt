@@ -20,6 +20,10 @@ class Store(dbFile: File) : NoteStore {
             runCatching { s.executeUpdate("ALTER TABLE files ADD COLUMN poffset INTEGER") }
             // your own name for a book (the file keeps its name)
             runCatching { s.executeUpdate("ALTER TABLE files ADD COLUMN title TEXT") }
+            // learned while reading: abbreviations spelled out in the books, and the books' own index entries
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS abbrevs(abbr TEXT, full TEXT, n INTEGER DEFAULT 0, PRIMARY KEY(abbr, full))")
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS bookindex(file_id INTEGER, term TEXT, pages TEXT)")
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS bookindex_term ON bookindex(term)")
             // section titles per page ("Dengue › Treatment"), from each book's contents
             s.executeUpdate("CREATE TABLE IF NOT EXISTS plabels(file_id INTEGER, page INTEGER, label TEXT, PRIMARY KEY(file_id, page))")
             s.executeUpdate("CREATE TABLE IF NOT EXISTS labelled(file_id INTEGER PRIMARY KEY)")
@@ -136,8 +140,65 @@ class Store(dbFile: File) : NoteStore {
                 for ((page, chunks) in pages) for (t in chunks) { p.setString(1, t); p.setLong(2, id); p.setInt(3, page); p.addBatch() }
                 p.executeBatch()
             }
+            // abbreviations spelled out on the pages, and the book's own index entries
+            for ((_, chunks) in pages) runCatching { learn(id, chunks.joinToString("\n")) }
             c.commit()
         } catch (e: Exception) { c.rollback(); throw e } finally { c.autoCommit = true }
+    }
+
+    // ---------- learned from the books (no AI) ----------
+    private fun learn(fileId: Long, text: String) {
+        Learn.abbreviations(text).forEach { (a, f) ->
+            exec("INSERT OR IGNORE INTO abbrevs(abbr, full, n) VALUES(?,?,0)", a, f); exec("UPDATE abbrevs SET n=n+1 WHERE abbr=? AND full=?", a, f)
+        }
+        if (Learn.isIndexPage(text)) Learn.indexEntries(text).forEach { (t, ps) -> exec("INSERT INTO bookindex(file_id, term, pages) VALUES(?,?,?)", fileId, t, ps.joinToString(",")) }
+    }
+
+    /** Once, for books read before the app learned: goes through the text already kept (no re-reading). */
+    @Synchronized fun learnAll(stop: () -> Boolean = { false }) {
+        val any = c.createStatement().use { s -> s.executeQuery("SELECT (SELECT count(*) FROM abbrevs) + (SELECT count(*) FROM bookindex)").use { it.next(); it.getInt(1) } }
+        if (any > 0) return
+        var last = 0L
+        while (!stop()) {
+            val batch = c.prepareStatement("SELECT rowid, file_id, page, text FROM chunks WHERE rowid > ? ORDER BY rowid LIMIT 4000").use { p ->
+                p.setLong(1, last); p.executeQuery().use { r -> buildList { while (r.next()) add(listOf(r.getLong(1), r.getLong(2), r.getInt(3).toLong()) to (r.getString(4) ?: "")) } }
+            }
+            if (batch.isEmpty()) break
+            c.autoCommit = false
+            try {
+                // a page at a time (an index page is several passages)
+                batch.groupBy { it.first[1] to it.first[2] }.forEach { (k, l) -> learn(k.first, l.joinToString("\n") { it.second }) }
+                c.commit()
+            } catch (e: Exception) { c.rollback(); throw e } finally { c.autoCommit = true }
+            last = batch.last().first[0]
+        }
+        loadLearned()
+    }
+
+    /** Loads the learned abbreviations for [TextUtil.expand]: each one's 1–2 most common spellings-out, seen at least twice. */
+    @Synchronized fun loadLearned() = runCatching {
+        val m = HashMap<String, MutableList<String>>()
+        c.createStatement().use { s -> s.executeQuery("SELECT abbr, full FROM abbrevs WHERE n >= 2 ORDER BY abbr, n DESC").use { r ->
+            while (r.next()) m.getOrPut(r.getString(1)) { ArrayList() }.let { l -> if (l.size < 2) l += r.getString(2) }
+        } }
+        TextUtil.learned = m
+    }
+
+    /** Pages a book's own index gives for a question: (file id, PDF page). */
+    private fun indexPages(core: List<String>, allowed: Set<Long>?, books: Map<Long, Book>): Set<Pair<Long, Int>> {
+        val words = core.map { it.lowercase() }.filter { it.length >= 3 }.toSet()
+        val out = HashSet<Pair<Long, Int>>()
+        runCatching {
+            for (w in words.filter { it.length >= 4 }.take(3)) c.prepareStatement("SELECT file_id, term, pages FROM bookindex WHERE term LIKE ? LIMIT 300").use { p ->
+                p.setString(1, w.take(maxOf(4, w.length - 2)) + "%")
+                p.executeQuery().use { r -> while (r.next()) {
+                    val f = r.getLong(1)
+                    if (allowed != null && f !in allowed || !Learn.fits(r.getString(2), words)) continue
+                    r.getString(3).split(',').mapNotNull { it.toIntOrNull() }.forEach { pg -> out += f to pg + (books[f]?.poffset ?: 0) }
+                } }
+            }
+        }
+        return out
     }
 
     /** Word and EPUB books are read again (once, after an update that reads them better). */
@@ -300,6 +361,8 @@ class Store(dbFile: File) : NoteStore {
         }
         // reciprocal-rank fusion of the two lists, plus how well the passage covers the question's main words
         val fit = TextUtil.Fit(core)
+        // the pages a book's own index lists for these words
+        val indexed = indexPages(core.ifEmpty { t }, allowed, books)
         val score = HashMap<Long, Double>()
         kw.forEachIndexed { r, id -> score[id] = (score[id] ?: 0.0) + 1.0 / (60 + r) }
         byMeaning.forEachIndexed { r, id -> score[id] = (score[id] ?: 0.0) + 1.0 / (60 + r) }
@@ -308,7 +371,7 @@ class Store(dbFile: File) : NoteStore {
             val cos = if (vi != null) cosine(qv!!, vc, vi).toDouble() else 0.0
             // passages of books not yet prepared for meaning search keep their keyword score twice, so they aren't pushed down
             val fair = if (vc != null && vi == null) kw.indexOf(id).takeIf { it >= 0 }?.let { 1.0 / (60 + it) } ?: 0.0 else 0.0
-            id to sc + fair + 0.03 * cos + fit.bonus(rows[id]!!.text)
+            id to sc + fair + 0.03 * cos + fit.bonus(rows[id]!!.text) + if (rows[id]!!.let { it.fid to it.page } in indexed) 0.012 else 0.0
         }.sortedByDescending { it.second }.take(60)
         val labels = if (opts.labels) labelsOf(base.map { rows[it.first]!!.let { r -> r.fid to r.page } }.toSet()) else emptyMap()
         val cands = base.map { (id, sc) -> val r = rows[id]!!; SearchKit.Cand(id, r.fid, r.page, r.text, labels[r.fid to r.page] ?: "", sc) }
@@ -446,9 +509,16 @@ object TextUtil {
     )
 
     /** The question plus other words the books may use for the same idea. */
+    /** Abbreviations learned from the books (abbreviation → its spellings-out). */
+    @Volatile var learned: Map<String, List<String>> = emptyMap()
+
     fun expand(q: String): String {
-        val extra = terms(q).flatMap { t -> (SYN[t] ?: SYN[t.removeSuffix("s")] ?: SYN[t.removeSuffix("es")] ?: "").split(' ') }
-        return (q + " " + extra.joinToString(" ")).trim()
+        val ts = terms(q)
+        val extra = ts.flatMap { t -> (SYN[t] ?: SYN[t.removeSuffix("s")] ?: SYN[t.removeSuffix("es")] ?: "").split(' ') }
+        // "DHF" → "dengue haemorrhagic fever", and the other way round when the full name is asked
+        val lq = " " + q.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ") + " "
+        val ab = ts.flatMap { learned[it].orEmpty() } + learned.entries.filter { (_, fs) -> fs.any { lq.contains(" $it ") } }.map { it.key }
+        return (q + " " + extra.joinToString(" ") + " " + ab.joinToString(" ")).trim().replace(Regex("\\s+"), " ")
     }
 
     fun lev(a: String, b: String): Int {

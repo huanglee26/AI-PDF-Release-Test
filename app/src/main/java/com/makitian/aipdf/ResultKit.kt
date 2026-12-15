@@ -89,6 +89,26 @@ object ResultKit {
         }
     }.trim()
 
+    /**
+     * The question and the passages, packed for an online AI (Claude, ChatGPT, Gemini): numbered, with book and page, and an instruction
+     * to answer only from them and cite them. At most about [maxChars] characters (the best passages first).
+     */
+    fun forAi(question: String, groups: List<Group>, unit: (String) -> String, maxChars: Int = 24_000): String {
+        val ps = groups.flatMap { g -> g.passages.map { g to it } }.sortedBy { it.second.rank }
+        val sb = StringBuilder()
+        sb.append("Answer my question using ONLY the passages below, which come from my own books. Cite the passages you use like [2]. ")
+            .append("If they don't answer it, say what is missing instead of guessing. Keep doses and numbers exactly as written.\n\n")
+            .append("Question: ").append(question.trim()).append("\n\nPassages:\n")
+        var n = 0
+        for ((g, p) in ps) {
+            val (section, body) = AiText.splitLabel(p.text)
+            val head = "\n[${n + 1}] ${g.book}, ${unit(g.kind)} ${p.page}" + (section?.let { " ($it)" } ?: "") + "\n"
+            if (sb.length + head.length + body.length > maxChars && n > 0) break
+            sb.append(head).append(body.trim().take(maxChars)).append('\n'); n++
+        }
+        return sb.toString().trim()
+    }
+
     const val HEADER = "🔎 **Search results** (no AI model loaded: the best lines from your books)"
 
     /** A message that holds search results (so the app shows them as results). */

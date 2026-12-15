@@ -143,7 +143,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
 
     init {
         PDFBoxResourceLoader.init(app)
-        viewModelScope.launch(Dispatchers.IO) { books = db.books() }
+        viewModelScope.launch(Dispatchers.IO) { books = db.books(); db.loadLearned() }
         // the AI model loads a moment after the app opens, so the first screen appears smoothly
         modelPath?.let { if (File(it).exists()) loadModel(it, delayMs = 1500) }
         refreshDownloaded()
@@ -164,7 +164,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                 if (localRun || System.currentTimeMillis() - startedAt < 12_000) continue
                 val (b, s) = Lib.readStatus(app) ?: (false to "")
                 // also when the reader finished before the app looked (quick syncs): don't leave "Getting ready…" showing
-                if (b || wasBusy || (busy && !b)) { books = db.books(); status = s.ifBlank { "Library up to date" }.let { if (!b && it == "Getting ready…") "Library up to date" else it } }
+                if (b || wasBusy || (busy && !b)) { books = db.books(); if (!b) db.loadLearned(); status = s.ifBlank { "Library up to date" }.let { if (!b && it == "Getting ready…") "Library up to date" else it } }
                 busy = b; wasBusy = b
             }
         }
@@ -709,6 +709,8 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
     var rerankOn by mutableStateOf(prefs.getBoolean("rerank", true)); private set
     var rerankInfo by mutableStateOf(""); private set
     private val rerankDir get() = File(app.filesDir, "rerank")
+    /** The sharper-search model is downloaded (offered in search results without an AI model). */
+    val sharperReady get() = Reranker.present(rerankDir)
     fun changeRerank(on: Boolean) {
         rerankOn = on; prefs.edit().putBoolean("rerank", on).apply()
         if (on) prepareRerank(force = true) else rerankInfo = "Off: sources are picked by words and meaning only."

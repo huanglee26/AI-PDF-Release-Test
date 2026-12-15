@@ -483,7 +483,10 @@ fun Messages(vm: MainVM, modifier: Modifier, onSource: (Hit, List<String>) -> Un
                     val also = remember(q) { (Db.terms(Db.expand(q)) - Db.terms(q).toSet()).filter { it.length >= 3 } }
                     var calcOpen by remember { mutableStateOf(false) }
                     SearchResultsView(q, m.terms, ins, Formats::unit, also, onOpen = { r -> m.sources.getOrNull(r.rank)?.let { onSource(it, m.terms) } },
-                        onSearch = { w -> vm.ask(w) }, onCalc = if (vm.calcOn && Calc.weight(q) != null) ({ calcOpen = true }) else null)
+                        onSearch = { w -> vm.ask(w) }, onCalc = if (vm.calcOn && Calc.weight(q) != null) ({ calcOpen = true }) else null,
+                        onSharper = if (!vm.sharperReady) ({ vm.changeRerank(true) }) else null,
+                        onShare = { t -> runCatching { ctx.startActivity(android.content.Intent.createChooser(android.content.Intent(android.content.Intent.ACTION_SEND)
+                            .setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, t), "Send to an online AI")) } })
                     if (calcOpen) CalculatorsDialog(onDismiss = { calcOpen = false })
                 } else if (m.text.isNotEmpty()) {
                     if (notFound) OutlinedCard(colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),

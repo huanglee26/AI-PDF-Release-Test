@@ -116,6 +116,14 @@ object PdfTables {
         return ws.count { it.length <= 2 && it.lowercase() !in SHORT_WORDS }.toDouble() / ws.size > 1.0 / 6
     }
 
+    /** Worth looking for a table on this page (several short lines with numbers, or many very short lines): a quick check while reading books. */
+    fun likely(text: String): Boolean {
+        val ls = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val numbered = ls.count { l -> l.length < 140 && NUM.findAll(l).count() >= 2 }
+        return numbered >= 3 || ls.count { it.length <= 25 } >= 12
+    }
+    private val NUM = Regex("\\d+(?:[.,]\\d+)?")
+
     /** A cell's words as a pattern that allows any spaces or line breaks between them. */
     private fun loose(s: String) = Regex(s.trim().split(Regex("\\s+")).joinToString("\\s*") { Regex.escape(it) })
 

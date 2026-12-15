@@ -85,7 +85,7 @@ data class ReadReq(val book: Book, val page: Int?, val terms: List<String>, val 
 /** All app data and actions. */
 class AppState(private val scope: CoroutineScope) {
     private val prefs = Preferences.userRoot().node("ai-pdf")
-    private val store = Store(File(APP_DIR, "library.db")).also { it.ensureTables() }
+    private val store = Store(File(APP_DIR, "library.db")).also { it.ensureTables(); it.loadLearned() }
     private val indexer = Indexer(store)
     private val modelDir = File(APP_DIR, "models")
     @Volatile private var ai: Ai? = null
@@ -303,6 +303,8 @@ class AppState(private val scope: CoroutineScope) {
     var rerankOn by mutableStateOf(prefs.getBoolean("rerank", true)); private set
     var rerankInfo by mutableStateOf(""); private set
     private val rerankDir get() = File(APP_DIR, "rerank")
+    /** The sharper-search model is downloaded (offered in search results without an AI model). */
+    val sharperReady get() = Reranker.present(rerankDir)
     fun changeRerank(on: Boolean) {
         rerankOn = on; prefs.putBoolean("rerank", on)
         if (on) scope.launch(background) { prepareRerank() } else rerankInfo = "Off: sources are picked by words and meaning only."
@@ -481,7 +483,7 @@ class AppState(private val scope: CoroutineScope) {
             }
             catch (e: Indexer.Stopped) { status = "Stopped" }
             catch (e: Throwable) { status = "Sync error: ${e.message}" }
-            finally { runCatching { books = store.books() }; busy = false }
+            finally { runCatching { books = store.books(); store.loadLearned() }; busy = false }
         }
     }
 
@@ -1281,7 +1283,9 @@ fun AskScreen(s: AppState, open: (Hit, List<String>) -> Unit) {
                             val also = remember(q) { (TextUtil.terms(TextUtil.expand(q)) - TextUtil.terms(q).toSet()).filter { it.length >= 3 } }
                             var calcOpen by remember { mutableStateOf(false) }
                             SearchResultsView(q, m.terms, ins, Formats::unit, also, onOpen = { r -> m.sources.getOrNull(r.rank)?.let { open(it, m.terms) } },
-                                onSearch = { w -> s.ask(w) }, onCalc = if (s.calcOn && Calc.weight(q) != null) ({ calcOpen = true }) else null)
+                                onSearch = { w -> s.ask(w) }, onCalc = if (s.calcOn && Calc.weight(q) != null) ({ calcOpen = true }) else null,
+                                onSharper = if (!s.sharperReady) ({ s.changeRerank(true) }) else null,
+                                onShare = { t -> pickSave("Search results for an AI.md")?.let { f -> runCatching { f.writeText(t) } } })
                             if (calcOpen) CalculatorsDialog { calcOpen = false }
                         } else if (m.text.isNotEmpty()) {
                             if (notFound) OutlinedCard(colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),

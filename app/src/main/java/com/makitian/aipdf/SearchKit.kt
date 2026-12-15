@@ -377,3 +377,62 @@ object SearchKit {
         val f = l.split('\t'); if (f.size < 3) null else f[2].trim().toIntOrNull()?.let { Probe(f[0], listOf(f[1] to it)) }
     }
 }
+
+/**
+ * What the app learns from your books while reading them, with no AI: abbreviations spelled out in the text
+ * ("dengue haemorrhagic fever (DHF)"), and the entries of a book's own index ("Dengue, 45–48, 112").
+ */
+object Learn {
+    private val SMALL = setOf("of", "and", "the", "in", "for", "to", "with", "on", "a", "an", "by", "or", "&")
+    private val ABBR = Regex("\\(([A-Z][A-Za-z0-9]{1,7})s?\\)")
+
+    /** "full name (ABBR)" pairs, both lower-case: the abbreviation's capitals are the first letters of the words before it. */
+    fun abbreviations(text: String): List<Pair<String, String>> = ABBR.findAll(text).mapNotNull { m ->
+        val abbr = m.groupValues[1]
+        val caps = abbr.filter { it.isUpperCase() || it.isDigit() }.lowercase()
+        if (caps.length < 2 || abbr.count { it.isUpperCase() } < 2) return@mapNotNull null
+        val words = Regex("[\\p{L}][\\p{L}'-]*|&").findAll(text.substring(maxOf(0, m.range.first - 160), m.range.first)).map { it.value }.toList()
+        // walk back over the words, matching the capitals from the last one
+        var i = caps.length - 1; var k = words.size - 1; var start = -1
+        while (k >= 0 && i >= 0) {
+            val w = words[k].lowercase()
+            when {
+                w.first() == caps[i] -> { i--; start = k
+                    // "haemorrhagic" may give two letters of "DHF"? no: one word, one letter (hyphenated words may give more)
+                    w.split('-').drop(1).reversed().forEach { part -> if (i >= 0 && part.firstOrNull() == caps[i]) i-- } }
+                w in SMALL && start >= 0 -> {}
+                else -> return@mapNotNull null
+            }
+            k--
+        }
+        if (i >= 0 || start < 0) return@mapNotNull null
+        val full = words.subList(start, words.size).joinToString(" ").lowercase()
+        if (full.length < 6 || full.split(' ').size < 2) null else abbr.lowercase() to full
+    }.distinct().toList()
+
+    private val ENTRY = Regex("^\\s*([\\p{L}][^\\d\\n]{1,70}?)[,:]?\\s+((?:\\d{1,4}(?:\\s*[–-]\\s*\\d{1,4})?[a-z]?(?:\\s*,\\s*|\\s*$))+)")
+
+    /** A page of a book's own index: most lines are "term, 12, 45–47". */
+    fun isIndexPage(text: String): Boolean {
+        val ls = text.lines().map { it.trim() }.filter { it.length >= 3 }
+        return ls.size >= 12 && ls.count { ENTRY.containsMatchIn(it) } >= ls.size * 0.45
+    }
+
+    /** The entries of an index page: term (lower-case) → its pages. */
+    fun indexEntries(text: String): List<Pair<String, List<Int>>> = text.lines().mapNotNull { l ->
+        val m = ENTRY.find(l) ?: return@mapNotNull null
+        val term = m.groupValues[1].trim(' ', ',', ':', '.').lowercase()
+        if (term.length < 3 || term.count { it.isLetter() } < 3) return@mapNotNull null
+        val pages = Regex("(\\d{1,4})(?:\\s*[–-]\\s*(\\d{1,4}))?").findAll(m.groupValues[2]).flatMap { p ->
+            val a = p.groupValues[1].toInt(); val b = p.groupValues[2].toIntOrNull()?.let { if (it < a) (a.toString().dropLast(it.toString().length) + it).toIntOrNull() ?: a else it } ?: a
+            (a..minOf(b, a + 5)).asSequence()
+        }.distinct().take(12).toList()
+        if (pages.isEmpty()) null else term to pages
+    }
+
+    /** Index terms that fit a question: every word of the term is in the question (term "dengue fever" for "dengue fever fluids"). */
+    fun fits(term: String, questionWords: Set<String>): Boolean {
+        val ws = Regex("[\\p{L}]{3,}").findAll(term).map { it.value }.filter { it !in SMALL }.toList()
+        return ws.isNotEmpty() && ws.all { w -> questionWords.any { q -> q.startsWith(w.take(maxOf(4, w.length - 2))) || w.startsWith(q.take(maxOf(4, q.length - 2))) } }
+    }
+}

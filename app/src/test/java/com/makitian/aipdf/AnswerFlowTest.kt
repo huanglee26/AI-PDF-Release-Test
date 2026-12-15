@@ -423,6 +423,19 @@ class AnswerFlowTest {
         check("table row", amox[0].lines.first().table && amox[0].lines.first().text == "Amoxicillin | 40 mg/kg/dose | 2 g per dose" && amox[0].hasTable, amox[0].lines.map { it.text }.toString())
         check("bold", ResultKit.bold("Give Ringer's lactate 10 mL/kg over 1 hour", listOf("ringer")) == "Give **Ringer**'s lactate **10 mL/kg** over **1 hour**",
             ResultKit.bold("Give Ringer's lactate 10 mL/kg over 1 hour", listOf("ringer")))
+        check("table likely", PdfTables.likely("Drug Dose Max\nAmoxicillin 40 mg 2 g\nParacetamol 15 mg 60 mg\nIbuprofen 10 mg 40 mg") && !PdfTables.likely("Dengue is a viral infection. It is spread by mosquitoes in 2 or 3 days."))
+        check("abbreviations", Learn.abbreviations("Severe dengue includes dengue haemorrhagic fever (DHF) and dengue shock syndrome (DSS). See the WHO (2009).")
+            .let { it.contains("dhf" to "dengue haemorrhagic fever") && it.contains("dss" to "dengue shock syndrome") && it.size == 2 },
+            Learn.abbreviations("Severe dengue includes dengue haemorrhagic fever (DHF) and dengue shock syndrome (DSS). See the WHO (2009).").toString())
+        check("abbreviation with small words", Learn.abbreviations("chronic obstructive pulmonary disease (COPD) and the Ministry of Health (MOH)").contains("moh" to "ministry of health"))
+        val idx = (listOf("INDEX", "Abdominal pain, 12, 45–47", "Amoxicillin, 210", "Anaemia, 88-90, 301") + (1..12).map { "Topic ${"abcdefghijkl"[it - 1]}, ${it * 3}" }).joinToString("\n")
+        check("index page", Learn.isIndexPage(idx) && !Learn.isIndexPage("Dengue is a viral infection.\nGive fluids 10 mL/kg."))
+        check("index entries", Learn.indexEntries(idx).let { e -> e.contains("abdominal pain" to listOf(12, 45, 46, 47)) && e.contains("anaemia" to listOf(88, 89, 90, 301)) },
+            Learn.indexEntries(idx).take(4).toString())
+        check("index fits", Learn.fits("abdominal pain", setOf("abdominal", "pain", "child")) && !Learn.fits("abdominal pain", setOf("chest", "pain")))
+        val pack = ResultKit.forAi("dengue fluids?", g, { "p." })
+        check("pack for an online AI", pack.contains("Question: dengue fluids?") && pack.contains("[1] WHO Pocket Book, p. 45 (Dengue › Management)") &&
+            pack.contains("[2] Pharmacology Pocket, p. 2") && pack.contains("[3] WHO Pocket Book, p. 44") && pack.contains("ONLY the passages"), pack)
         val md = ResultKit.markdown(g, listOf("dengue"), { "p." })
         check("markdown", ResultKit.isResults(md) && md.contains("📘 **WHO Pocket Book** · 2 matches") && md.contains("(p. 45)"), md)
     }

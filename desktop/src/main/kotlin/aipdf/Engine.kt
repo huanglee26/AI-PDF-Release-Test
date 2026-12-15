@@ -14,6 +14,8 @@ class Indexer(private val store: Store) {
         val found = root.walkTopDown().onEnter { !stop() }.filter { it.isFile && Formats.kindOf(it.name) != null }.toList()
         if (stop()) throw Stopped
         store.removeMissing(found.map { it.path }.toSet())
+        // once: learn abbreviations and index entries from books read before (from the text already kept)
+        runCatching { progress("Learning abbreviations from your books…"); store.learnAll(stop) }
         // small books first, so new books are ready quickly
         found.sortedBy { it.length() }.forEachIndexed { i, f ->
             if (stop()) throw Stopped
@@ -33,7 +35,10 @@ class Indexer(private val store: Store) {
                             if (stop()) throw Stopped
                             val end = minOf(n, p + 49)
                             st.startPage = p; st.endPage = end
-                            val pages = TextUtil.stripRepeats(st.getText(doc).split(MARK))
+                            val pages = TextUtil.stripRepeats(st.getText(doc).split(MARK)).toMutableList()
+                            // tables written row by row ("Amoxicillin | 40 mg/kg/dose | 2 g per dose"), so a search lands on the exact row
+                            for (k in pages.indices) if (p + k <= end && PdfTables.likely(pages[k]))
+                                runCatching { PdfTables.rebuild(pages[k], Formats.glyphs(doc, p + k)) }.getOrNull()?.let { pages[k] = it }
                             store.addPages(id, (0..(end - p)).map { k -> (p + k) to TextUtil.chunk(pages.getOrElse(k) { "" }) })
                             progress("$label — page $end/$n")
                             p = end + 1

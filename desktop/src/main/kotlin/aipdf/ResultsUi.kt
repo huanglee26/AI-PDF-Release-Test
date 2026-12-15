@@ -39,7 +39,8 @@ fun boldTerms(text: String, terms: List<String>): AnnotatedString = buildAnnotat
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SearchResultsView(question: String, terms: List<String>, ins: List<ResultKit.In>, unit: (String) -> String, alsoSearched: List<String>,
-                      onOpen: (ResultKit.In) -> Unit, onSearch: (String) -> Unit, onCalc: (() -> Unit)? = null) {
+                      onOpen: (ResultKit.In) -> Unit, onSearch: (String) -> Unit, onCalc: (() -> Unit)? = null, onSharper: (() -> Unit)? = null,
+                      onShare: ((String) -> Unit)? = null) {
     val groups = remember(ins, question) { ResultKit.group(question, terms, ins) }
     var folder by remember { mutableStateOf<String?>(null) }
     var bookIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
@@ -72,7 +73,28 @@ fun SearchResultsView(question: String, terms: List<String>, ins: List<ResultKit
         if (ins.size > 3) OutlinedTextField(within, { within = it }, Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("Search within results (e.g. max, mg/kg)") },
             textStyle = MaterialTheme.typography.bodyMedium)
         if (onCalc != null) OutlinedButton(onCalc) { Text("🧮 Work it out with a calculator") }
+        if (onSharper != null) {
+            var asked by remember { mutableStateOf(false) }
+            if (!asked) Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
+                Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Better order of results: get the sharper-search model (23 MB, no AI needed, works offline).", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                    TextButton({ asked = true; onSharper() }) { Text("Get it") }
+                }
+            }
+        }
         if (shown.isEmpty()) Text("Nothing matches these filters.", style = MaterialTheme.typography.bodySmall, color = muted)
+        // the question and these passages, ready to paste into Claude, ChatGPT or Gemini (what the filters show)
+        if (shown.isNotEmpty()) {
+            val clip = androidx.compose.ui.platform.LocalClipboardManager.current
+            var copied by remember { mutableStateOf(false) }
+            val pack = { ResultKit.forAi(question, shown, unit) }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("🤖 For an online AI:", style = MaterialTheme.typography.labelLarge)
+                TextButton({ clip.setText(AnnotatedString(pack())); copied = true }) { Text(if (copied) "Copied ✓" else "Copy") }
+                if (onShare != null) TextButton({ onShare(pack()) }) { Text("Share") }
+            }
+            if (copied) Text("Paste it into Claude, ChatGPT or Gemini: about ${AiText.size(AiText.tokens(pack()))}.", style = MaterialTheme.typography.bodySmall, color = muted)
+        }
         (if (showAll) shown else shown.take(5)).forEach { g -> BookCard(g, terms, unit, w, onOpen) }
         if (!showAll && shown.size > 5) TextButton({ showAll = true }) { Text("More books (${shown.size - 5})") }
         if (alsoSearched.isNotEmpty()) {
