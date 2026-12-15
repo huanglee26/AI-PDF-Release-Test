@@ -54,9 +54,19 @@ private val GUIDE = listOf(
     "Calculators and algorithms" to listOf(
         "Tap 🧮 Calculators above the question box: BMI, eGFR, doses by weight, fluids, GCS, CURB-65 and more, with what the result means.",
         "Questions with values (\"maintenance fluid for 37 kg\") get the app's own sum at the top of the answer.",
-        "New: osmolality, free water and sodium change per litre, MAP, QTc, A–a gradient, CHA₂DS₂-VASc, Centor, APGAR, Child-Pugh and MELD.",
+        "Also: Winter's formula, delta ratio, FENa, FEUrea, osmolal gap, ideal body weight, ANC, reticulocyte index, LDL, pack-years, steroid equivalents, " +
+            "qSOFA, Wells (PE and DVT), HAS-BLED, Alvarado, Bishop, child weight and tube size by age, Light's criteria, PHQ-9 and GAD-7.",
         "When an answer is an algorithm, tap Steps under it to follow it one question at a time, with Yes and No.",
         "Don't need them? Settings → Calculators turns off the 🧮 button and the app's sums."),
+    "Without an AI model" to listOf(
+        "Search still works: results come grouped by book, with the best lines in bullets, doses in bold and tables as small tables.",
+        "Narrow them with the chips: folder, book, type, or only matches from tables. Type in \"Search within results\" to find a word.",
+        "Tap 🤖 For an online AI → Copy, and paste it into Claude, ChatGPT or Gemini: it answers from your own pages and cites them.",
+        "The app learns your books' abbreviations (\"DHF\") and uses each book's own index to find the right pages."),
+    "Export, split and rename" to listOf(
+        "In a book, tap ⋮ → Export: pages, a chapter, or the whole book split into equal parts (for example 100 pages each).",
+        "The file name starts as a short title; tap ✨ Suggest for another. Rename a book itself by pressing and holding it in the Library.",
+        "⋮ → Export text for an online AI saves the book's text as a small .md file, every page labelled, to upload instead of the PDF."),
     "Phone warm or slow?" to listOf(
         "Qwen gets doses right but needs a lot of memory. Settings → Qwen light mode (on by default) makes it lighter: one AI pass, fewer pages, shorter answers when the phone is warm.",
         "Settings → Free up memory lets go of the AI model; it loads again with your next question. Release the AI model when not in use does this by itself.",
