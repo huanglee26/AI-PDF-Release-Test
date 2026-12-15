@@ -667,7 +667,8 @@ class AppState(private val scope: CoroutineScope) {
         val prevQ = msgs.lastOrNull { it.user }?.text
         // the question before, itself joined to the one before it when it was a short follow-up (for "the weight is 70kg")
         val prevCase = msgs.filter { it.user }.map { it.text }.takeLast(2).let { if (it.size == 2) AnswerKit.followUp(it[1], it[0]) else it.lastOrNull() }
-        val prevA = msgs.lastOrNull { !it.user }?.text?.takeIf { ai != null && it.isNotBlank() }
+        // (search results without an AI model aren't an answer to build on)
+        val prevA = msgs.lastOrNull { !it.user }?.text?.takeIf { ai != null && it.isNotBlank() && !ResultKit.isResults(it) }
         // "quiz me on …", "make flashcards on …", or the Quiz / Flashcards answer styles: make a study deck
         if (!compare && (st == "quiz" || st == "cards" || StudyMaker.isRequest(question))) {
             val base = StudyMaker.fromQuestion(question, studyMax)

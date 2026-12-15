@@ -436,6 +436,7 @@ class AnswerFlowTest {
         val pack = ResultKit.forAi("dengue fluids?", g, { "p." })
         check("pack for an online AI", pack.contains("Question: dengue fluids?") && pack.contains("[1] WHO Pocket Book, p. 45 (Dengue › Management)") &&
             pack.contains("[2] Pharmacology Pocket, p. 2") && pack.contains("[3] WHO Pocket Book, p. 44") && pack.contains("ONLY the passages"), pack)
+        check("text for the AI engine", AnswerKit.forEngine("📘 Dose of 𝑥 is 5 mg ⚠️ ok") == " Dose of x is 5 mg ⚠️ ok", AnswerKit.forEngine("📘 Dose of 𝑥 is 5 mg ⚠️ ok"))
         val md = ResultKit.markdown(g, listOf("dengue"), { "p." })
         check("markdown", ResultKit.isResults(md) && md.contains("📘 **WHO Pocket Book** · 2 matches") && md.contains("(p. 45)"), md)
     }

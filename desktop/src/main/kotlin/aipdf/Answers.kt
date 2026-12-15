@@ -237,6 +237,29 @@ Rules:
     }
 
     /** Books for children (shown as PEDIATRIC so their doses aren't mistaken for adult ones). */
+    /**
+     * Text the AI engine can take: characters outside the basic set (emoji such as 📘, math letters such as 𝑥) make the
+     * engine close the app, so they are left out (a math letter becomes its plain letter when it has one).
+     */
+    fun forEngine(s: String): String {
+        if (s.none { it.isSurrogate() || it == '\u0000' }) return s
+        val sb = StringBuilder(s.length)
+        var i = 0
+        while (i < s.length) {
+            val c = s[i]
+            if (Character.isHighSurrogate(c) && i + 1 < s.length && Character.isLowSurrogate(s[i + 1])) {
+                val cp = Character.toCodePoint(c, s[i + 1])
+                // 𝐀–𝟿 (math bold, italic…): the plain letter or digit
+                val plain = java.text.Normalizer.normalize(String(Character.toChars(cp)), java.text.Normalizer.Form.NFKC)
+                if (plain.length == 1 && !plain[0].isSurrogate()) sb.append(plain)
+                i += 2; continue
+            }
+            if (!c.isSurrogate() && c != '\u0000') sb.append(c)
+            i++
+        }
+        return sb.toString()
+    }
+
     fun pediatric(name: String) = Regex("(?i)p(a)?ediatric|\\bpedia\\b|nelson|neonat|child").containsMatchIn(name)
 
     fun keywordsPrompt(q: String) = "List up to 8 search keywords, including synonyms, abbreviations and technical terms a textbook would use, " +

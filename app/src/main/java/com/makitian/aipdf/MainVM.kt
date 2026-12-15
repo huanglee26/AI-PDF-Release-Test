@@ -910,7 +910,8 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
         val prevQ = msgs.lastOrNull { it.user }?.text
         // the question before, itself joined to the one before it when it was a short follow-up (for "the weight is 70kg")
         val prevCase = msgs.filter { it.user }.map { it.text }.takeLast(2).let { if (it.size == 2) AnswerKit.followUp(it[1], it[0]) else it.lastOrNull() }
-        val prevA = msgs.lastOrNull { !it.user }?.text?.takeIf { llm.ready && it.isNotBlank() }
+        // (search results without an AI model aren't an answer to build on)
+        val prevA = msgs.lastOrNull { !it.user }?.text?.takeIf { llm.ready && it.isNotBlank() && !ResultKit.isResults(it) }
         if (!compare && (st == "quiz" || st == "cards" || StudyMaker.isRequest(question))) {
             val base = StudyMaker.fromQuestion(question, studyMax)
             val r = when (st) {
