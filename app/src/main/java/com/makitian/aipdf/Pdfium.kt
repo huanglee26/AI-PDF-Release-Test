@@ -16,6 +16,7 @@ object Pdfium {
     @JvmStatic private external fun nOpen(fd: Int): Long
     @JvmStatic private external fun nClose(doc: Long)
     @JvmStatic private external fun nCount(doc: Long): Int
+    @JvmStatic private external fun nMeta(doc: Long, tag: String): String?
     @JvmStatic private external fun nText(doc: Long, index: Int): String?
     @JvmStatic private external fun nOutline(doc: Long): String?
     @JvmStatic private external fun nExport(doc: Long, range: String?, outFd: Int): Boolean
@@ -46,6 +47,9 @@ object Pdfium {
             check(h != 0L) { "PDFium couldn't open this PDF" }
         }
         val pages: Int = nCount(h)
+
+        /** The title stored in the file ("" if none). */
+        fun title(): String = runCatching { nMeta(h, "Title") ?: "" }.getOrDefault("").trim()
 
         /** Page text (index from 0), two-column pages read column by column. */
         fun text(index: Int): String = (nText(h, index) ?: "")

@@ -25,7 +25,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.combinedClickable
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -56,7 +58,8 @@ object Covers {
 @Composable
 fun LibraryScreen(vm: MainVM, modifier: Modifier, open: (Book) -> Unit) {
     var q by remember { mutableStateOf("") }
-    val list = vm.books.filter { (vm.category == null || it.category == vm.category) && it.name.contains(q, true) }
+    var renaming by remember { mutableStateOf<Book?>(null) }
+    val list = vm.books.filter { (vm.category == null || it.category == vm.category) && (it.name.contains(q, true) || it.file.contains(q, true)) }
     Column(modifier.fillMaxSize()) {
         OutlinedTextField(q, { q = it }, Modifier.fillMaxWidth().padding(12.dp, 8.dp), placeholder = { Text("Find a book") },
             leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true, shape = RoundedCornerShape(24.dp))
@@ -66,16 +69,40 @@ fun LibraryScreen(vm: MainVM, modifier: Modifier, open: (Book) -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         LazyVerticalGrid(GridCells.Adaptive(108.dp), contentPadding = PaddingValues(12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            items(list, key = { it.id }) { b -> BookTile(b) { open(b) } }
+            items(list, key = { it.id }) { b -> BookTile(b, onLongClick = { renaming = b }) { open(b) } }
         }
     }
+    renaming?.let { b -> RenameBookDialog(vm, b) { renaming = null } }
+}
+
+/** Your own name for a book, with a suggested short title (the file keeps its name). */
+@Composable
+fun RenameBookDialog(vm: MainVM, b: Book, onDismiss: () -> Unit) {
+    var name by remember { mutableStateOf(b.name) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("Rename book") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Name in AI-PDF") }, maxLines = 3)
+                TextButton({ busy = true; scope.launch { name = vm.suggestTitle(b, useAi = true); busy = false } }, enabled = !busy,
+                    contentPadding = PaddingValues(0.dp)) { Text(if (busy) "Suggesting…" else "✨ Suggest a short title") }
+                Text("File: ${b.file}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                Text("Only the name shown in the app changes; the file isn't renamed. Clear the box to use the file name again.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        confirmButton = { TextButton({ vm.renameBook(b, name); onDismiss() }) { Text("Save") } },
+        dismissButton = { TextButton(onDismiss) { Text("Cancel") } })
 }
 
 @Composable
-fun BookTile(b: Book, onClick: () -> Unit) {
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+fun BookTile(b: Book, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
     val ctx = LocalContext.current
     val cover by produceState<Bitmap?>(null, b.id, b.uri) { value = withContext(Dispatchers.IO) { Covers.get(ctx, b) } }
-    Column(Modifier.clickable(onClick = onClick)) {
+    // press and hold: rename
+    Column(Modifier.combinedClickable(onLongClick = onLongClick, onClick = onClick)) {
         Card(Modifier.fillMaxWidth().aspectRatio(0.7f), elevation = CardDefaults.cardElevation(4.dp)) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 cover?.let { Image(it.asImageBitmap(), b.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }

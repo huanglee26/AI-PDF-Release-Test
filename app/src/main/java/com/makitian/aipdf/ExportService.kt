@@ -51,10 +51,13 @@ class ExportService : Service() {
         if (runCatching { startFg("Getting ready…") }.isFailure) { stopSelf(); return START_NOT_STICKY }
         if (intent == null || busy) { if (!busy) stopSelf(); return START_NOT_STICKY }
         val src = Uri.parse(intent.getStringExtra("src")); val dest = intent.data!!
-        out = dest
+        // (a folder chosen for parts is never deleted on cancel: only the part being written)
+        out = if (intent.hasExtra("parts")) null else dest
         val bookId = intent.getLongExtra("book", -1); name = intent.getStringExtra("name") ?: "PDF"
         val pages = intent.getIntArrayExtra("pages")?.toList()
         val notes = intent.getBooleanExtra("notes", true)
+        // split into equal parts: [dest] is a folder; each part is its own PDF in it
+        val parts = intent.getIntArrayExtra("parts")?.toList()?.chunked(2)?.mapNotNull { if (it.size == 2) it[0]..it[1] else null }
         busy = true
         val wake = (getSystemService(POWER_SERVICE) as PowerManager)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "aipdf:export").apply { acquire(60 * 60 * 1000L) }
@@ -72,28 +75,47 @@ class ExportService : Service() {
                     if (phase.startsWith("Opening") && s > 60) {
                         val why = "This PDF is damaged and too slow to open for export on this phone."
                         status("failed", "Couldn't save the PDF", why, null); show("Couldn't save the PDF", why, false, null)
-                        runCatching { android.provider.DocumentsContract.deleteDocument(contentResolver, dest) }
+                        out?.let { o -> runCatching { android.provider.DocumentsContract.deleteDocument(contentResolver, o) } }
                         android.os.Process.killProcess(android.os.Process.myPid())
                     }
                     delay(2000)
                 }
             }
             CrashLog.crumb("exporting \"$name\"")
+            var saved = 0
             val result = runCatching {
                 val annots = if (notes && bookId >= 0) Db(this@ExportService).annots(bookId) else emptyList()
-                if (!exportWithPdfium(src, dest, pages, annots) { phase = it })
-                    PdfTools.export(this@ExportService, src, dest, pages, annots) { phase = it }
+                if (parts == null) {
+                    if (!exportWithPdfium(src, dest, pages, annots) { phase = it })
+                        PdfTools.export(this@ExportService, src, dest, pages, annots) { phase = it }
+                } else {
+                    val folder = android.provider.DocumentsContract.buildDocumentUriUsingTree(dest, android.provider.DocumentsContract.getTreeDocumentId(dest))
+                    for ((k, r) in parts.withIndex()) {
+                        val tag = "Part ${k + 1} of ${parts.size} (p. ${r.first}–${r.last})"
+                        phase = "$tag: getting ready…"
+                        val file = android.provider.DocumentsContract.createDocument(contentResolver, folder, "application/pdf", TitleKit.partName(name, r))
+                            ?: error("Couldn't make a file in that folder")
+                        out = file
+                        val pg = r.toList()
+                        if (!exportWithPdfium(src, file, pg, annots) { phase = "$tag: $it" })
+                            PdfTools.export(this@ExportService, src, file, pg, annots) { phase = "$tag: $it" }
+                        saved++
+                    }
+                }
             }
             ticker.cancel(); CrashLog.crumb(null)
             val e = result.exceptionOrNull()
             val n = pages?.size
             val (t, d) = when {
+                e == null && parts != null -> "${parts.size} PDFs saved" to "$name, in parts of ${parts.first().count()} pages, is in the folder you chose."
+                e != null && saved > 0 -> "Saved $saved of ${parts?.size} parts" to "Part ${saved + 1} failed: ${e.message ?: e.javaClass.simpleName}. Try smaller parts."
                 e == null -> "PDF saved" to "$name${if (n != null) " · $n pages" else ""} is in the folder you chose."
                 e is OutOfMemoryError -> "Couldn't save the PDF" to "Too large to export in one go on this phone. Try fewer pages (for example 300 at a time)."
                 else -> "Couldn't save the PDF" to "${e.javaClass.simpleName}: ${e.message ?: "unknown error"}. Try fewer pages."
             }
-            status(if (e == null) "done" else "failed", t, d, if (e == null) dest else null)
-            show(t, d, false, if (e == null) dest else null)
+            val opened = if (e == null && parts == null) dest else null
+            status(if (e == null) "done" else "failed", t, d, opened)
+            show(t, d, false, opened)
             runCatching { wake.release() }
             busy = false
             stopForeground(STOP_FOREGROUND_DETACH); stopSelf()

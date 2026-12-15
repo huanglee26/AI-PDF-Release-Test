@@ -323,6 +323,85 @@ class AnswerFlowTest {
         check("every calculator waits for its values", Calc.CALCULATORS.all { c -> runCatching { c.run(emptyMap()) }.getOrNull()?.isEmpty() == true })
     }
 
+    @Test fun twentyMoreCalculators() {
+        fun run(name: String, v: Map<String, String>) = Calc.shown(Calc.CALCULATORS.first { it.name == name }.run(v))
+        fun yes(vararg k: String) = k.associateWith { "Yes" }
+        fun all(name: String, yes: Set<String>) = Calc.CALCULATORS.first { it.name == name }.fields.associate { it.key to if (it.key in yes) "Yes" else "No" }
+        val r = mapOf(
+            "winter" to run("Winter's formula", mapOf("b" to "12", "c" to "35")),
+            "delta" to run("Delta ratio", mapOf("na" to "140", "cl" to "100", "hco3" to "10")),
+            "fena" to run("FENa", mapOf("un" to "40", "pn" to "140", "uc" to "20", "pc" to "2")),
+            "feurea" to run("FEUrea", mapOf("uu" to "300", "pu" to "60", "uc" to "100", "pc" to "2")),
+            "gap" to run("Osmolal gap", mapOf("m" to "320", "na" to "140", "g" to "90", "u" to "14", "unit" to "mg/dL (BUN)")),
+            "ibw" to run("Ideal and adjusted body weight", mapOf("h" to "170", "sex" to "Male", "w" to "100")),
+            "anc" to run("Absolute neutrophil count", mapOf("w" to "4", "s" to "20", "b" to "5")),
+            "retic" to run("Reticulocyte index", mapOf("r" to "6", "h" to "30")),
+            "ldl" to run("LDL cholesterol (Friedewald)", mapOf("tc" to "200", "hdl" to "50", "tg" to "150", "u" to "mg/dL")),
+            "ldlbad" to run("LDL cholesterol (Friedewald)", mapOf("tc" to "200", "hdl" to "50", "tg" to "500", "u" to "mg/dL")),
+            "pack" to run("Pack-years", mapOf("c" to "20", "y" to "30")),
+            "steroid" to run("Steroid equivalents", mapOf("d" to "Prednisone", "mg" to "40")),
+            "qsofa" to run("qSOFA", mapOf("rr" to "Yes", "m" to "No", "s" to "Yes")),
+            "pe" to run("Wells (PE)", all("Wells (PE)", setOf("dvt", "hr"))),
+            "dvt" to run("Wells (DVT)", all("Wells (DVT)", setOf("ca", "sw", "ot"))),
+            "hasbled" to run("HAS-BLED", all("HAS-BLED", setOf("h", "e", "d"))),
+            "alvarado" to run("Alvarado", all("Alvarado", setOf("mg", "rt", "wb", "tp"))),
+            "bishop" to run("Bishop score", mapOf("d" to "3–4 cm", "e" to "60–70%", "s" to "−1 or 0", "c" to "Soft", "p" to "Mid")),
+            "child" to run("Child by age", mapOf("a" to "4", "u" to "years")),
+            "baby" to run("Child by age", mapOf("a" to "6", "u" to "months")),
+            "lights" to run("Light's criteria", mapOf("pp" to "4", "sp" to "7", "pl" to "100", "sl" to "200")),
+            "phq" to run("PHQ-9", (0..8).associate { "q$it" to if (it == 8) "1 Several days" else "2 More than half the days" }),
+            "gad" to run("GAD-7", (0..6).associate { "q$it" to "1 Several days" }),
+        )
+        fun has(k: String, vararg s: String) = check(k, s.all { r.getValue(k).contains(it) }, r.getValue(k))
+        has("winter", "**24–28 mmHg**", "respiratory acidosis")
+        has("delta", "= **30 mmol/L**", "= **1.29**", "alone")
+        has("fena", "**2.86%**", "intrinsic")
+        has("feurea", "**10%**", "pre-renal")
+        has("gap", "**290 mOsm/kg**", "**30 mOsm/kg**", "raised")
+        has("ibw", "**65.9 kg**", "**79.6 kg**")
+        has("anc", "**1 × 10⁹/L (1,000 cells/µL)**", "mild")
+        has("retic", "**4%**", "= **2**", "responding")
+        has("ldl", "**120 mg/dL**", "near optimal"); has("ldlbad", "not valid")
+        has("pack", "= **30**", "screening")
+        has("steroid", "Methylprednisolone: 40 mg ÷ 5 × 4 = **32 mg**", "Dexamethasone: 40 mg ÷ 5 × 0.75 = **6 mg**", "Hydrocortisone: 40 mg ÷ 5 × 20 = **160 mg**")
+        has("qsofa", "**2 out of 3**", "higher risk")
+        has("pe", "= **4.5**", "PE likely", "moderate")
+        has("dvt", "= **0**", "unlikely")
+        has("hasbled", "**3 out of 9**", "high bleeding risk")
+        has("alvarado", "**6 out of 10**", "possible")
+        has("bishop", "**9 out of 13**", "favourable")
+        has("child", "**16 kg**", "**5 mm uncuffed, 4.5 mm cuffed**", "**14 cm**")
+        has("baby", "**7 kg**"); check("no tube under 1 year", !r.getValue("baby").contains("tube"))
+        has("lights", "**exudate**")
+        has("phq", "**17 out of 27**", "moderately severe", "suicide risk")
+        has("gad", "**7 out of 21**", "mild")
+        check("21 new", Calc.CALCULATORS.size >= 44, Calc.CALCULATORS.size.toString())
+        check("every calculator waits for its values", Calc.CALCULATORS.all { c -> runCatching { c.run(emptyMap()) }.getOrNull()?.isEmpty() == true })
+    }
+
+    @Test fun shortTitlesAndParts() {
+        fun eq(raw: String, want: String, meta: String? = null) = TitleKit.suggest(raw, meta).let { check("title: $raw", it == want, it) }
+        eq("[Robbins Pathology] Vinay Kumar, Abul Abbas, Jon Aster - Robbins & Cotran Pathologic Basis of Disease (2020, Elsevier) - libgen.li p631-730.pdf",
+            "Robbins & Cotran Pathologic Basis of Disease")
+        eq("549966496-Textbook-of-Palliative-Medicine-and-Supportive-Care.pdf", "Textbook of Palliative Medicine and Supportive Care")
+        eq("Robbins.pdf", "Robbins")
+        eq("Harrison's Principles of Internal Medicine, 21e (Vol.1 & Vol.2) [True PDF] (z-lib.org).pdf", "Harrison's Principles of Internal Medicine, 21e (Vol.1 & Vol.2)")
+        eq("Nelson_Textbook_of_Pediatrics_21st_Edition.pdf", "Nelson Textbook of Pediatrics 21st Edition")
+        eq("Guyton and Hall Textbook of Medical Physiology 14th ed - John E. Hall.pdf", "Guyton and Hall Textbook of Medical Physiology 14th ed")
+        eq("pathology-book (1).pdf", "pathology book")
+        // a real stored title wins; a junk one doesn't
+        eq("549966496-Textbook-of-Pa.pdf", "Oxford Textbook of Palliative Medicine", "Oxford Textbook of Palliative Medicine")
+        eq("Robbins Basic Pathology.pdf", "Robbins Basic Pathology", "Microsoft Word - final_v3.docx")
+        eq("Robbins Basic Pathology.pdf", "Robbins Basic Pathology", "Chapter 1 Cell injury")
+        check("long subtitle cut", TitleKit.suggest("Clinical Medicine: A Comprehensive Guide to Diagnosis, Management and Prevention in Primary Care Settings.pdf") == "Clinical Medicine")
+        check("safe file name", TitleKit.safeFile("A: B/C?") == "A B C")
+        val p = TitleKit.parts(975, 100)
+        check("parts", p.size == 10 && p.first() == 1..100 && p.last() == 901..975, p.toString())
+        check("part name", TitleKit.partName("Robbins & Cotran", 631..730) == "Robbins & Cotran p631-730")
+        check("AI reply", TitleKit.parseAi("Title: **Robbins Basic Pathology, 10th edition**\nmore") == "Robbins Basic Pathology, 10th edition")
+        check("AI refusal", TitleKit.parseAi("Sorry, I can't tell.") == null)
+    }
+
     @Test fun falseNotCoveredIsLookedAtAgain() = runBlocking {
         val gina = Src("GINA", "p.", 221, "Severe exacerbation: give ipratropium bromide with SABA, oral corticosteroids (prednisolone 40–50 mg), controlled oxygen, " +
             "and arrange transfer to acute care. Consider magnesium sulfate for severe exacerbations not responding to initial treatment.")

@@ -83,6 +83,28 @@ JNIEXPORT void JNICALL Java_com_makitian_aipdf_Pdfium_nClose(JNIEnv* env, jclass
     pthread_mutex_unlock(&lock);
 }
 
+// A document property such as "Title" (null if empty).
+JNIEXPORT jstring JNICALL Java_com_makitian_aipdf_Pdfium_nMeta(JNIEnv* env, jclass cls, jlong h, jstring tag) {
+    Doc* d = (Doc*)(intptr_t)h;
+    if (!d || !tag) return NULL;
+    const char* t = (*env)->GetStringUTFChars(env, tag, NULL);
+    if (!t) return NULL;
+    jstring out = NULL;
+    pthread_mutex_lock(&lock);
+    unsigned long len = FPDF_GetMetaText(d->doc, t, NULL, 0);
+    if (len > 2 && len < 4096) {
+        unsigned short* buf = (unsigned short*)malloc(len);
+        if (buf) {
+            FPDF_GetMetaText(d->doc, t, buf, len);
+            out = (*env)->NewString(env, (const jchar*)buf, (jsize)(len / 2 - 1));
+            free(buf);
+        }
+    }
+    pthread_mutex_unlock(&lock);
+    (*env)->ReleaseStringUTFChars(env, tag, t);
+    return out;
+}
+
 JNIEXPORT jint JNICALL Java_com_makitian_aipdf_Pdfium_nCount(JNIEnv* env, jclass cls, jlong h) {
     Doc* d = (Doc*)(intptr_t)h;
     if (!d) return 0;

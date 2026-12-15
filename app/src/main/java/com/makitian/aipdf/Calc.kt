@@ -445,6 +445,201 @@ object Calc {
             means = "3-month mortality roughly " + when { v < 10 -> "2%"; v < 20 -> "6%"; v < 30 -> "20%"; v < 40 -> "53%"; else -> "71%" })
     }
 
+    // ---------------- more calculators (v1.8) ----------------
+
+    /** Winter's formula: the PaCO₂ expected in a metabolic acidosis = 1.5 × HCO₃ + 8 (± 2). */
+    fun winter(hco3: Double, paco2: Double?): Line {
+        val e = 1.5 * hco3 + 8
+        return Line("Expected PaCO₂ (Winter's formula)", "1.5 × ${plain(hco3)} + 8 ± 2", "${num(r1(e - 2))}–${num(r1(e + 2))} mmHg", 0,
+            means = paco2?.let { "measured ${plain(it)} mmHg: " + when { it > e + 2 -> "higher than expected, so a respiratory acidosis too"
+                it < e - 2 -> "lower than expected, so a respiratory alkalosis too"; else -> "as expected: the breathing makes up for the acidosis" } }
+                ?: "a measured PaCO₂ outside this range means a second (respiratory) problem")
+    }
+
+    /** Delta ratio: (anion gap − 12) ÷ (24 − HCO₃). */
+    fun deltaRatio(na: Double, cl: Double, hco3: Double): Line? {
+        if (hco3 >= 24) return null
+        val ag = na - cl - hco3
+        val d = (ag - 12) / (24 - hco3)
+        return Line("Delta ratio", "(anion gap ${plain(ag)} − 12) ÷ (24 − ${plain(hco3)})", num((d * 100).roundToLong() / 100.0), 0,
+            means = when { d < 0.4 -> "under 0.4: normal anion gap (hyperchloraemic) acidosis"; d < 0.8 -> "0.4–0.8: high and normal anion gap acidosis together"
+                d <= 2 -> "0.8–2: high anion gap acidosis alone"; else -> "over 2: high anion gap acidosis with a metabolic alkalosis (or a compensated respiratory acidosis)" })
+    }
+
+    /** Fractional excretion of sodium (creatinine in the same unit in urine and blood). */
+    fun fena(una: Double, pna: Double, ucr: Double, pcr: Double): Line = (una * pcr / (pna * ucr) * 100).let { v ->
+        Line("FENa", "(${plain(una)} × ${plain(pcr)}) ÷ (${plain(pna)} × ${plain(ucr)}) × 100", "${num((v * 100).roundToLong() / 100.0)}%", 0,
+            note = "urine and blood creatinine in the same unit",
+            means = (if (v < 1) "under 1%: pre-renal" else if (v > 2) "over 2%: intrinsic kidney injury (e.g. ATN)" else "1–2%: in between") + "; after diuretics use FEUrea")
+    }
+
+    /** Fractional excretion of urea: better than FENa after diuretics. */
+    fun feurea(uurea: Double, purea: Double, ucr: Double, pcr: Double): Line = (uurea * pcr / (purea * ucr) * 100).let { v ->
+        Line("FEUrea", "(${plain(uurea)} × ${plain(pcr)}) ÷ (${plain(purea)} × ${plain(ucr)}) × 100", "${num(r1(v))}%", 0, note = "same units in urine and blood",
+            means = if (v <= 35) "35% or less: pre-renal" else if (v > 50) "over 50%: intrinsic kidney injury" else "35–50%: in between")
+    }
+
+    /** Osmolal gap: measured − calculated osmolality. */
+    fun osmolalGap(measured: Double, na: Double, glucose: Double, urea: Double, mgdl: Boolean): List<Line> {
+        val calc = osmolality(na, glucose, urea, mgdl)
+        val c = calc.result.substringBefore(" ").replace(",", "").toDouble()
+        val g = measured - c
+        return listOf(calc, Line("Osmolal gap", "${plain(measured)} measured − ${num(c)} calculated", "${num(r1(g))} mOsm/kg", 0,
+            means = if (g > 10) "over 10: raised (think of toxic alcohols such as methanol or ethylene glycol, or ethanol)" else "10 or less: normal"))
+    }
+
+    /** Ideal body weight (Devine) and adjusted body weight (ideal + 0.4 × the extra). */
+    fun bodyWeights(cm: Double, female: Boolean, actual: Double?): List<Line> {
+        val inches = cm / 2.54
+        val ibw = (if (female) 45.5 else 50.0) + 2.3 * (inches - 60)
+        val out = arrayListOf(Line("Ideal body weight (Devine)", "${if (female) "45.5" else "50"} + 2.3 × (${num(r1(inches))} in − 60)", "${num(r1(ibw))} kg", 0,
+            note = if (cm < 152.4) "less reliable under 152 cm (5 ft)" else ""))
+        if (actual != null && actual > 0) out += if (actual > ibw) Line("Adjusted body weight", "${num(r1(ibw))} + 0.4 × (${plain(actual)} − ${num(r1(ibw))})",
+            "${num(r1(ibw + 0.4 * (actual - ibw)))} kg", 0, means = "actual weight is ${Math.round(actual / ibw * 100)}% of ideal; adjusted weight is used for some drug doses in obesity")
+            else Line("Weight to use", "actual ${plain(actual)} kg is not above ideal", "${plain(actual)} kg", 0, means = "use the actual weight")
+        return out
+    }
+
+    /** Absolute neutrophil count = WBC × (neutrophils + bands) %. */
+    fun anc(wbc: Double, segs: Double, bands: Double): Line = (wbc * (segs + bands) / 100).let { v ->
+        Line("Absolute neutrophil count", "${plain(wbc)} × (${plain(segs)}% + ${plain(bands)}%)", "${num((v * 100).roundToLong() / 100.0)} × 10⁹/L (${num(Math.round(v * 1000).toDouble())} cells/µL)", 0,
+            means = when { v >= 1.5 -> "1.5 or more: normal"; v >= 1.0 -> "1.0–1.5: mild neutropenia"; v >= 0.5 -> "0.5–1.0: moderate neutropenia"; else -> "under 0.5: severe neutropenia (high infection risk)" })
+    }
+
+    /** Corrected reticulocyte count and reticulocyte production index. */
+    fun reticulocytes(retic: Double, hct: Double): List<Line> {
+        val c = retic * hct / 45
+        val mat = when { hct >= 40 -> 1.0; hct >= 35 -> 1.5; hct >= 25 -> 2.0; hct >= 15 -> 2.5; else -> 3.0 }
+        val rpi = c / mat
+        return listOf(Line("Corrected reticulocyte count", "${plain(retic)}% × ${plain(hct)} ÷ 45", "${num((c * 100).roundToLong() / 100.0)}%", 0),
+            Line("Reticulocyte production index", "${num((c * 100).roundToLong() / 100.0)} ÷ ${plain(mat)} (maturation time for a haematocrit of ${plain(hct)}%)",
+                num((rpi * 100).roundToLong() / 100.0), 0,
+                means = if (rpi < 2) "under 2: the marrow is not making enough (low production: iron, B12/folate, marrow problem)" else "2 or more: the marrow is responding (blood loss or haemolysis)"))
+    }
+
+    /** LDL cholesterol (Friedewald): total − HDL − triglycerides ÷ 5 (mg/dL) or ÷ 2.2 (mmol/L). */
+    fun ldl(tc: Double, hdl: Double, tg: Double, mmol: Boolean): Line? {
+        if (tg > (if (mmol) 4.5 else 400.0)) return Line("LDL cholesterol (Friedewald)", "triglycerides ${plain(tg)} ${if (mmol) "mmol/L" else "mg/dL"}", "not valid", 0,
+            means = "the formula is not valid with triglycerides over ${if (mmol) "4.5 mmol/L" else "400 mg/dL"}: measure LDL directly")
+        val v = tc - hdl - tg / (if (mmol) 2.2 else 5.0)
+        val mg = if (mmol) v * 38.67 else v
+        return Line("LDL cholesterol (Friedewald)", "${plain(tc)} − ${plain(hdl)} − ${plain(tg)} ÷ ${if (mmol) "2.2" else "5"}",
+            if (mmol) "${num((v * 100).roundToLong() / 100.0)} mmol/L" else "${Math.round(v)} mg/dL", 0,
+            means = when { mg < 100 -> "optimal (under 100 mg/dL, 2.6 mmol/L)"; mg < 130 -> "near optimal (100–129 mg/dL)"; mg < 160 -> "borderline high (130–159 mg/dL)"
+                mg < 190 -> "high (160–189 mg/dL)"; else -> "very high (190 mg/dL, 4.9 mmol/L or more)" } + "; targets depend on the patient's risk")
+    }
+
+    /** Pack-years = cigarettes a day ÷ 20 × years smoked. */
+    fun packYears(perDay: Double, years: Double): Line = (perDay / 20 * years).let { v ->
+        Line("Pack-years", "${plain(perDay)} cigarettes a day ÷ 20 × ${plain(years)} years", num(r1(v)), 0,
+            means = if (v >= 20) "20 or more: meets the pack-year criterion for yearly lung cancer screening (USPSTF: age 50–80, still smoking or quit within 15 years)"
+                else "under 20 pack-years")
+    }
+
+    /** Equal anti-inflammatory doses of the corticosteroids. */
+    val STEROIDS = linkedMapOf("Hydrocortisone" to 20.0, "Prednisone" to 5.0, "Prednisolone" to 5.0, "Methylprednisolone" to 4.0,
+        "Triamcinolone" to 4.0, "Dexamethasone" to 0.75, "Betamethasone" to 0.6)
+
+    fun steroids(drug: String, mg: Double): List<Line> {
+        val base = STEROIDS[drug] ?: return emptyList()
+        return STEROIDS.filterKeys { it != drug }.map { (d, eq) ->
+            Line(d, "${plain(mg)} mg ÷ ${plain(base)} × ${plain(eq)}", "${num(mg / base * eq)} mg", 0)
+        }.let { it.dropLast(1) + it.last().copy(means = "same anti-inflammatory effect; salt-retaining effect and how long each lasts differ") }
+    }
+
+    /** qSOFA. */
+    fun qsofa(rr22: Boolean, mental: Boolean, sbp100: Boolean): Line = listOf(rr22, mental, sbp100).count { it }.let { t ->
+        Line("qSOFA", "${if (rr22) 1 else 0} breathing 22/min or more + ${if (mental) 1 else 0} altered mental state + ${if (sbp100) 1 else 0} systolic 100 or less", "$t out of 3", 0,
+            means = if (t >= 2) "2 or more: higher risk of a poor outcome; look for sepsis and organ dysfunction" else "under 2: lower risk, but it does not rule out sepsis")
+    }
+
+    private fun points(parts: List<Pair<String, Double>>) =
+        parts.filter { it.second != 0.0 }.joinToString(" + ") { "${plain(it.second)} ${it.first}" }.replace("+ -", "− ").ifEmpty { "0" } to parts.sumOf { it.second }
+
+    /** Wells score for pulmonary embolism. */
+    fun wellsPe(dvt: Boolean, likely: Boolean, hr: Boolean, immob: Boolean, prior: Boolean, haemoptysis: Boolean, cancer: Boolean): Line {
+        val (w, t) = points(listOf("signs of DVT" to (if (dvt) 3.0 else 0.0), "PE most likely" to (if (likely) 3.0 else 0.0), "heart rate over 100" to (if (hr) 1.5 else 0.0),
+            "immobilised or recent surgery" to (if (immob) 1.5 else 0.0), "previous DVT/PE" to (if (prior) 1.5 else 0.0),
+            "haemoptysis" to (if (haemoptysis) 1.0 else 0.0), "cancer" to (if (cancer) 1.0 else 0.0)))
+        return Line("Wells (PE)", w, plain(t), 0, means = (if (t > 4) "over 4: PE likely, image (CT pulmonary angiogram)" else "4 or less: PE unlikely, D-dimer first") +
+            "; three levels: " + (if (t > 6) "high (over 6)" else if (t >= 2) "moderate (2–6)" else "low (under 2)"))
+    }
+
+    /** Wells score for deep vein thrombosis. */
+    fun wellsDvt(items: List<Boolean>, other: Boolean): Line {
+        val names = listOf("cancer", "paralysis or recent cast", "bedridden or recent surgery", "tender along deep veins", "whole leg swollen",
+            "calf 3 cm bigger", "pitting oedema of that leg", "collateral veins", "previous DVT")
+        val (w, t) = points(names.zip(items).map { (n, b) -> n to (if (b) 1.0 else 0.0) } + ("other diagnosis as likely" to (if (other) -2.0 else 0.0)))
+        return Line("Wells (DVT)", w, plain(t), 0, means = if (t >= 2) "2 or more: DVT likely, ultrasound" else "under 2: DVT unlikely, D-dimer first")
+    }
+
+    /** HAS-BLED bleeding risk on anticoagulation. */
+    fun hasBled(items: List<Boolean>): Line {
+        val names = listOf("hypertension", "kidney disease", "liver disease", "stroke", "bleeding", "labile INR", "age over 65", "drugs", "alcohol")
+        val (w, t) = points(names.zip(items).map { (n, b) -> n to (if (b) 1.0 else 0.0) })
+        return Line("HAS-BLED", w, "${t.toInt()} out of 9", 0, means = if (t >= 3) "3 or more: high bleeding risk; correct what can be corrected and review often (not by itself a reason to stop anticoagulation)"
+            else "0–2: lower bleeding risk")
+    }
+
+    /** Alvarado score (MANTRELS) for appendicitis. */
+    fun alvarado(items: List<Boolean>): Line {
+        val names = listOf("pain moved to right lower quadrant" to 1.0, "anorexia" to 1.0, "nausea/vomiting" to 1.0, "right lower quadrant tenderness" to 2.0,
+            "rebound" to 1.0, "temperature 37.3 °C or more" to 1.0, "WBC over 10,000" to 2.0, "neutrophils over 75%" to 1.0)
+        val (w, t) = points(names.zip(items).map { (n, b) -> n.first to (if (b) n.second else 0.0) })
+        return Line("Alvarado", w, "${t.toInt()} out of 10", 0, means = when { t <= 4 -> "1–4: appendicitis unlikely"; t <= 6 -> "5–6: possible (observe, consider imaging)"
+            t <= 8 -> "7–8: probable"; else -> "9–10: very probable" })
+    }
+
+    /** Bishop score from the cervix: each item 0–3 (consistency and position 0–2). */
+    fun bishop(dil: Int, eff: Int, station: Int, consistency: Int, position: Int): Line {
+        val t = dil + eff + station + consistency + position
+        return Line("Bishop score", "$dil dilation + $eff effacement + $station station + $consistency consistency + $position position", "$t out of 13", 0,
+            means = if (t >= 8) "8 or more: favourable cervix (induction likely to succeed)" else if (t <= 6) "6 or less: unfavourable (cervical ripening usually needed)" else "7: in between")
+    }
+
+    /** A child's weight (APLS formulas) and tracheal tube size from the age. */
+    fun childByAge(age: Double, months: Boolean): List<Line> {
+        val m = if (months) age else age * 12
+        if (m < 0 || m > 12 * 12) return emptyList()
+        val y = m / 12
+        val w = when { m < 12 -> Line("Weight estimate (APLS)", "0.5 × ${plain(m)} months + 4", "${num(r1(0.5 * m + 4))} kg", 0)
+            y < 6 -> Line("Weight estimate (APLS)", "2 × ${plain(r1(y))} years + 8", "${num(r1(2 * y + 8))} kg", 0)
+            else -> Line("Weight estimate (APLS)", "3 × ${plain(r1(y))} years + 7", "${num(r1(3 * y + 7))} kg", 0) }
+        val out = arrayListOf(w.copy(note = "weigh the child when you can"))
+        if (y >= 1) {
+            val un = y / 4 + 4; val cu = y / 4 + 3.5
+            out += Line("Tracheal tube size (internal diameter)", "${plain(r1(y))} ÷ 4 + 4 uncuffed; ÷ 4 + 3.5 cuffed", "${num(Math.round(un * 2) / 2.0)} mm uncuffed, ${num(Math.round(cu * 2) / 2.0)} mm cuffed", 0)
+            out += Line("Tube depth at the lips (oral)", "${plain(r1(y))} ÷ 2 + 12", "${num(r1(y / 2 + 12))} cm", 0, means = "check placement clinically and with CO₂ detection")
+        }
+        return out
+    }
+
+    /** Light's criteria: an exudate if any one is met. */
+    fun lights(pProt: Double, sProt: Double, pLdh: Double, sLdh: Double, uln: Double?): Line {
+        val a = pProt / sProt; val b = pLdh / sLdh
+        val parts = listOf("protein ratio ${num((a * 100).roundToLong() / 100.0)}${if (a > 0.5) " > 0.5 ✓" else ""}",
+            "LDH ratio ${num((b * 100).roundToLong() / 100.0)}${if (b > 0.6) " > 0.6 ✓" else ""}") +
+            listOfNotNull(uln?.let { "fluid LDH ${plain(pLdh)} vs ⅔ of upper limit ${num(r1(it * 2 / 3))}${if (pLdh > it * 2 / 3) " ✓" else ""}" })
+        val ex = a > 0.5 || b > 0.6 || (uln != null && pLdh > uln * 2 / 3)
+        return Line("Light's criteria (pleural fluid)", parts.joinToString("; "), if (ex) "exudate" else "transudate", 0,
+            means = if (ex) "at least one criterion met: exudate (infection, cancer, inflammation)" else "no criterion met: transudate (heart failure, cirrhosis, nephrotic syndrome)")
+    }
+
+    /** PHQ-9 depression screen. [items]: 9 answers 0–3. */
+    fun phq9(items: List<Int>): Line {
+        val t = items.sum()
+        return Line("PHQ-9", items.joinToString(" + "), "$t out of 27", 0,
+            means = when { t <= 4 -> "0–4: minimal"; t <= 9 -> "5–9: mild"; t <= 14 -> "10–14: moderate"; t <= 19 -> "15–19: moderately severe"; else -> "20–27: severe" } +
+                " depression symptoms" + if (items.getOrElse(8) { 0 } > 0) ". ⚠️ The last question (thoughts of death or self-harm) is not 0: ask about suicide risk now, whatever the total" else "")
+    }
+
+    /** GAD-7 anxiety screen. [items]: 7 answers 0–3. */
+    fun gad7(items: List<Int>): Line = items.sum().let { t ->
+        Line("GAD-7", items.joinToString(" + "), "$t out of 21", 0,
+            means = when { t <= 4 -> "0–4: minimal"; t <= 9 -> "5–9: mild"; t <= 14 -> "10–14: moderate"; else -> "15–21: severe" } + " anxiety" +
+                if (t >= 10) "; 10 or more: assess further" else "")
+    }
+
     // ---------------- the calculator picker's list ----------------
 
     /** A value to fill in: a number, or one of [choices]. */
@@ -454,6 +649,26 @@ object Calc {
     class Calculator(val name: String, val about: String, val fields: List<Field>, val run: (Map<String, String>) -> List<Line>)
 
     private fun Map<String, String>.n(k: String) = this[k]?.trim()?.replace(",", ".")?.toDoubleOrNull()
+
+    private val OFTEN = listOf("0 Not at all", "1 Several days", "2 More than half the days", "3 Nearly every day")
+    private val PHQ9 = listOf("Little interest or pleasure in doing things", "Feeling down, depressed or hopeless", "Trouble sleeping, or sleeping too much",
+        "Feeling tired or having little energy", "Poor appetite or overeating", "Feeling bad about yourself, or a failure",
+        "Trouble concentrating", "Moving or speaking slowly, or being restless", "Thoughts of being better off dead or of self-harm")
+    private val GAD7 = listOf("Feeling nervous, anxious or on edge", "Not able to stop or control worrying", "Worrying too much about different things",
+        "Trouble relaxing", "So restless that it's hard to sit still", "Easily annoyed or irritable", "Feeling afraid as if something awful might happen")
+    private val WELLS_PE = listOf("dvt" to "Signs of DVT (leg swelling, pain on the deep veins)", "lk" to "PE is the most likely diagnosis",
+        "hr" to "Heart rate over 100", "im" to "Bedridden 3+ days or surgery in the past 4 weeks", "pr" to "Previous DVT or PE", "hm" to "Coughing up blood", "ca" to "Cancer (treated in the past 6 months)")
+    private val WELLS_DVT = listOf("ca" to "Active cancer", "pa" to "Paralysis, weakness or recent cast of the leg", "bd" to "Bedridden 3+ days or major surgery in the past 12 weeks",
+        "td" to "Tender along the deep veins", "sw" to "Whole leg swollen", "cf" to "Calf 3 cm bigger than the other", "pe" to "Pitting oedema in that leg only",
+        "cv" to "Collateral (non-varicose) surface veins", "pv" to "Previous DVT", "ot" to "Another diagnosis is at least as likely")
+    private val HAS_BLED = listOf("h" to "Hypertension (systolic over 160)", "k" to "Kidney disease (dialysis, transplant, creatinine ≥ 200 µmol/L)",
+        "l" to "Liver disease (cirrhosis, or bilirubin > 2× and enzymes > 3× normal)", "s" to "Stroke before", "b" to "Major bleeding before, or a bleeding tendency",
+        "i" to "Labile INR (in range under 60% of the time)", "e" to "Age over 65", "d" to "Antiplatelets or NSAIDs", "a" to "Alcohol (8 or more drinks a week)")
+    private val ALVARADO = listOf("mg" to "Pain moved to the right lower quadrant", "an" to "Anorexia", "nv" to "Nausea or vomiting", "rt" to "Right lower quadrant tenderness",
+        "rb" to "Rebound tenderness", "tp" to "Temperature 37.3 °C or more", "wb" to "WBC over 10,000", "sh" to "Neutrophils over 75%")
+    private val BISHOP = listOf(Triple("d", "Dilation", listOf("Closed", "1–2 cm", "3–4 cm", "5 cm or more")),
+        Triple("e", "Effacement", listOf("0–30%", "40–50%", "60–70%", "80% or more")), Triple("s", "Station", listOf("−3", "−2", "−1 or 0", "+1 or +2")),
+        Triple("c", "Consistency", listOf("Firm", "Medium", "Soft")), Triple("p", "Position", listOf("Posterior", "Mid", "Anterior")))
 
     val CALCULATORS: List<Calculator> = listOf(
         Calculator("BMI", "Body mass index, with the WHO and Asia-Pacific categories",
@@ -554,6 +769,90 @@ object Calc {
         Calculator("MELD", "Liver disease: 3-month mortality",
             listOf(Field("b", "Bilirubin", "mg/dL"), Field("i", "INR"), Field("c", "Creatinine", "mg/dL"), Field("d", "Dialysis twice in the past week", choices = listOf("No", "Yes")))) { v ->
             val b = v.n("b"); val i = v.n("i"); val c = v.n("c"); if (b != null && i != null && c != null && b > 0 && i > 0 && c > 0) listOf(meld(b, i, c, v["d"] == "Yes")) else emptyList()
+        },
+        Calculator("Winter's formula", "The PaCO₂ expected in a metabolic acidosis",
+            listOf(Field("b", "Bicarbonate", "mmol/L"), Field("c", "Measured PaCO₂", "mmHg", optional = true))) { v -> v.n("b")?.let { listOf(winter(it, v.n("c"))) } ?: emptyList() },
+        Calculator("Delta ratio", "Is there a second acid–base problem with a high anion gap?",
+            listOf(Field("na", "Sodium", "mmol/L"), Field("cl", "Chloride", "mmol/L"), Field("hco3", "Bicarbonate", "mmol/L"))) { v ->
+            val na = v.n("na"); val cl = v.n("cl"); val b = v.n("hco3"); if (na != null && cl != null && b != null) listOfNotNull(anionGap(na, cl, b), deltaRatio(na, cl, b)) else emptyList()
+        },
+        Calculator("FENa", "Fractional excretion of sodium: pre-renal or kidney injury",
+            listOf(Field("un", "Urine sodium", "mmol/L"), Field("pn", "Blood sodium", "mmol/L"), Field("uc", "Urine creatinine"), Field("pc", "Blood creatinine (same unit)"))) { v ->
+            val un = v.n("un"); val pn = v.n("pn"); val uc = v.n("uc"); val pc = v.n("pc"); if (un != null && pn != null && uc != null && pc != null && pn > 0 && uc > 0) listOf(fena(un, pn, uc, pc)) else emptyList()
+        },
+        Calculator("FEUrea", "Fractional excretion of urea: for a patient on diuretics",
+            listOf(Field("uu", "Urine urea"), Field("pu", "Blood urea (same unit)"), Field("uc", "Urine creatinine"), Field("pc", "Blood creatinine (same unit)"))) { v ->
+            val uu = v.n("uu"); val pu = v.n("pu"); val uc = v.n("uc"); val pc = v.n("pc"); if (uu != null && pu != null && uc != null && pc != null && pu > 0 && uc > 0) listOf(feurea(uu, pu, uc, pc)) else emptyList()
+        },
+        Calculator("Osmolal gap", "Measured minus calculated osmolality",
+            listOf(Field("m", "Measured osmolality", "mOsm/kg"), Field("na", "Sodium", "mmol/L"), Field("g", "Glucose"), Field("u", "Urea / BUN"),
+                Field("unit", "Units", choices = listOf("mg/dL (BUN)", "mmol/L")))) { v ->
+            val m = v.n("m"); val na = v.n("na"); val g = v.n("g"); val u = v.n("u"); if (m != null && na != null && g != null && u != null && v["unit"] != null) osmolalGap(m, na, g, u, v["unit"] != "mmol/L") else emptyList()
+        },
+        Calculator("Ideal and adjusted body weight", "Devine formula; adjusted weight for obesity",
+            listOf(Field("h", "Height", "cm"), Field("sex", "Sex", choices = listOf("Male", "Female")), Field("w", "Actual weight", "kg", optional = true))) { v ->
+            val h = v.n("h"); if (h != null && h > 0 && v["sex"] != null) bodyWeights(h, v["sex"] == "Female", v.n("w")) else emptyList()
+        },
+        Calculator("Absolute neutrophil count", "WBC × (neutrophils + bands)",
+            listOf(Field("w", "WBC", "× 10⁹/L"), Field("s", "Neutrophils (segs)", "%"), Field("b", "Bands", "%", optional = true))) { v ->
+            val w = v.n("w"); val s0 = v.n("s"); if (w != null && s0 != null) listOf(anc(w, s0, v.n("b") ?: 0.0)) else emptyList()
+        },
+        Calculator("Reticulocyte index", "Corrected count and production index: is the marrow keeping up?",
+            listOf(Field("r", "Reticulocytes", "%"), Field("h", "Haematocrit", "%"))) { v -> val r = v.n("r"); val h = v.n("h"); if (r != null && h != null && h > 0) reticulocytes(r, h) else emptyList() },
+        Calculator("LDL cholesterol (Friedewald)", "From total cholesterol, HDL and triglycerides",
+            listOf(Field("tc", "Total cholesterol"), Field("hdl", "HDL"), Field("tg", "Triglycerides"), Field("u", "Units", choices = listOf("mg/dL", "mmol/L")))) { v ->
+            val tc = v.n("tc"); val h = v.n("hdl"); val tg = v.n("tg"); if (tc != null && h != null && tg != null && v["u"] != null) listOfNotNull(ldl(tc, h, tg, v["u"] == "mmol/L")) else emptyList()
+        },
+        Calculator("Pack-years", "Smoking history",
+            listOf(Field("c", "Cigarettes a day"), Field("y", "Years smoked"))) { v -> val c = v.n("c"); val y = v.n("y"); if (c != null && y != null && c > 0 && y > 0) listOf(packYears(c, y)) else emptyList() },
+        Calculator("Steroid equivalents", "The same dose in other corticosteroids",
+            listOf(Field("d", "Steroid", choices = STEROIDS.keys.toList()), Field("mg", "Dose", "mg"))) { v ->
+            val mg = v.n("mg"); if (mg != null && mg > 0) steroids(v["d"] ?: "", mg) else emptyList()
+        },
+        Calculator("qSOFA", "Quick check for poor outcome in suspected sepsis",
+            listOf(Field("rr", "Breathing 22/min or more", choices = listOf("No", "Yes")), Field("m", "Altered mental state", choices = listOf("No", "Yes")),
+                Field("s", "Systolic 100 mmHg or less", choices = listOf("No", "Yes")))) { v ->
+            if (listOf("rr", "m", "s").any { v[it] == null }) emptyList() else listOf(qsofa(v["rr"] == "Yes", v["m"] == "Yes", v["s"] == "Yes"))
+        },
+        Calculator("Wells (PE)", "Chance of pulmonary embolism",
+            WELLS_PE.map { (k, l) -> Field(k, l, choices = listOf("No", "Yes")) }) { v ->
+            if (WELLS_PE.any { v[it.first] == null }) emptyList()
+            else WELLS_PE.map { v[it.first] == "Yes" }.let { b -> listOf(wellsPe(b[0], b[1], b[2], b[3], b[4], b[5], b[6])) }
+        },
+        Calculator("Wells (DVT)", "Chance of deep vein thrombosis",
+            WELLS_DVT.map { (k, l) -> Field(k, l, choices = listOf("No", "Yes")) }) { v ->
+            if (WELLS_DVT.any { v[it.first] == null }) emptyList() else WELLS_DVT.map { v[it.first] == "Yes" }.let { b -> listOf(wellsDvt(b.dropLast(1), b.last())) }
+        },
+        Calculator("HAS-BLED", "Bleeding risk on anticoagulation",
+            HAS_BLED.map { (k, l) -> Field(k, l, choices = listOf("No", "Yes")) }) { v ->
+            if (HAS_BLED.any { v[it.first] == null }) emptyList() else listOf(hasBled(HAS_BLED.map { v[it.first] == "Yes" }))
+        },
+        Calculator("Alvarado", "Appendicitis score (MANTRELS)",
+            ALVARADO.map { (k, l) -> Field(k, l, choices = listOf("No", "Yes")) }) { v ->
+            if (ALVARADO.any { v[it.first] == null }) emptyList() else listOf(alvarado(ALVARADO.map { v[it.first] == "Yes" }))
+        },
+        Calculator("Bishop score", "Is the cervix ready for induction?",
+            BISHOP.map { (k, l, c) -> Field(k, l, choices = c) }) { v ->
+            val xs = BISHOP.map { (k, _, c) -> c.indexOf(v[k]) }
+            if (xs.any { it < 0 }) emptyList() else listOf(bishop(xs[0], xs[1], xs[2], xs[3], xs[4]))
+        },
+        Calculator("Child by age", "Weight estimate (APLS) and tracheal tube size, up to 12 years",
+            listOf(Field("a", "Age"), Field("u", "In", choices = listOf("years", "months")))) { v ->
+            val a = v.n("a"); if (a != null && a >= 0 && v["u"] != null) childByAge(a, v["u"] == "months") else emptyList()
+        },
+        Calculator("Light's criteria", "Pleural fluid: exudate or transudate",
+            listOf(Field("pp", "Fluid protein", "g/dL"), Field("sp", "Serum protein", "g/dL"), Field("pl", "Fluid LDH", "U/L"), Field("sl", "Serum LDH", "U/L"),
+                Field("ul", "Upper limit of normal serum LDH", "U/L", optional = true))) { v ->
+            val pp = v.n("pp"); val sp = v.n("sp"); val pl = v.n("pl"); val sl = v.n("sl")
+            if (pp != null && sp != null && pl != null && sl != null && sp > 0 && sl > 0) listOf(lights(pp, sp, pl, sl, v.n("ul"))) else emptyList()
+        },
+        Calculator("PHQ-9", "Depression screen: over the last 2 weeks, how often…",
+            PHQ9.mapIndexed { i, l -> Field("q$i", l, choices = OFTEN) }) { v ->
+            val xs = PHQ9.indices.map { OFTEN.indexOf(v["q$it"]) }; if (xs.any { it < 0 }) emptyList() else listOf(phq9(xs))
+        },
+        Calculator("GAD-7", "Anxiety screen: over the last 2 weeks, how often…",
+            GAD7.mapIndexed { i, l -> Field("q$i", l, choices = OFTEN) }) { v ->
+            val xs = GAD7.indices.map { OFTEN.indexOf(v["q$it"]) }; if (xs.any { it < 0 }) emptyList() else listOf(gad7(xs))
         },
         Calculator("Corrected sodium", "For a high glucose",
             listOf(Field("na", "Sodium", "mmol/L"), Field("g", "Glucose"), Field("gu", "Glucose unit", choices = listOf("mg/dL", "mmol/L")))) { v ->

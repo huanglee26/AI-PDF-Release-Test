@@ -11,7 +11,9 @@ import org.json.JSONObject
 import kotlin.math.ln
 import kotlin.math.roundToInt
 
-data class Book(val id: Long, val uri: String, val name: String, val category: String, val pages: Int, val done: Boolean, val kind: String, val progress: Int = 0, val error: String? = null, val poffset: Int = 0)
+/** [name]: the title shown (your own name for the book if you renamed it); [file]: the file's own name. */
+data class Book(val id: Long, val uri: String, val name: String, val category: String, val pages: Int, val done: Boolean, val kind: String, val progress: Int = 0, val error: String? = null, val poffset: Int = 0,
+                val file: String = name)
 data class Hit(val fileId: Long, val book: String, val uri: String, val page: Int, val text: String, val kind: String, val printed: Int = 0)
 data class ChatInfo(val id: Long, val title: String, val updated: Long)
 data class StoredMsg(val user: Boolean, val text: String, val sources: List<Hit>, val terms: List<String>, val compare: Boolean, val figure: Int = -1)
@@ -21,13 +23,13 @@ data class Chapter(val id: Long, val fileId: Long, val page: Int, val title: Str
 data class SavedItem(val id: Long, val question: String, val answer: String, val sources: List<Hit>, val created: Long, val figure: Int = -1)
 
 /** Library index: one row per PDF, a full-text (FTS4) table of page chunks, and meaning vectors per chunk. */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 14), NoteStore {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 15), NoteStore {
     // the background reader writes from its own process while the app reads
     init { setWriteAheadLoggingEnabled(true) }
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE files(id INTEGER PRIMARY KEY, uri TEXT UNIQUE, name TEXT, category TEXT, modified INTEGER, size INTEGER, pages INTEGER DEFAULT 0, done INTEGER DEFAULT 0)")
         db.execSQL("CREATE VIRTUAL TABLE chunks USING fts4(text, file_id, page, notindexed=file_id, notindexed=page, tokenize=porter)")
-        onUpgrade(db, 1, 14)
+        onUpgrade(db, 1, 15)
     }
     override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) {
         if (o < 2) db.execSQL("CREATE TABLE IF NOT EXISTS vecs(id INTEGER PRIMARY KEY, file_id INTEGER, v BLOB)")
@@ -87,6 +89,8 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 14), NoteStor
             db.execSQL("CREATE TABLE IF NOT EXISTS npages(id INTEGER PRIMARY KEY, notebook INTEGER, idx INTEGER, text TEXT, ink TEXT)")
             db.execSQL("CREATE INDEX IF NOT EXISTS npages_nb ON npages(notebook)")
         }
+        // your own name for a book (the file keeps its name)
+        if (o < 15) db.execSQL("ALTER TABLE files ADD COLUMN title TEXT")
     }
 
     // ---------- Notebooks ----------
@@ -148,9 +152,18 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 14), NoteStor
     fun deleteItem(id: Long) = writableDatabase.delete("study", "id=?", arrayOf(id.toString()))
 
     fun books(): List<Book> =
-        readableDatabase.rawQuery("SELECT id,uri,name,category,pages,done,kind,progress,error,poffset FROM files ORDER BY name COLLATE NOCASE", null).use { c ->
-            buildList { while (c.moveToNext()) add(Book(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getInt(4), c.getInt(5) == 1, c.getString(6) ?: "pdf", c.getInt(7), c.getString(8), c.getInt(9))) }
+        readableDatabase.rawQuery("SELECT id,uri,COALESCE(NULLIF(title,''),name) AS shown,category,pages,done,kind,progress,error,poffset,name FROM files ORDER BY shown COLLATE NOCASE", null).use { c ->
+            buildList { while (c.moveToNext()) add(Book(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getInt(4), c.getInt(5) == 1, c.getString(6) ?: "pdf", c.getInt(7), c.getString(8), c.getInt(9), c.getString(10) ?: "")) }
         }
+
+    /** Your own name for a book; blank goes back to the file's name. */
+    fun rename(id: Long, title: String?) = writableDatabase.execSQL("UPDATE files SET title=? WHERE id=?", arrayOf<Any?>(title?.trim()?.ifBlank { null }, id))
+
+    /** The text of a book's first pages (for suggesting its title). */
+    fun firstText(id: Long, pages: Int = 4): String = readableDatabase.rawQuery(
+        "SELECT text FROM chunks WHERE file_id=CAST(? AS INTEGER) AND CAST(page AS INTEGER)<=? ORDER BY rowid LIMIT 8", arrayOf(id.toString(), pages.toString())).use { c ->
+        buildString { while (c.moveToNext() && length < 2000) append(c.getString(0)).append('\n') }
+    }
 
     /**
      * Returns (file id, page to start from) if the file needs indexing, or null if it's up to date.

@@ -1,6 +1,7 @@
 package com.makitian.aipdf
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.RectF
 import android.graphics.pdf.PdfRenderer
@@ -315,6 +316,7 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
     var panelOpen by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var exportOpen by remember { mutableStateOf(false) }
+    var renameOpen by remember { mutableStateOf(false) }
     var noteFor by remember { mutableStateOf<Annot?>(null) }
     var readText by remember { mutableStateOf<String?>(null) }
     var annotate by remember { mutableStateOf(isPdf && prefs.getBoolean("edit_${book.id}", false)) }
@@ -426,10 +428,18 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
         }
     }
     val bookmarked = bookmarks.firstOrNull { it.page == current }
-    val saveJob = remember { mutableStateOf<Pair<List<Int>?, Boolean>?>(null) }
+    val saveJob = remember { mutableStateOf<ExportJob?>(null) }
     val createPdf = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
         val job = saveJob.value
-        if (uri != null && job != null) vm.exportPdf(book, uri, job.first, job.second)
+        if (uri != null && job != null) vm.exportPdf(book, uri, job.pages, job.notes, job.title)
+    }
+    // parts go into a folder you pick once
+    val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        val job = saveJob.value
+        if (uri != null && job?.parts != null) {
+            runCatching { ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
+            vm.exportPdf(book, uri, null, job.notes, job.title, job.parts)
+        }
     }
 
     if (panelOpen) {
@@ -538,8 +548,10 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
                                     DropdownMenuItem({ Text("Save a copy with my notes") }, {
                                         menuOpen = false; saveJob.value = null to true; createPdf.launch("${book.name} (notes).pdf")
                                     }, leadingIcon = { Icon(Icons.Outlined.SaveAlt, null) })
-                                    DropdownMenuItem({ Text("Export pages or a chapter…") }, { menuOpen = false; exportOpen = true },
+                                    DropdownMenuItem({ Text("Export pages, a chapter or parts…") }, { menuOpen = false; exportOpen = true },
                                         leadingIcon = { Icon(Icons.Outlined.IosShare, null) })
+                                    DropdownMenuItem({ Text("Rename book…") }, { menuOpen = false; renameOpen = true },
+                                        leadingIcon = { Icon(Icons.Outlined.Edit, null) })
                                     DropdownMenuItem({ Text("Draw with finger") }, { vm.toggleFingerDraw(); menuOpen = false },
                                         leadingIcon = { Icon(Icons.Outlined.TouchApp, null) },
                                         trailingIcon = { if (vm.fingerDraw) Icon(Icons.Outlined.Check, null) })
@@ -872,11 +884,12 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
     }
     if (jumpOpen && count > 0) JumpDialog(count, unit, { jumpOpen = false }) { go(it) }
     studyAsk?.let { (a, b, t) -> MakeStudyDialog(vm, book, a, b, t) { studyAsk = null } }
-    if (exportOpen) ExportDialog(vm, book, count, current, { exportOpen = false }) { pages, withNotes ->
+    if (renameOpen) RenameBookDialog(vm, book) { renameOpen = false }
+    if (exportOpen) ExportDialog(vm, book, count, current, { exportOpen = false }) { job ->
         exportOpen = false
-        saveJob.value = pages to withNotes
-        val name = if (pages == null) book.name else "${book.name} p${pages.first()}-${pages.last()}"
-        createPdf.launch("$name.pdf")
+        saveJob.value = job
+        if (job.parts != null) pickFolder.launch(null)
+        else createPdf.launch((if (job.pages == null) TitleKit.safeFile(job.title) else TitleKit.partName(job.title, job.pages.first()..job.pages.last())) + ".pdf")
     }
     noteFor?.let { a ->
         NoteDialog(a, onDismiss = { noteFor = null },
@@ -1420,10 +1433,20 @@ private fun PageGrid(doc: PdfDoc, current: Int, onGo: (Int) -> Unit) {
     }
 }
 
-/** Choose what to export: whole book, a page range, or one chapter. */
+/** What to export: [pages] (null: all), or the book split into [parts]; [title] names the file(s). */
+class ExportJob(val pages: List<Int>?, val notes: Boolean, val title: String, val parts: List<IntRange>? = null)
+
+/** Choose what to export: whole book, a page range, one chapter, or the book in equal parts; and the file name. */
 @Composable
-private fun ExportDialog(vm: MainVM, book: Book, count: Int, current: Int, onDismiss: () -> Unit, onExport: (List<Int>?, Boolean) -> Unit) {
+private fun ExportDialog(vm: MainVM, book: Book, count: Int, current: Int, onDismiss: () -> Unit, onExport: (ExportJob) -> Unit) {
     var choice by remember { mutableIntStateOf(1) }
+    var per by remember { mutableStateOf("100") }
+    var title by remember { mutableStateOf(book.name) }
+    var suggesting by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    // a long file name gets a short title to start with (you can change it)
+    LaunchedEffect(book.id) { if (book.name == book.file.substringBeforeLast('.')) title = vm.suggestTitle(book, useAi = false) }
+    val parts = TitleKit.parts(count, per.toIntOrNull() ?: 0)
     var from by remember { mutableStateOf("$current") }
     var to by remember { mutableStateOf("$current") }
     var withNotes by remember { mutableStateOf(true) }
@@ -1437,8 +1460,8 @@ private fun ExportDialog(vm: MainVM, book: Book, count: Int, current: Int, onDis
     }
     AlertDialog(onDismissRequest = onDismiss, title = { Text("Export to a new PDF") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("Whole book", "Pages", "Chapter").forEachIndexed { i, label ->
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("Whole book", "Pages", "Chapter", "Split into equal parts").forEachIndexed { i, label ->
                     Row(Modifier.fillMaxWidth().selectable(choice == i, enabled = i != 2 || chapters.isNotEmpty()) { choice = i },
                         verticalAlignment = Alignment.CenterVertically) {
                         RadioButton(choice == i, null, enabled = i != 2 || chapters.isNotEmpty())
@@ -1452,6 +1475,15 @@ private fun ExportDialog(vm: MainVM, book: Book, count: Int, current: Int, onDis
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
                     Text("of $count")
                 }
+                if (choice == 3) Column {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(per, { s -> per = s.filter { it.isDigit() }.take(5) }, Modifier.width(120.dp), label = { Text("Pages each") }, singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                        Text(if (parts.isEmpty()) "" else "${parts.size} PDFs", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    if (parts.size > 1) Text("p. ${parts.first().first}–${parts.first().last}, p. ${parts[1].first}–${parts[1].last}, … p. ${parts.last().first}–${parts.last().last}",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 if (choice == 2 && chapters.isNotEmpty()) Box {
                     OutlinedButton({ chapterMenu = true }) {
                         Text(chapters[chapterIdx].title.trim().take(40) + " (p. ${chapterPages(chapterIdx).first()}–${chapterPages(chapterIdx).last()})", maxLines = 1)
@@ -1459,6 +1491,14 @@ private fun ExportDialog(vm: MainVM, book: Book, count: Int, current: Int, onDis
                     DropdownMenu(chapterMenu, { chapterMenu = false }) {
                         chapters.forEachIndexed { i, c -> DropdownMenuItem({ Text("${c.title.trim().take(50)} · p. ${c.page}") }, { chapterIdx = i; chapterMenu = false }) }
                     }
+                }
+                OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), label = { Text("File name") }, maxLines = 3,
+                    supportingText = { Text(if (choice == 3) "Each part ends with its pages, e.g. \"p1-100\"" else if (choice == 0) "" else "Ends with the pages, e.g. \"p${current}-${current}\"") })
+                TextButton({
+                    suggesting = true
+                    scope.launch { title = vm.suggestTitle(book, useAi = true); suggesting = false }
+                }, enabled = !suggesting, contentPadding = PaddingValues(0.dp)) {
+                    Text(if (suggesting) "Suggesting…" else if (vm.modelReady) "✨ Suggest a short title (AI reads the first pages)" else "✨ Suggest a short title")
                 }
                 Row(Modifier.fillMaxWidth().clickable { withNotes = !withNotes }, verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(withNotes, { withNotes = it }); Text("Include my drawings, highlights and notes")
@@ -1469,7 +1509,7 @@ private fun ExportDialog(vm: MainVM, book: Book, count: Int, current: Int, onDis
                     value = withContext(Dispatchers.IO) { runCatching { androidx.documentfile.provider.DocumentFile.fromSingleUri(ctx, Uri.parse(book.uri))?.length() ?: 0L }.getOrDefault(0L) }
                 }
                 val n = when (choice) {
-                    0 -> count
+                    0, 3 -> count
                     1 -> ((to.toIntOrNull() ?: 0) - (from.toIntOrNull() ?: 0) + 1).coerceIn(0, count)
                     else -> if (chapters.isNotEmpty()) chapterPages(chapterIdx).size else 0
                 }
@@ -1482,6 +1522,8 @@ private fun ExportDialog(vm: MainVM, book: Book, count: Int, current: Int, onDis
         },
         confirmButton = {
             TextButton({
+                val name = TitleKit.safeFile(title.ifBlank { book.name })
+                if (choice == 3) { onExport(ExportJob(null, withNotes, name, parts)); return@TextButton }
                 val pages = when (choice) {
                     0 -> null
                     1 -> {
@@ -1490,8 +1532,8 @@ private fun ExportDialog(vm: MainVM, book: Book, count: Int, current: Int, onDis
                     }
                     else -> chapterPages(chapterIdx)
                 }
-                onExport(pages, withNotes)
-            }) { Text("Choose where to save") }
+                onExport(ExportJob(pages, withNotes, name))
+            }, enabled = choice != 3 || parts.size in 1..200) { Text(if (choice == 3) "Choose a folder" else "Choose where to save") }
         },
         dismissButton = { TextButton(onDismiss) { Text("Cancel") } })
 }

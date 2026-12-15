@@ -275,17 +275,39 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
             .onFailure { Toast.makeText(app, "No app found to open PDFs", Toast.LENGTH_LONG).show() }
     }
 
-    fun exportPdf(b: Book, out: Uri, pages: List<Int>?, withNotes: Boolean) {
+    /** [parts]: split the book into these page ranges, each saved as its own PDF named "[title] p1-100" in the folder [out]. */
+    fun exportPdf(b: Book, out: Uri, pages: List<Int>?, withNotes: Boolean, title: String = b.name, parts: List<IntRange>? = null) {
         runCatching { Lib.exportFile(app).delete() }
-        export = ExportState("starting", "Exporting ${b.name}", "Getting ready…", null)
+        export = ExportState("starting", "Exporting $title", "Getting ready…", null)
         // runs in its own process with a progress notification
         val i = Intent(app, ExportService::class.java).setData(out)
-            .putExtra("src", b.uri).putExtra("book", b.id).putExtra("name", b.name).putExtra("notes", withNotes)
+            .putExtra("src", b.uri).putExtra("book", b.id).putExtra("name", title).putExtra("notes", withNotes)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
         pages?.let { i.putExtra("pages", it.toIntArray()) }
+        parts?.let { ps -> i.putExtra("parts", ps.flatMap { listOf(it.first, it.last) }.toIntArray()) }
         val started = runCatching { androidx.core.content.ContextCompat.startForegroundService(app, i) }.isSuccess
         Toast.makeText(app, if (started) "Exporting in the background. Progress is in your notifications." else "Couldn't start the export", Toast.LENGTH_LONG).show()
     }
+    /** An AI model is loaded and ready. */
+    val modelReady get() = llm.ready
+
+    /** Your own name for a book (blank: the file's name again). */
+    fun renameBook(b: Book, title: String) {
+        viewModelScope.launch(Dispatchers.IO) { db.rename(b.id, title.takeIf { it.trim() != b.file.substringBeforeLast('.') }); books = db.books() }
+    }
+
+    /** A short title for a book: the file's own stored title or its cleaned-up file name; with an AI model, the AI reads the first pages. */
+    suspend fun suggestTitle(b: Book, useAi: Boolean): String = withContext(Dispatchers.IO) {
+        val meta = if (b.kind == "pdf") runCatching { Pdfium.Doc(app, Uri.parse(b.uri)).use { it.title() } }.getOrNull() else null
+        val plain = TitleKit.suggest(b.file, meta)
+        if (!useAi || !llm.ready || generating) return@withContext plain
+        val first = runCatching { db.firstText(b.id) }.getOrDefault("")
+        if (first.isBlank()) return@withContext plain
+        var out = ""
+        runCatching { llm.generate(TitleKit.aiPrompt(b.file, first), null, 0.2, 120) { out = it } }
+        TitleKit.parseAi(out) ?: plain
+    }
+
     // ---------- notebooks ----------
     val notes: NoteStore get() = db
     /** The pen toolbar's choices, shared by books and notebooks. */

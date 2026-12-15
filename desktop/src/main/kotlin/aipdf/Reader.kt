@@ -139,6 +139,8 @@ private fun ReaderBody(s: AppState, req: ReadReq, doc: Doc, onClose: () -> Unit,
     var noteFor by remember { mutableStateOf<Annot?>(null) }
     var studyAsk by remember { mutableStateOf<Triple<Int, Int, String>?>(null) }
     var exportMsg by remember { mutableStateOf<String?>(null) }
+    var exportOpen by remember { mutableStateOf(false) }
+    var renameOpen by remember { mutableStateOf(false) }
     // a selection in a text book: (section, start, end) in that section's text
     var sel by remember { mutableStateOf<Triple<Int, Int, Int>?>(null) }
     val scope = rememberCoroutineScope()
@@ -237,6 +239,8 @@ private fun ReaderBody(s: AppState, req: ReadReq, doc: Doc, onClose: () -> Unit,
                             }
                         }
                     }) { Text("Save a copy with my notes") }
+                    TextButton({ exportOpen = true }) { Text("Export pages or parts…") }
+                    TextButton({ renameOpen = true }) { Text("Rename book…") }
                     exportMsg?.let { Text(it, Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.bodySmall) }
                 }
                 if (marking && pen.place == "top") penBar(false, false)
@@ -352,6 +356,8 @@ private fun ReaderBody(s: AppState, req: ReadReq, doc: Doc, onClose: () -> Unit,
     }
     studyAsk?.let { (a, b, t) -> MakeStudyDialog(s, book, a, b, t) { studyAsk = null } }
     if (nbPick) PickNotebookDialog(s.notes, { nbPick = false }) { nbPick = false; nbOpen = it }
+    if (renameOpen) RenameBookDialog(s, book) { renameOpen = false }
+    if (exportOpen) ExportPagesDialog(s, book, count, current, { exportOpen = false }) { msg -> exportMsg = msg }
     toNote?.let { clip -> AddToNoteDialog(s.notes, clip, { toNote = null }) { msg -> toNote = null; exportMsg = msg } }
 }
 
@@ -560,4 +566,87 @@ private fun ReaderPanel(s: AppState, book: Book, doc: Doc, annots: List<Annot>, 
             confirmButton = { TextButton({ val t = title.trim(); adding = false; if (t.isNotEmpty()) scope.launch(Dispatchers.IO) { s.addChapter(book.id, current, t); reload() } }) { Text("Add") } },
             dismissButton = { TextButton({ adding = false }) { Text("Cancel") } })
     }
+}
+
+
+/** Your own name for a book, with a suggested short title (the file keeps its name). */
+@Composable
+fun RenameBookDialog(s: AppState, b: Book, onDismiss: () -> Unit) {
+    var name by remember { mutableStateOf(b.name) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("Rename book") },
+        text = {
+            Column(Modifier.widthIn(min = 420.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Name in AI-PDF") }, maxLines = 3)
+                TextButton({ busy = true; scope.launch { name = s.suggestTitle(b, useAi = true); busy = false } }, enabled = !busy) {
+                    Text(if (busy) "Suggesting…" else "✨ Suggest a short title")
+                }
+                Text("File: ${b.file}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                Text("Only the name shown in the app changes; the file isn't renamed. Clear the box to use the file name again.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        confirmButton = { TextButton({ s.renameBook(b, name); onDismiss() }) { Text("Save") } },
+        dismissButton = { TextButton(onDismiss) { Text("Cancel") } })
+}
+
+/** Export pages as a new PDF, or the whole book in equal parts, with a short file name. */
+@Composable
+fun ExportPagesDialog(s: AppState, book: Book, count: Int, current: Int, onDismiss: () -> Unit, onMsg: (String) -> Unit) {
+    var split by remember { mutableStateOf(false) }
+    var from by remember { mutableStateOf("$current") }
+    var to by remember { mutableStateOf("$current") }
+    var per by remember { mutableStateOf("100") }
+    var notes by remember { mutableStateOf(true) }
+    var title by remember { mutableStateOf(book.name) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(book.id) { if (book.name == book.file.substringBeforeLast('.')) title = s.suggestTitle(book, useAi = false) }
+    val parts = TitleKit.parts(count, per.toIntOrNull() ?: 0)
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("Export to a new PDF") },
+        text = {
+            Column(Modifier.widthIn(min = 460.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(!split, { split = false }); Text("Pages"); Spacer(Modifier.width(16.dp))
+                    RadioButton(split, { split = true }); Text("Split the whole book into equal parts")
+                }
+                if (!split) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(from, { v -> from = v.filter { it.isDigit() } }, Modifier.width(110.dp), label = { Text("From") }, singleLine = true)
+                    OutlinedTextField(to, { v -> to = v.filter { it.isDigit() } }, Modifier.width(110.dp), label = { Text("To") }, singleLine = true)
+                    Text("of $count")
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(per, { v -> per = v.filter { it.isDigit() }.take(5) }, Modifier.width(140.dp), label = { Text("Pages each") }, singleLine = true)
+                        Text(if (parts.isEmpty()) "" else "${parts.size} PDFs")
+                    }
+                    if (parts.size > 1) Text("p. ${parts.first().first}–${parts.first().last}, p. ${parts[1].first}–${parts[1].last}, … p. ${parts.last().first}–${parts.last().last}",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), label = { Text("File name") }, maxLines = 3)
+                TextButton({ busy = true; scope.launch { title = s.suggestTitle(book, useAi = true); busy = false } }, enabled = !busy) {
+                    Text(if (busy) "Suggesting…" else if (s.modelReady) "✨ Suggest a short title (AI reads the first pages)" else "✨ Suggest a short title")
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(notes, { notes = it }); Text("Include my drawings, highlights and notes") }
+            }
+        },
+        confirmButton = {
+            TextButton({
+                val name = TitleKit.safeFile(title.ifBlank { book.name })
+                val a = (from.toIntOrNull() ?: 1).coerceIn(1, count); val b = (to.toIntOrNull() ?: a).coerceIn(1, count)
+                val dest: File? = if (split) javax.swing.JFileChooser(File(System.getProperty("user.home"))).run {
+                        fileSelectionMode = javax.swing.JFileChooser.DIRECTORIES_ONLY; dialogTitle = "Choose a folder for the parts"
+                        if (showSaveDialog(null) == javax.swing.JFileChooser.APPROVE_OPTION) selectedFile else null
+                    } else pickSave(TitleKit.partName(name, minOf(a, b)..maxOf(a, b)) + ".pdf")
+                if (dest != null) {
+                    onDismiss()
+                    // (outlives the dialog)
+                    CoroutineScope(Dispatchers.IO).launch {
+                        onMsg(runCatching { s.exportPages(book, dest, minOf(a, b), maxOf(a, b), if (split) per.toIntOrNull() else null, name, notes) { onMsg(it) } }
+                            .fold({ n -> if (split) "Saved $n PDFs in ${dest.name}." else "Saved ${dest.name}." }, { e -> ErrorLog.add("export pages", e); "Couldn't save: ${e.message}" }))
+                    }
+                }
+            }, enabled = !split || parts.size in 1..500) { Text(if (split) "Choose a folder" else "Choose where to save") }
+        },
+        dismissButton = { TextButton(onDismiss) { Text("Cancel") } })
 }

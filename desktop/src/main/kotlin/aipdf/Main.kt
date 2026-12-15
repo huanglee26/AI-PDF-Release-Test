@@ -335,6 +335,51 @@ class AppState(private val scope: CoroutineScope) {
     fun pageLabel(h: Hit) = "${h.book.take(60)} p. ${if (h.printed > 0) h.printed else h.page}"
 
     /** Saves a notebook as a PDF: its paper, typing (links as their labels) and drawing. */
+    /** Your own name for a book (blank or the file's name: the file's name again). */
+    fun renameBook(b: Book, title: String) {
+        runCatching { store.rename(b.id, title.takeIf { it.trim() != b.file.substringBeforeLast('.') }); books = store.books() }
+    }
+
+    /** A short title for a book: the file's own stored title or its cleaned-up file name; with an AI model, the AI reads the first pages. */
+    suspend fun suggestTitle(b: Book, useAi: Boolean): String = withContext(Dispatchers.IO) {
+        val meta = if (b.kind == "pdf") runCatching { Formats.openPdf(File(b.path)).use { it.documentInformation?.title } }.getOrNull() else null
+        val plain = TitleKit.suggest(b.file, meta)
+        val model = ai
+        if (!useAi || model == null || generating) return@withContext plain
+        val first = runCatching { store.firstText(b.id) }.getOrDefault("")
+        if (first.isBlank()) return@withContext plain
+        var out = ""
+        runCatching { model.generate(TitleKit.aiPrompt(b.file, first), null, 0.2, 120) { out = it } }
+        TitleKit.parseAi(out) ?: plain
+    }
+    val modelReady get() = ai != null
+
+    /**
+     * Saves pages of a book as new PDFs: one file [to] for pages [from]–[last], or, with [per], the whole book in parts of [per] pages
+     * as "[title] p1-100.pdf"… in the folder [to]. Your drawings and notes are drawn in when [notes]. Returns how many files were saved.
+     */
+    fun exportPages(b: Book, to: File, from: Int, last: Int, per: Int?, title: String, notes: Boolean, progress: (String) -> Unit): Int {
+        val src = File(b.path)
+        val annots = if (notes) runCatching { store.annots(b.id) }.getOrDefault(emptyList()).filter { it.type != "texthl" } else emptyList()
+        val base = if (annots.isEmpty()) src else File.createTempFile("aipdf-notes", ".pdf").also { tmp ->
+            progress("Drawing your notes in…"); PdfNotes.export(src, tmp, annots)
+        }
+        try {
+            Formats.openPdf(base).use { doc ->
+                val n = doc.numberOfPages
+                val ranges = if (per != null) TitleKit.parts(n, per) else listOf(from.coerceIn(1, n)..last.coerceIn(from.coerceIn(1, n), n))
+                ranges.forEachIndexed { k, r ->
+                    progress(if (ranges.size > 1) "Saving part ${k + 1} of ${ranges.size}…" else "Saving ${r.count()} pages…")
+                    org.apache.pdfbox.pdmodel.PDDocument().use { out ->
+                        for (p in r) out.importPage(doc.getPage(p - 1))
+                        out.save(if (per != null) File(to, TitleKit.partName(title, r) + ".pdf") else to)
+                    }
+                }
+                return ranges.size
+            }
+        } finally { if (base != src) base.delete() }
+    }
+
     fun exportNotebook(nb: Notebook, pages: List<NPage>, out: File): Result<Unit> = runCatching {
         org.apache.pdfbox.pdmodel.PDDocument().use { doc ->
             val font = org.apache.pdfbox.pdmodel.font.PDType1Font(org.apache.pdfbox.pdmodel.font.Standard14Fonts.FontName.HELVETICA)
@@ -1339,7 +1384,9 @@ object Covers {
 @Composable
 fun LibraryScreen(s: AppState, open: (Book) -> Unit) {
     var q by remember { mutableStateOf("") }
-    val list = s.books.filter { (s.category == null || it.category == s.category) && it.name.contains(q, true) }
+    val list = s.books.filter { (s.category == null || it.category == s.category) && (it.name.contains(q, true) || it.file.contains(q, true)) }
+    var renaming by remember { mutableStateOf<Book?>(null) }
+    renaming?.let { b -> RenameBookDialog(s, b) { renaming = null } }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(20.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Library", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
@@ -1353,6 +1400,8 @@ fun LibraryScreen(s: AppState, open: (Book) -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(18.dp), verticalArrangement = Arrangement.spacedBy(22.dp)) {
             items(list, key = { it.id }) { b ->
                 val cover by produceState<ImageBitmap?>(null, b.id, b.path) { value = withContext(coverPool) { Covers.get(b) } }
+                // right-click: rename
+                androidx.compose.foundation.ContextMenuArea(items = { listOf(androidx.compose.foundation.ContextMenuItem("Rename…") { renaming = b }) }) {
                 Column(Modifier.clip(RoundedCornerShape(8.dp)).clickable { open(b) }) {
                     Box(Modifier.fillMaxWidth().aspectRatio(0.7f).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)
                         .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
@@ -1364,6 +1413,7 @@ fun LibraryScreen(s: AppState, open: (Book) -> Unit) {
                     Text(b.name, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(when { !b.done -> "indexing…"; b.pages < 0 -> "couldn't read"; else -> "${b.pages} " + Formats.unitPlural(b.kind) },
                         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 }
             }
         }

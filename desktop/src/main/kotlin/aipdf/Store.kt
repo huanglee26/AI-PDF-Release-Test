@@ -4,7 +4,9 @@ import java.io.File
 import java.sql.Connection
 import java.sql.DriverManager
 
-data class Book(val id: Long, val path: String, val name: String, val category: String, val pages: Int, val done: Boolean, val kind: String, val poffset: Int = 0)
+/** [name]: the title shown (your own name for the book if you renamed it); [file]: the file's own name. */
+data class Book(val id: Long, val path: String, val name: String, val category: String, val pages: Int, val done: Boolean, val kind: String, val poffset: Int = 0,
+                val file: String = name)
 data class Hit(val fileId: Long, val book: String, val path: String, val page: Int, val text: String, val kind: String, val printed: Int = 0)
 
 /** Library index in SQLite: one row per book + a full-text (FTS5, BM25-ranked) table of page chunks. */
@@ -16,6 +18,8 @@ class Store(dbFile: File) : NoteStore {
             s.executeUpdate("CREATE VIRTUAL TABLE IF NOT EXISTS chunks_terms USING fts5vocab(chunks, 'row')")
             // printed page number = PDF page - poffset (NULL = not worked out yet)
             runCatching { s.executeUpdate("ALTER TABLE files ADD COLUMN poffset INTEGER") }
+            // your own name for a book (the file keeps its name)
+            runCatching { s.executeUpdate("ALTER TABLE files ADD COLUMN title TEXT") }
             // section titles per page ("Dengue › Treatment"), from each book's contents
             s.executeUpdate("CREATE TABLE IF NOT EXISTS plabels(file_id INTEGER, page INTEGER, label TEXT, PRIMARY KEY(file_id, page))")
             s.executeUpdate("CREATE TABLE IF NOT EXISTS labelled(file_id INTEGER PRIMARY KEY)")
@@ -29,8 +33,19 @@ class Store(dbFile: File) : NoteStore {
     }
 
     @Synchronized fun books(): List<Book> = c.prepareStatement(
-        "SELECT id,path,name,category,pages,done,kind,poffset FROM files ORDER BY name COLLATE NOCASE").use { p ->
-        p.executeQuery().use { r -> buildList { while (r.next()) add(Book(r.getLong(1), r.getString(2), r.getString(3), r.getString(4), r.getInt(5), r.getInt(6) == 1, r.getString(7) ?: "pdf", r.getInt(8))) } }
+        "SELECT id,path,COALESCE(NULLIF(title,''),name) AS shown,category,pages,done,kind,poffset,name FROM files ORDER BY shown COLLATE NOCASE").use { p ->
+        p.executeQuery().use { r -> buildList { while (r.next()) add(Book(r.getLong(1), r.getString(2), r.getString(3), r.getString(4), r.getInt(5), r.getInt(6) == 1, r.getString(7) ?: "pdf", r.getInt(8), r.getString(9) ?: "")) } }
+    }
+
+    /** Your own name for a book; blank goes back to the file's name. */
+    @Synchronized fun rename(id: Long, title: String?) = c.prepareStatement("UPDATE files SET title=? WHERE id=?").use { p ->
+        p.setString(1, title?.trim()?.ifBlank { null }); p.setLong(2, id); p.executeUpdate()
+    }
+
+    /** The text of a book's first pages (for suggesting its title). */
+    @Synchronized fun firstText(id: Long, pages: Int = 4): String = c.prepareStatement("SELECT text FROM chunks WHERE file_id=? AND page<=? ORDER BY rowid LIMIT 8").use { p ->
+        p.setLong(1, id); p.setInt(2, pages)
+        p.executeQuery().use { r -> buildString { while (r.next() && length < 2000) append(r.getString(1)).append('\n') } }
     }
 
     /** Returns the file id if it needs (re)indexing, or null if already up to date. */
