@@ -515,44 +515,25 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 15), NoteStor
     }
 
     /** Meaning vectors kept in memory as small whole numbers (-127..127): 4x less memory, same ranking. */
-    private class VecCache(val ids: LongArray, val files: LongArray, val dim: Int, val data: ByteArray) {
-        val index = HashMap<Long, Int>(ids.size * 2).also { m -> ids.forEachIndexed { i, id -> m[id] = i } }
-    }
-    @Volatile private var vecCache: VecCache? = null
+    @Volatile private var vecCache: VecIndex? = null
 
-    private fun vecs(): VecCache? {
+    /** Every passage's meaning vector, in plain arrays (see [VecIndex]): read once, kept until the library changes. */
+    private fun vecs(): VecIndex? {
         vecCache?.let { return it }
-        val ids = ArrayList<Long>(); val files = ArrayList<Long>(); val rows = ArrayList<ByteArray>()
-        var dim = 0
-        readableDatabase.rawQuery("SELECT id, file_id, v FROM vecs", null).use { c ->
+        var vi: VecIndex? = null
+        readableDatabase.rawQuery("SELECT id, file_id, v FROM vecs ORDER BY id", null).use { c ->
             while (c.moveToNext()) {
                 val bytes = c.getBlob(2); if (bytes.isEmpty()) continue
                 val fb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
-                if (dim == 0) dim = fb.remaining()
-                if (fb.remaining() != dim) continue
-                rows += ByteArray(dim) { j -> (fb.get(j) * 127f).roundToInt().coerceIn(-127, 127).toByte() }
-                ids += c.getLong(0); files += c.getLong(1)
+                val v = vi ?: VecIndex(fb.remaining(), 4096).also { vi = it }
+                if (fb.remaining() != v.dim) continue
+                v.add(c.getLong(0), c.getLong(1)) { fb.get(it) }
             }
         }
-        if (rows.isEmpty()) return null
-        val data = ByteArray(rows.size * dim)
-        rows.forEachIndexed { i, r -> r.copyInto(data, i * dim) }
-        return VecCache(ids.toLongArray(), files.toLongArray(), dim, data).also { vecCache = it }
+        return vi?.takeIf { it.size > 0 }?.trim()?.also { vecCache = it }
     }
 
-    private fun vecRank(qv: FloatArray, allowed: Set<Long>?, k: Int): List<Long> {
-        val vc = vecs() ?: return emptyList()
-        if (qv.size != vc.dim) return emptyList()
-        val scores = ArrayList<Pair<Long, Float>>(vc.ids.size)
-        for (i in vc.ids.indices) {
-            if (allowed != null && vc.files[i] !in allowed) continue
-            var s = 0f; val o = i * vc.dim
-            for (j in 0 until vc.dim) s += qv[j] * vc.data[o + j]
-            s /= 127f
-            scores += vc.ids[i] to s
-        }
-        return scores.sortedByDescending { it.second }.take(k).map { it.first }
-    }
+    private fun vecRank(qv: FloatArray, allowed: Set<Long>?, k: Int): List<Long> = vecs()?.top(qv, k, allowed) ?: emptyList()
 
     // ---------- keyword ranking (BM25 from FTS4 matchinfo) ----------
     private fun bm25Rank(terms: List<String>, category: String?, k: Int, only: Set<Long>? = null): List<Long> {
@@ -621,8 +602,8 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 15), NoteStor
         val base = top.mapNotNull { (id, s) ->
             val r = rows[id] ?: return@mapNotNull null
             if (books[r.fid] == null) return@mapNotNull null
-            val vi = vc?.index?.get(id)
-            val cos = vi?.let { i -> if (qv!!.size == vc.dim) (0 until vc.dim).sumOf { j -> (qv[j] * vc.data[i * vc.dim + j]).toDouble() } / 127.0 else 0.0 } ?: 0.0
+            val vi = vc?.indexOf(id)?.takeIf { it >= 0 }
+            val cos = vi?.let { i -> if (qv!!.size == vc.dim) vc.cosine(qv, i).toDouble() else 0.0 } ?: 0.0
             // books still being read have no meaning vectors yet: don't let that push them down
             val fair = if (qv != null && vi == null) kw[id] ?: 0.0 else 0.0
             id to s + fair + 0.03 * cos + fit.bonus(r.text) + if (r.fid to r.page in indexed) 0.012 else 0.0

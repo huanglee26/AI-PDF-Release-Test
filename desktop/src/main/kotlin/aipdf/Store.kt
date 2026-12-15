@@ -106,32 +106,24 @@ class Store(dbFile: File) : NoteStore {
         vecCache = null
     }
 
-    /** Vectors kept in memory as small whole numbers (-127..127): 4x less memory, same ranking. */
-    private class VecCache(val ids: LongArray, val files: LongArray, val dim: Int, val data: ByteArray) {
-        val index = HashMap<Long, Int>(ids.size * 2).also { m -> ids.forEachIndexed { i, id -> m[id] = i } }
-    }
-    @Volatile private var vecCache: VecCache? = null
-    private fun vecs(): VecCache? {
+    /** Every passage's meaning vector, in plain arrays (see [VecIndex]): read once, kept until the library changes. */
+    @Volatile private var vecCache: VecIndex? = null
+    private fun vecs(): VecIndex? {
         vecCache?.let { return it }
-        val ids = ArrayList<Long>(); val files = ArrayList<Long>(); val rows = ArrayList<ByteArray>(); var dim = 0
+        var vi: VecIndex? = null
         runCatching {
-            c.createStatement().use { st -> st.executeQuery("SELECT id, file_id, v FROM vecs").use { r ->
+            c.createStatement().use { st -> st.executeQuery("SELECT id, file_id, v FROM vecs ORDER BY id").use { r ->
                 while (r.next()) {
                     val bytes = r.getBytes(3) ?: continue; if (bytes.isEmpty()) continue
                     val fb = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
-                    if (dim == 0) dim = fb.remaining()
-                    if (fb.remaining() != dim) continue
-                    rows += ByteArray(dim) { j -> Math.round(fb.get(j) * 127f).coerceIn(-127, 127).toByte() }
-                    ids += r.getLong(1); files += r.getLong(2)
+                    val v = vi ?: VecIndex(fb.remaining(), 4096).also { vi = it }
+                    if (fb.remaining() != v.dim) continue
+                    v.add(r.getLong(1), r.getLong(2)) { fb.get(it) }
                 }
             } }
         }
-        if (rows.isEmpty()) return null
-        val data = ByteArray(rows.size * dim)
-        rows.forEachIndexed { i, row -> row.copyInto(data, i * dim) }
-        return VecCache(ids.toLongArray(), files.toLongArray(), dim, data).also { vecCache = it }
+        return vi?.takeIf { it.size > 0 }?.trim()?.also { vecCache = it }
     }
-    private fun cosine(qv: FloatArray, vc: VecCache, i: Int): Float { var s = 0f; val o = i * vc.dim; for (j in 0 until vc.dim) s += qv[j] * vc.data[o + j]; return s / 127f }
 
     @Synchronized fun addPages(id: Long, pages: List<Pair<Int, List<String>>>) {
         c.autoCommit = false
@@ -350,9 +342,7 @@ class Store(dbFile: File) : NoteStore {
         val vc = if (qv != null) vecs()?.takeIf { it.dim == qv.size } else null
         val allowed = only ?: category?.let { cat -> books.values.filter { it.category == cat }.map { it.id }.toSet() }
         val byMeaning = if (vc == null) emptyList() else {
-            val scored = ArrayList<Pair<Int, Float>>()
-            for (i in vc.ids.indices) { if (allowed != null && vc.files[i] !in allowed) continue; scored += i to cosine(qv!!, vc, i) }
-            val ids = scored.sortedByDescending { it.second }.take(60).map { vc.ids[it.first] }
+            val ids = vc.top(qv!!, 60, allowed)
             val missing = ids.filter { it !in rows }
             if (missing.isNotEmpty()) c.prepareStatement("SELECT rowid, file_id, page, text FROM chunks WHERE rowid IN (" + missing.joinToString(",") + ")").use { p ->
                 p.executeQuery().use { r -> while (r.next()) if (books[r.getLong(2)] != null) rows[r.getLong(1)] = Row(r.getLong(2), r.getInt(3), r.getString(4)) }
@@ -367,8 +357,8 @@ class Store(dbFile: File) : NoteStore {
         kw.forEachIndexed { r, id -> score[id] = (score[id] ?: 0.0) + 1.0 / (60 + r) }
         byMeaning.forEachIndexed { r, id -> score[id] = (score[id] ?: 0.0) + 1.0 / (60 + r) }
         val base = score.entries.map { (id, sc) ->
-            val vi = vc?.index?.get(id)
-            val cos = if (vi != null) cosine(qv!!, vc, vi).toDouble() else 0.0
+            val vi = vc?.indexOf(id)?.takeIf { it >= 0 }
+            val cos = if (vi != null) vc.cosine(qv!!, vi).toDouble() else 0.0
             // passages of books not yet prepared for meaning search keep their keyword score twice, so they aren't pushed down
             val fair = if (vc != null && vi == null) kw.indexOf(id).takeIf { it >= 0 }?.let { 1.0 / (60 + it) } ?: 0.0 else 0.0
             id to sc + fair + 0.03 * cos + fit.bonus(rows[id]!!.text) + if (rows[id]!!.let { it.fid to it.page } in indexed) 0.012 else 0.0

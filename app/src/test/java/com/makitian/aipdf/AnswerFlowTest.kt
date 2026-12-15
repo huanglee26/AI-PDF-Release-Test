@@ -440,6 +440,27 @@ class AnswerFlowTest {
         check("markdown", ResultKit.isResults(md) && md.contains("📘 **WHO Pocket Book** · 2 matches") && md.contains("(p. 45)"), md)
     }
 
+    @Test fun meaningSearchScalesToAThousandBooks() {
+        // 800,000 passages (about 1,000 books of 400 pages) with 100-number vectors
+        val dim = 100; val n = 800_000
+        val rnd = java.util.Random(7)
+        val vi = VecIndex(dim)
+        val t0 = System.nanoTime()
+        val tmp = FloatArray(dim)
+        for (i in 0 until n) { var norm = 0f; for (j in 0 until dim) { tmp[j] = rnd.nextGaussian().toFloat(); norm += tmp[j] * tmp[j] }
+            val s = kotlin.math.sqrt(norm); vi.add(i * 3L + 1, (i / 800).toLong()) { tmp[it] / s } }
+        val load = (System.nanoTime() - t0) / 1_000_000
+        val q = FloatArray(dim) { j -> vi.data[123_456 * dim + j] / 127f }
+        val t1 = System.nanoTime()
+        val top = vi.top(q, 60)
+        val ms = (System.nanoTime() - t1) / 1_000_000
+        check("finds itself first", top.first() == 123_456 * 3L + 1 && top.size == 60, top.take(3).toString())
+        check("index of", vi.indexOf(123_456 * 3L + 1) == 123_456 && vi.indexOf(2) == -1)
+        val only = vi.top(q, 10, setOf(5L, 154L)); check("only chosen books", only.all { id -> ((id - 1) / 3 / 800) in setOf(5L, 154L) } && only.first() == 123_456 * 3L + 1, only.toString())
+        println("VECTORS: $n passages, ${vi.data.size / 1_000_000} MB of numbers, loaded in $load ms, one search $ms ms")
+        check("fast enough", ms < 1500, ms.toString())
+    }
+
     @Test fun falseNotCoveredIsLookedAtAgain() = runBlocking {
         val gina = Src("GINA", "p.", 221, "Severe exacerbation: give ipratropium bromide with SABA, oral corticosteroids (prednisolone 40–50 mg), controlled oxygen, " +
             "and arrange transfer to acute care. Consider magnesium sulfate for severe exacerbations not responding to initial treatment.")

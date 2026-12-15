@@ -436,3 +436,52 @@ object Learn {
         return ws.isNotEmpty() && ws.all { w -> questionWords.any { q -> q.startsWith(w.take(maxOf(4, w.length - 2))) || w.startsWith(q.take(maxOf(4, q.length - 2))) } }
     }
 }
+
+/**
+ * Meaning vectors of every passage kept in memory as small whole numbers (-127..127), in plain arrays: about 100 bytes a passage
+ * (a library of 1,000 books, some 800,000 passages, takes about 90 MB). Ids must be added in increasing order.
+ */
+class VecIndex(val dim: Int, capacity: Int = 1024) {
+    var ids = LongArray(capacity); private set
+    var files = LongArray(capacity); private set
+    var data = ByteArray(capacity * dim); private set
+    var size = 0; private set
+
+    fun add(id: Long, file: Long, v: (Int) -> Float) {
+        if (size == ids.size) {
+            val n = ids.size * 2
+            ids = ids.copyOf(n); files = files.copyOf(n); data = data.copyOf(n * dim)
+        }
+        ids[size] = id; files[size] = file
+        val o = size * dim
+        for (j in 0 until dim) data[o + j] = Math.round(v(j) * 127f).coerceIn(-127, 127).toByte()
+        size++
+    }
+
+    /** Gives back the room kept for more (after loading). */
+    fun trim(): VecIndex { if (ids.size > size) { ids = ids.copyOf(size); files = files.copyOf(size); data = data.copyOf(size * dim) }; return this }
+
+    /** Where passage [id] is (-1 if it has no vector). */
+    fun indexOf(id: Long): Int { val i = java.util.Arrays.binarySearch(ids, 0, size, id); return if (i >= 0) i else -1 }
+
+    fun cosine(qv: FloatArray, i: Int): Float { var s = 0f; val o = i * dim; for (j in 0 until dim) s += qv[j] * data[o + j]; return s / 127f }
+
+    /** The [k] passages closest in meaning to [qv] (only in [allowed] books when given), best first. */
+    fun top(qv: FloatArray, k: Int, allowed: Set<Long>? = null): List<Long> {
+        if (qv.size != dim || k <= 0) return emptyList()
+        // a small min-heap of the best k so far: no list of every passage, no full sort
+        val hs = FloatArray(k); val hi = IntArray(k); var n = 0
+        fun down(i0: Int) { var i = i0; while (true) { val l = 2 * i + 1; val r = l + 1; var m = i
+            if (l < n && hs[l] < hs[m]) m = l; if (r < n && hs[r] < hs[m]) m = r; if (m == i) return
+            val ts = hs[i]; hs[i] = hs[m]; hs[m] = ts; val ti = hi[i]; hi[i] = hi[m]; hi[m] = ti; i = m } }
+        var lastFile = Long.MIN_VALUE; var lastOk = true
+        for (i in 0 until size) {
+            if (allowed != null) { val f = files[i]; if (f != lastFile) { lastFile = f; lastOk = f in allowed }; if (!lastOk) continue }
+            val s = cosine(qv, i)
+            if (n < k) { hs[n] = s; hi[n] = i; n++; var c = n - 1
+                while (c > 0) { val p = (c - 1) / 2; if (hs[p] <= hs[c]) break; val ts = hs[p]; hs[p] = hs[c]; hs[c] = ts; val ti = hi[p]; hi[p] = hi[c]; hi[c] = ti; c = p } }
+            else if (s > hs[0]) { hs[0] = s; hi[0] = i; down(0) }
+        }
+        return (0 until n).sortedByDescending { hs[it] }.map { ids[hi[it]] }
+    }
+}
