@@ -334,6 +334,20 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 15), NoteStor
         buildList { while (c.moveToNext()) add(c.getString(0)) }.fold("") { acc, t -> if (acc.isEmpty()) t else joinOverlap(acc, t.replace(LABEL, "")) }
     }
 
+    /** Every page of a book as the index holds it, with its section name (for "Export text for AI"). */
+    fun bookPages(id: Long): List<AiText.Page> = readableDatabase.rawQuery(
+        "SELECT CAST(page AS INTEGER), text FROM chunks WHERE file_id=CAST(? AS INTEGER) ORDER BY CAST(page AS INTEGER), rowid", arrayOf(id.toString())).use { c ->
+        val out = ArrayList<AiText.Page>()
+        var page = -1; var label: String? = null; val sb = StringBuilder()
+        fun flush() { if (page >= 0) out += AiText.Page(page, label?.let { labelParts(it) }?.takeUnless { junkLabel(it) }, sb.toString()) }
+        while (c.moveToNext()) {
+            val p = c.getInt(0); val t = c.getString(1) ?: ""
+            if (p != page) { flush(); page = p; sb.setLength(0); val (l, body) = AiText.splitLabel(t); label = l; sb.append(body.trim()) }
+            else { val joined = joinOverlap(sb.toString(), t); sb.setLength(0); sb.append(joined) }
+        }
+        flush(); out
+    }
+
     fun chunkCount(id: Long): Int = readableDatabase.rawQuery(
         "SELECT count(*) FROM chunks WHERE file_id=CAST(? AS INTEGER)", arrayOf(id.toString())).use { it.moveToFirst(); it.getInt(0) }
 

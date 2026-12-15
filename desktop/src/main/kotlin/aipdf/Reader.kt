@@ -141,6 +141,7 @@ private fun ReaderBody(s: AppState, req: ReadReq, doc: Doc, onClose: () -> Unit,
     var exportMsg by remember { mutableStateOf<String?>(null) }
     var exportOpen by remember { mutableStateOf(false) }
     var renameOpen by remember { mutableStateOf(false) }
+    var textOpen by remember { mutableStateOf(false) }
     // a selection in a text book: (section, start, end) in that section's text
     var sel by remember { mutableStateOf<Triple<Int, Int, Int>?>(null) }
     val scope = rememberCoroutineScope()
@@ -241,6 +242,7 @@ private fun ReaderBody(s: AppState, req: ReadReq, doc: Doc, onClose: () -> Unit,
                     }) { Text("Save a copy with my notes") }
                     TextButton({ exportOpen = true }) { Text("Export pages or parts…") }
                     TextButton({ renameOpen = true }) { Text("Rename book…") }
+                    TextButton({ textOpen = true }) { Text("Export text for an online AI…") }
                     exportMsg?.let { Text(it, Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.bodySmall) }
                 }
                 if (marking && pen.place == "top") penBar(false, false)
@@ -357,6 +359,7 @@ private fun ReaderBody(s: AppState, req: ReadReq, doc: Doc, onClose: () -> Unit,
     studyAsk?.let { (a, b, t) -> MakeStudyDialog(s, book, a, b, t) { studyAsk = null } }
     if (nbPick) PickNotebookDialog(s.notes, { nbPick = false }) { nbPick = false; nbOpen = it }
     if (renameOpen) RenameBookDialog(s, book) { renameOpen = false }
+    if (textOpen) AiTextDialog(s, book) { textOpen = false }
     if (exportOpen) ExportPagesDialog(s, book, count, current, { exportOpen = false }) { msg -> exportMsg = msg }
     toNote?.let { clip -> AddToNoteDialog(s.notes, clip, { toNote = null }) { msg -> toNote = null; exportMsg = msg } }
 }
@@ -649,4 +652,51 @@ fun ExportPagesDialog(s: AppState, book: Book, count: Int, current: Int, onDismi
             }, enabled = !split || parts.size in 1..500) { Text(if (split) "Choose a folder" else "Choose where to save") }
         },
         dismissButton = { TextButton(onDismiss) { Text("Cancel") } })
+}
+
+
+/** A book's text as Markdown for Claude, ChatGPT or Gemini: much smaller than the PDF, with every page labelled. */
+@Composable
+fun AiTextDialog(s: AppState, book: Book, onDismiss: () -> Unit) {
+    var split by remember { mutableStateOf(false) }
+    var per by remember { mutableStateOf("200") }
+    var title by remember { mutableStateOf(book.name) }
+    var msg by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val size by produceState<Pair<Int, Int>?>(null, book.id) { value = withContext(Dispatchers.IO) { s.textSize(book) } }
+    LaunchedEffect(book.id) { if (book.name == book.file.substringBeforeLast('.')) title = s.suggestTitle(book, useAi = false) }
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("Export text for an online AI") },
+        text = {
+            Column(Modifier.widthIn(min = 460.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("A Markdown file (.md) with the text the app read, every page labelled so the AI can cite it. Upload it to Claude, ChatGPT or Gemini " +
+                    "instead of the PDF: far smaller. Pictures are not included.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                size?.let { (pages, tokens) -> Text(if (pages == 0) "This book hasn't been read yet." else "$pages pages · ${AiText.size(tokens)}") }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(!split, { split = false }); Text("One file"); Spacer(Modifier.width(16.dp))
+                    RadioButton(split, { split = true }); Text("Split into parts")
+                }
+                if (split) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(per, { v -> per = v.filter { it.isDigit() }.take(5) }, Modifier.width(140.dp), label = { Text("Pages each") }, singleLine = true)
+                    size?.let { (pages, tokens) -> per.toIntOrNull()?.takeIf { it > 0 && pages > 0 }?.let { n ->
+                        val parts = (pages + n - 1) / n
+                        Text("$parts files, ${AiText.size(tokens / parts)} each on average", style = MaterialTheme.typography.bodySmall)
+                    } }
+                }
+                Text("A whole textbook is often too long for one chat: split it, upload the parts you need, or add them all to a project.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), label = { Text("File name") }, maxLines = 3)
+                msg?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
+            }
+        },
+        confirmButton = {
+            TextButton({
+                val name = TitleKit.safeFile(title.ifBlank { book.name })
+                val dest: File? = if (split) javax.swing.JFileChooser(File(System.getProperty("user.home"))).run {
+                        fileSelectionMode = javax.swing.JFileChooser.DIRECTORIES_ONLY; dialogTitle = "Choose a folder for the parts"
+                        if (showSaveDialog(null) == javax.swing.JFileChooser.APPROVE_OPTION) selectedFile else null
+                    } else pickSave("$name.md")
+                if (dest != null) { msg = "Saving…"; scope.launch(Dispatchers.IO) { msg = s.exportText(book, dest, name, if (split) per.toIntOrNull()?.takeIf { it > 0 } else null) } }
+            }, enabled = (size?.first ?: 0) > 0 && msg != "Saving…") { Text(if (split) "Choose a folder" else "Choose where to save") }
+        },
+        dismissButton = { TextButton(onDismiss) { Text("Close") } })
 }

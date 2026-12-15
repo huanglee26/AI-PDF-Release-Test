@@ -317,10 +317,16 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
     var menuOpen by remember { mutableStateOf(false) }
     var exportOpen by remember { mutableStateOf(false) }
     var renameOpen by remember { mutableStateOf(false) }
+    var textOpen by remember { mutableStateOf(false) }
     var noteFor by remember { mutableStateOf<Annot?>(null) }
     var readText by remember { mutableStateOf<String?>(null) }
-    var annotate by remember { mutableStateOf(isPdf && prefs.getBoolean("edit_${book.id}", false)) }
-    LaunchedEffect(annotate) { prefs.edit().putBoolean("edit_${book.id}", annotate).apply(); sel = null }
+    // opened at a place (a source, a link, a quiz): always in Read mode, so swiping moves through the book instead of drawing
+    var annotate by remember { mutableStateOf(isPdf && req.page == null && prefs.getBoolean("edit_${book.id}", false)) }
+    val firstMode = remember { booleanArrayOf(true) }
+    LaunchedEffect(annotate) {
+        if (!firstMode[0] || req.page == null) prefs.edit().putBoolean("edit_${book.id}", annotate).apply()
+        firstMode[0] = false; sel = null
+    }
     val pen = vm.pen
     // a notebook beside the book (under it when the phone is upright)
     var nbOpen by remember { mutableStateOf<Notebook?>(null) }
@@ -543,10 +549,12 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
                                 }, leadingIcon = { Icon(Icons.Outlined.FindInPage, null) })
                                 DropdownMenuItem({ Text("Read this book again") }, { menuOpen = false; vm.reindex(book) },
                                     leadingIcon = { Icon(Icons.Outlined.Refresh, null) })
+                                DropdownMenuItem({ Text("Export text for an online AI…") }, { menuOpen = false; textOpen = true },
+                                    leadingIcon = { Icon(Icons.Outlined.Description, null) })
                                 if (isPdf) {
                                     HorizontalDivider()
                                     DropdownMenuItem({ Text("Save a copy with my notes") }, {
-                                        menuOpen = false; saveJob.value = null to true; createPdf.launch("${book.name} (notes).pdf")
+                                        menuOpen = false; saveJob.value = ExportJob(null, true, book.name); createPdf.launch(TitleKit.safeFile("${book.name} (notes)") + ".pdf")
                                     }, leadingIcon = { Icon(Icons.Outlined.SaveAlt, null) })
                                     DropdownMenuItem({ Text("Export pages, a chapter or parts…") }, { menuOpen = false; exportOpen = true },
                                         leadingIcon = { Icon(Icons.Outlined.IosShare, null) })
@@ -882,9 +890,10 @@ private fun ReaderBody(vm: MainVM, req: ReadReq, doc: Doc, onAsk: (String) -> Un
             },
             confirmButton = { TextButton({ readText = null }) { Text("Close") } })
     }
-    if (jumpOpen && count > 0) JumpDialog(count, unit, { jumpOpen = false }) { go(it) }
+    if (jumpOpen && count > 0) JumpDialog(count, unit, current, { jumpOpen = false }) { go(it) }
     studyAsk?.let { (a, b, t) -> MakeStudyDialog(vm, book, a, b, t) { studyAsk = null } }
     if (renameOpen) RenameBookDialog(vm, book) { renameOpen = false }
+    if (textOpen) AiTextDialog(vm, book) { textOpen = false }
     if (exportOpen) ExportDialog(vm, book, count, current, { exportOpen = false }) { job ->
         exportOpen = false
         saveJob.value = job
@@ -1187,12 +1196,20 @@ private fun NoteDialog(a: Annot, onDismiss: () -> Unit, onSave: (String) -> Unit
 }
 
 @Composable
-private fun JumpDialog(count: Int, unit: String, onDismiss: () -> Unit, onGo: (Int) -> Unit) {
+private fun JumpDialog(count: Int, unit: String, current: Int, onDismiss: () -> Unit, onGo: (Int) -> Unit) {
     var t by remember { mutableStateOf("") }
+    var slide by remember { mutableFloatStateOf(current.toFloat()) }
     AlertDialog(onDismissRequest = onDismiss, title = { Text("Go to $unit") },
         text = {
-            OutlinedTextField(t, { s -> t = s.filter { it.isDigit() } }, singleLine = true, label = { Text("1 – $count") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(t, { s -> t = s.filter { it.isDigit() }; t.toIntOrNull()?.let { slide = it.coerceIn(1, count).toFloat() } }, singleLine = true,
+                    label = { Text("1 – $count") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                // or slide through the whole book
+                if (count > 1) {
+                    Slider(slide, { slide = it; t = it.toInt().toString() }, valueRange = 1f..count.toFloat())
+                    Text("$unit ${slide.toInt()} of $count", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
         },
         confirmButton = { TextButton({ t.toIntOrNull()?.let { onGo(it.coerceIn(1, count)) }; onDismiss() }) { Text("Go") } },
         dismissButton = { TextButton(onDismiss) { Text("Cancel") } })
@@ -1536,4 +1553,53 @@ private fun ExportDialog(vm: MainVM, book: Book, count: Int, current: Int, onDis
             }, enabled = choice != 3 || parts.size in 1..200) { Text(if (choice == 3) "Choose a folder" else "Choose where to save") }
         },
         dismissButton = { TextButton(onDismiss) { Text("Cancel") } })
+}
+
+
+/** A book's text as Markdown for Claude, ChatGPT or Gemini: much smaller than the PDF, with every page labelled. */
+@Composable
+fun AiTextDialog(vm: MainVM, book: Book, onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var split by remember { mutableStateOf(false) }
+    var per by remember { mutableStateOf("200") }
+    var title by remember { mutableStateOf(book.name) }
+    var msg by remember { mutableStateOf<String?>(null) }
+    val size by produceState<Pair<Int, Int>?>(null, book.id) { value = vm.textSize(book) }
+    LaunchedEffect(book.id) { if (book.name == book.file.substringBeforeLast('.')) title = vm.suggestTitle(book, useAi = false) }
+    fun go(uri: Uri?, parts: Int?) { if (uri != null) { msg = "Saving…"; scope.launch { msg = vm.exportText(book, uri, TitleKit.safeFile(title.ifBlank { book.name }), parts) } } }
+    val one = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { go(it, null) }
+    val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        uri?.let { runCatching { ctx.contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) } }
+        go(uri, per.toIntOrNull()?.takeIf { it > 0 })
+    }
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("Export text for an online AI") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("A Markdown file (.md) with the text the app read, every page labelled so the AI can cite it. Upload it to Claude, ChatGPT or Gemini " +
+                    "instead of the PDF: far smaller. Pictures are not included.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                size?.let { (pages, tokens) ->
+                    Text(if (pages == 0) "This book hasn't been read yet." else "$pages pages · ${AiText.size(tokens)}", style = MaterialTheme.typography.bodyMedium)
+                }
+                Row(Modifier.fillMaxWidth().selectable(!split) { split = false }, verticalAlignment = Alignment.CenterVertically) { RadioButton(!split, null); Text("One file") }
+                Row(Modifier.fillMaxWidth().selectable(split) { split = true }, verticalAlignment = Alignment.CenterVertically) { RadioButton(split, null); Text("Split into parts") }
+                if (split) {
+                    OutlinedTextField(per, { v -> per = v.filter { it.isDigit() }.take(5) }, Modifier.width(140.dp), label = { Text("Pages each") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                    size?.let { (pages, tokens) -> per.toIntOrNull()?.takeIf { it > 0 && pages > 0 }?.let { n ->
+                        val parts = (pages + n - 1) / n
+                        Text("$parts files, ${AiText.size(tokens / parts)} each on average", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } }
+                }
+                Text("A whole textbook is often too long for one chat: split it, upload the parts you need, or add them all to a project.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), label = { Text("File name") }, maxLines = 3)
+                msg?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary) }
+            }
+        },
+        confirmButton = {
+            TextButton({ if (split) folder.launch(null) else one.launch(TitleKit.safeFile(title.ifBlank { book.name }) + ".md") },
+                enabled = (size?.first ?: 0) > 0 && msg != "Saving…") { Text(if (split) "Choose a folder" else "Choose where to save") }
+        },
+        dismissButton = { TextButton(onDismiss) { Text("Close") } })
 }

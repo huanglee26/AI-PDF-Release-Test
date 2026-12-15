@@ -380,6 +380,20 @@ class AppState(private val scope: CoroutineScope) {
         } finally { if (base != src) base.delete() }
     }
 
+    /** A book's text as Markdown for an online AI: one file [to], or parts of [per] pages into the folder [to]. Returns a short report. */
+    fun exportText(b: Book, to: File, title: String, per: Int?): String = runCatching {
+        val pages = store.bookPages(b.id)
+        if (pages.isEmpty()) return@runCatching "Nothing to export: this book hasn't been read yet."
+        val unit = Formats.unit(b.kind)
+        if (per == null) { to.writeText(AiText.file(title, unit, pages)); "Saved ${to.name}: ${AiText.size(AiText.tokens(pages))}." }
+        else {
+            val groups = pages.chunked(per)
+            groups.forEach { g -> val r = g.first().n..g.last().n; File(to, TitleKit.partName(title, r) + ".md").writeText(AiText.file(title, unit, g, "$unit ${r.first}–${r.last}")) }
+            "Saved ${groups.size} files in ${to.name}, ${AiText.size(groups.maxOf { AiText.tokens(it) })} or less each."
+        }
+    }.getOrElse { "Couldn't save: ${it.message}" }
+    fun textSize(b: Book): Pair<Int, Int> = runCatching { store.bookPages(b.id).let { it.size to AiText.tokens(it) } }.getOrDefault(0 to 0)
+
     fun exportNotebook(nb: Notebook, pages: List<NPage>, out: File): Result<Unit> = runCatching {
         org.apache.pdfbox.pdmodel.PDDocument().use { doc ->
             val font = org.apache.pdfbox.pdmodel.font.PDType1Font(org.apache.pdfbox.pdmodel.font.Standard14Fonts.FontName.HELVETICA)
@@ -576,6 +590,19 @@ class AppState(private val scope: CoroutineScope) {
     var suggestClearer by mutableStateOf(prefs.getBoolean("suggestclearer", true)); private set
     var compareMode by mutableStateOf(false)
     var chosenBooks by mutableStateOf<Set<Long>>(emptySet())
+    /** Saved groups of books ("Pedia books"), picked with one tap; and the books picked most recently, newest first. */
+    var bookSets by mutableStateOf(loadSets()); private set
+    var recentPicked by mutableStateOf(prefs.get("recentPicked", "").split(',').mapNotNull { it.toLongOrNull() }); private set
+    private fun loadSets(): Map<String, Set<Long>> = prefs.get("bookSets", "").lines().mapNotNull { l ->
+        l.split('\t').takeIf { it.size == 2 }?.let { (n, ids) -> n to ids.split(',').mapNotNull { it.toLongOrNull() }.toSet() } }.toMap()
+    private fun storeSets() = prefs.put("bookSets", bookSets.entries.joinToString("\n") { (n, ids) -> n.replace('\t', ' ').replace('\n', ' ') + "\t" + ids.joinToString(",") })
+    fun saveSet(name: String, ids: Set<Long>) { if (name.isNotBlank() && ids.isNotEmpty()) { bookSets = bookSets + (name.trim() to ids); storeSets() } }
+    fun deleteSet(name: String) { bookSets = bookSets - name; storeSets() }
+    /** Search only these books (empty: all), and remember them as recently picked. */
+    fun chooseBooks(ids: Set<Long>) {
+        chosenBooks = ids; if (ids.isNotEmpty()) category = null
+        recentPicked = (ids.toList() + recentPicked).distinct().take(12); prefs.put("recentPicked", recentPicked.joinToString(","))
+    }
     val aiReady get() = ai != null
     fun changeFreedom(v: String) { freedom = v; prefs.put("freedom", v) }
     fun changePassages(n: Int) { passages = n.coerceIn(3, 10); prefs.putInt("passages", passages) }
@@ -1156,6 +1183,7 @@ fun FilterMenu(s: AppState) {
             DropdownMenuItem({ Text("All books") }, { s.category = null; s.chosenBooks = emptySet(); open = false })
             s.categories().forEach { c -> DropdownMenuItem({ Text(c) }, { s.category = c; s.chosenBooks = emptySet(); open = false }) }
             HorizontalDivider()
+            s.bookSets.forEach { (name, ids) -> DropdownMenuItem({ Text("📚 $name (${ids.size})") }, { s.chooseBooks(ids); open = false }) }
             DropdownMenuItem({ Text("Choose books…") }, { open = false; choose = true }, leadingIcon = { Icon(Icons.Outlined.Checklist, null) })
         }
         if (choose) BookChooser(s) { choose = false }

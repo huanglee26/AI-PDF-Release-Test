@@ -30,6 +30,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -277,6 +278,7 @@ fun FilterPill(vm: MainVM) {
             DropdownMenuItem({ Text("All books") }, { vm.category = null; vm.chosenBooks = emptySet(); open = false })
             vm.categories().forEach { c -> DropdownMenuItem({ Text(c) }, { vm.category = c; vm.chosenBooks = emptySet(); open = false }) }
             HorizontalDivider()
+            vm.bookSets.forEach { (name, ids) -> DropdownMenuItem({ Text("📚 $name (${ids.size})") }, { vm.chooseBooks(ids); open = false }) }
             DropdownMenuItem({ Text("Choose books…") }, { open = false; choose = true },
                 leadingIcon = { Icon(Icons.Outlined.Checklist, null) })
         }
@@ -854,17 +856,40 @@ fun ExportCard(vm: MainVM) {
 
 
 /** Pick exactly which books answers come from (search, tick, Done). */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun BookChooser(vm: MainVM, onDone: () -> Unit) {
     var picked by remember { mutableStateOf(vm.chosenBooks) }
     var find by remember { mutableStateOf("") }
-    val list = vm.books.filter { it.done && it.pages > 0 && (find.isBlank() || it.name.contains(find, true) || it.category.contains(find, true)) }
+    var naming by remember { mutableStateOf<String?>(null) }
+    // picked and recently picked books first, then A–Z
+    val order = (vm.chosenBooks.toList() + vm.recentPicked).distinct().withIndex().associate { it.value to it.index }
+    val list = vm.books.filter { it.done && it.pages > 0 && (find.isBlank() || it.name.contains(find, true) || it.file.contains(find, true) || it.category.contains(find, true)) }
+        .sortedBy { order[it.id] ?: Int.MAX_VALUE }
     AlertDialog(onDismissRequest = onDone,
         title = { Text("Search only these books") },
         text = {
             Column {
                 OutlinedTextField(find, { find = it }, Modifier.fillMaxWidth(), placeholder = { Text("Find a book") }, singleLine = true,
                     leadingIcon = { Icon(Icons.Outlined.Search, null) })
+                // book sets: tap to pick, press and hold to delete
+                if (vm.bookSets.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    vm.bookSets.forEach { (name, ids) ->
+                        var askDelete by remember { mutableStateOf(false) }
+                        Box {
+                            Surface(Modifier.combinedClickable(onClick = { picked = ids }, onLongClick = { askDelete = true }), shape = RoundedCornerShape(50),
+                                color = if (picked == ids) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest) {
+                                Text("📚 $name (${ids.size})", Modifier.padding(10.dp, 6.dp), style = MaterialTheme.typography.labelMedium)
+                            }
+                            DropdownMenu(askDelete, { askDelete = false }) { DropdownMenuItem({ Text("Delete \"$name\"") }, { vm.deleteSet(name); askDelete = false }) }
+                        }
+                    }
+                }
+                val n = naming
+                if (n != null) Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(n, { naming = it }, Modifier.weight(1f), label = { Text("Name of this set") }, singleLine = true)
+                    TextButton({ vm.saveSet(n, picked); naming = null }, enabled = n.isNotBlank()) { Text("Save") }
+                } else if (picked.isNotEmpty()) TextButton({ naming = "" }, contentPadding = PaddingValues(0.dp)) { Text("Save these ${picked.size} as a set…") }
                 Spacer(Modifier.height(6.dp))
                 LazyColumn(Modifier.heightIn(max = 380.dp)) {
                     items(list, key = { it.id }) { b ->
@@ -880,6 +905,6 @@ fun BookChooser(vm: MainVM, onDone: () -> Unit) {
                 }
             }
         },
-        confirmButton = { TextButton({ vm.chosenBooks = picked; if (picked.isNotEmpty()) vm.category = null; onDone() }) { Text(if (picked.isEmpty()) "All books" else "Search ${picked.size}") } },
+        confirmButton = { TextButton({ vm.chooseBooks(picked); onDone() }) { Text(if (picked.isEmpty()) "All books" else "Search ${picked.size}") } },
         dismissButton = { TextButton({ picked = emptySet() }) { Text("Clear") } })
 }

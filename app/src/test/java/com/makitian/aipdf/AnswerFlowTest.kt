@@ -400,6 +400,11 @@ class AnswerFlowTest {
         check("part name", TitleKit.partName("Robbins & Cotran", 631..730) == "Robbins & Cotran p631-730")
         check("AI reply", TitleKit.parseAi("Title: **Robbins Basic Pathology, 10th edition**\nmore") == "Robbins Basic Pathology, 10th edition")
         check("AI refusal", TitleKit.parseAi("Sorry, I can't tell.") == null)
+        val md = AiText.file("Robbins", "p.", listOf(AiText.Page(1, "Cell injury", "Cells die.\n\n\n\nBy necrosis."), AiText.Page(2, "Cell injury", "Apoptosis."), AiText.Page(3, null, " ")))
+        check("ai text", md.startsWith("# Robbins\n") && md.contains("## Robbins, p. 1 · Cell injury\n\nCells die.\n\nBy necrosis.") &&
+            md.contains("## Robbins, p. 2\n\nApoptosis.") && !md.contains("p. 3"), md)
+        check("label split", AiText.splitLabel("[Dengue › Treatment] Give fluids.") == ("Dengue › Treatment" to "Give fluids."))
+        check("size words", AiText.size(85_400) == "about 85,000 tokens")
     }
 
     @Test fun falseNotCoveredIsLookedAtAgain() = runBlocking {

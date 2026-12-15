@@ -85,3 +85,43 @@ object TitleKit {
         ?.trim('*', '"', '“', '”', '\'', '`', '.', ' ')
         ?.takeIf { it.length in 3..120 && it.any(Char::isLetter) && !it.contains("I can", true) && !it.contains("sorry", true) }
 }
+
+/**
+ * A book's indexed text as one Markdown file for an online AI (Claude, ChatGPT, Gemini…): every page labelled with the book and
+ * page so the AI can cite it, section names kept, table rows as "a | b | c". Far smaller than the PDF. Pictures are not included.
+ */
+object AiText {
+    /** One page: number, section name (or null), text. */
+    class Page(val n: Int, val section: String?, val text: String)
+
+    /** Roughly how many tokens (word pieces) an AI counts for this text. */
+    fun tokens(text: String) = (text.length / 4.0).toInt()
+    fun tokens(pages: List<Page>) = pages.sumOf { it.text.length + 40 } / 4
+
+    fun file(title: String, unit: String, pages: List<Page>, part: String? = null): String = buildString {
+        append("# ").append(title).append(part?.let { " ($it)" } ?: "").append("\n\n")
+        append("_Text of this book as read by AI-PDF, for reading by an AI. Each page starts with \"## $title, $unit N\": ")
+        append("cite those pages. Pictures and figures are not included; tables are written row by row with \" | \" between columns._\n")
+        var last: String? = null
+        for (p in pages) {
+            val body = p.text.trim()
+            if (body.isEmpty()) continue
+            append("\n## ").append(title).append(", ").append(unit).append(' ').append(p.n)
+            if (p.section != null && p.section != last) append(" · ").append(p.section)
+            last = p.section ?: last
+            append("\n\n").append(body.replace(Regex("\n{3,}"), "\n\n")).append('\n')
+        }
+    }
+
+    /** "about 85,000 tokens" in words people can use. */
+    fun size(tokens: Int) = when {
+        tokens < 1000 -> "under 1,000 tokens"
+        else -> "about " + "%,d".format((tokens + 500) / 1000 * 1000) + " tokens"
+    }
+
+    /** Splits a section label ("[Dengue › Treatment] text…") off the start of a page's text. */
+    fun splitLabel(t: String): Pair<String?, String> {
+        val m = Regex("^\\[([^\\]]{1,200})\\]\\s*").find(t) ?: return null to t
+        return m.groupValues[1].trim() to t.substring(m.range.last + 1)
+    }
+}

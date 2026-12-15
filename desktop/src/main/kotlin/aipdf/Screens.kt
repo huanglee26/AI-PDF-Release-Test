@@ -99,13 +99,29 @@ fun SavedScreen(s: AppState, open: (Hit, List<String>) -> Unit) {
 fun BookChooser(s: AppState, onDismiss: () -> Unit) {
     var picked by remember { mutableStateOf(s.chosenBooks) }
     var filter by remember { mutableStateOf("") }
+    var naming by remember { mutableStateOf<String?>(null) }
+    // picked and recently picked books first, then A–Z
+    val order = (s.chosenBooks.toList() + s.recentPicked).distinct().withIndex().associate { it.value to it.index }
     AlertDialog(onDismissRequest = onDismiss, title = { Text("Answer from these books") },
         text = {
             Column(Modifier.heightIn(max = 520.dp).widthIn(min = 420.dp)) {
                 OutlinedTextField(filter, { filter = it }, Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("Find a book") })
+                // book sets: click to pick, right-click to delete
+                if (s.bookSets.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    s.bookSets.forEach { (name, ids) ->
+                        androidx.compose.foundation.ContextMenuArea(items = { listOf(androidx.compose.foundation.ContextMenuItem("Delete \"$name\"") { s.deleteSet(name) }) }) {
+                            FilterChip(picked == ids, { picked = ids }, { Text("📚 $name (${ids.size})") })
+                        }
+                    }
+                }
+                val n = naming
+                if (n != null) Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(n, { naming = it }, Modifier.weight(1f), label = { Text("Name of this set") }, singleLine = true)
+                    TextButton({ s.saveSet(n, picked); naming = null }, enabled = n.isNotBlank()) { Text("Save") }
+                } else if (picked.isNotEmpty()) TextButton({ naming = "" }) { Text("Save these ${picked.size} as a set…") }
                 Spacer(Modifier.height(6.dp))
                 LazyColumn(Modifier.weight(1f, fill = false)) {
-                    items(s.books.filter { filter.isBlank() || it.name.contains(filter, true) }, key = { it.id }) { b ->
+                    items(s.books.filter { filter.isBlank() || it.name.contains(filter, true) || it.file.contains(filter, true) }.sortedBy { order[it.id] ?: Int.MAX_VALUE }, key = { it.id }) { b ->
                         Row(Modifier.fillMaxWidth().clickable { picked = if (b.id in picked) picked - b.id else picked + b.id }, verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(b.id in picked, { picked = if (it) picked + b.id else picked - b.id })
                             Text(b.name, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -115,7 +131,7 @@ fun BookChooser(s: AppState, onDismiss: () -> Unit) {
                 }
             }
         },
-        confirmButton = { TextButton({ s.chosenBooks = picked; if (picked.isNotEmpty()) s.category = null; onDismiss() }) { Text(if (picked.isEmpty()) "Use all books" else "Use ${picked.size}") } },
+        confirmButton = { TextButton({ s.chooseBooks(picked); onDismiss() }) { Text(if (picked.isEmpty()) "Use all books" else "Use ${picked.size}") } },
         dismissButton = { TextButton(onDismiss) { Text("Cancel") } })
 }
 

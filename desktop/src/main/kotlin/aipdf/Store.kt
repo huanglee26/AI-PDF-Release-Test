@@ -230,6 +230,24 @@ class Store(dbFile: File) : NoteStore {
     @Synchronized fun needOffset(): List<Long> = c.prepareStatement("SELECT id FROM files WHERE done=1 AND pages>0 AND kind='pdf' AND poffset IS NULL").use { p ->
         p.executeQuery().use { r -> buildList { while (r.next()) add(r.getLong(1)) } }
     }
+    /** Every page of a book as the index holds it, with its section name (for "Export text for AI"). */
+    @Synchronized fun bookPages(id: Long): List<AiText.Page> {
+        val labels = HashMap<Int, String>()
+        c.prepareStatement("SELECT page, label FROM plabels WHERE file_id=?").use { p ->
+            p.setLong(1, id); p.executeQuery().use { r -> while (r.next()) labels[r.getInt(1)] = r.getString(2) ?: "" }
+        }
+        val texts = LinkedHashMap<Int, StringBuilder>()
+        c.prepareStatement("SELECT page, text FROM chunks WHERE file_id=? ORDER BY CAST(page AS INTEGER), rowid").use { p ->
+            p.setLong(1, id)
+            p.executeQuery().use { r -> while (r.next()) {
+                val sb = texts.getOrPut(r.getInt(1)) { StringBuilder() }
+                val t = r.getString(2) ?: ""
+                if (sb.isNotEmpty()) sb.append('\n'); sb.append(t)
+            } }
+        }
+        return texts.map { (pg, sb) -> AiText.Page(pg, labels[pg]?.takeIf { it.isNotBlank() }, sb.toString()) }
+    }
+
     @Synchronized fun pageText(id: Long, page: Int): String = c.prepareStatement("SELECT text FROM chunks WHERE file_id=? AND page=?").use { p ->
         p.setLong(1, id); p.setInt(2, page)
         p.executeQuery().use { r -> buildList { while (r.next()) add(r.getString(1)) } }.joinToString(" ")

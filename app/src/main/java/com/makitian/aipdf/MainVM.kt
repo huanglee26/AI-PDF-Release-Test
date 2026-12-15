@@ -100,6 +100,22 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
     var category by mutableStateOf<String?>(null)
     /** Books chosen in the filter (Choose books…); empty = the whole shelf. */
     var chosenBooks by mutableStateOf<Set<Long>>(emptySet())
+    /** Saved groups of books ("Pedia books"), picked with one tap; and the books picked most recently, newest first. */
+    var bookSets by mutableStateOf(loadSets()); private set
+    var recentPicked by mutableStateOf(prefs.getString("recentPicked", "")!!.split(',').mapNotNull { it.toLongOrNull() }); private set
+    private fun loadSets(): Map<String, Set<Long>> = runCatching {
+        val o = org.json.JSONObject(prefs.getString("bookSets", "{}")!!)
+        o.keys().asSequence().associateWith { k -> o.getJSONArray(k).let { a -> (0 until a.length()).map { a.getLong(it) }.toSet() } }
+    }.getOrDefault(emptyMap())
+    private fun storeSets() = prefs.edit().putString("bookSets", org.json.JSONObject(bookSets.mapValues { org.json.JSONArray(it.value.toList()) }).toString()).apply()
+    fun saveSet(name: String, ids: Set<Long>) { if (name.isNotBlank() && ids.isNotEmpty()) { bookSets = bookSets + (name.trim() to ids); storeSets() } }
+    fun deleteSet(name: String) { bookSets = bookSets - name; storeSets() }
+    /** Search only these books (empty: all), and remember them as recently picked. */
+    fun chooseBooks(ids: Set<Long>) {
+        chosenBooks = ids; if (ids.isNotEmpty()) category = null
+        recentPicked = (ids.toList() + recentPicked).distinct().take(12)
+        prefs.edit().putString("recentPicked", recentPicked.joinToString(",")).apply()
+    }
     var folder by mutableStateOf(prefs.getString("tree", null)); private set
     var modelInfo by mutableStateOf("None — search-only mode"); private set
     var useGpu by mutableStateOf(prefs.getBoolean("gpu", true)); private set
@@ -288,6 +304,31 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
         val started = runCatching { androidx.core.content.ContextCompat.startForegroundService(app, i) }.isSuccess
         Toast.makeText(app, if (started) "Exporting in the background. Progress is in your notifications." else "Couldn't start the export", Toast.LENGTH_LONG).show()
     }
+    /** A book's text as Markdown files for an online AI: one file [out], or parts of [per] pages into the folder [out]. Returns a short report. */
+    suspend fun exportText(b: Book, out: Uri, title: String, per: Int?): String = withContext(Dispatchers.IO) {
+        runCatching {
+            val pages = db.bookPages(b.id)
+            if (pages.isEmpty()) return@runCatching "Nothing to export: this book hasn't been read yet."
+            val unit = Formats.unit(b.kind)
+            val groups = if (per == null) listOf(pages) else pages.chunked(per)
+            fun write(dest: Uri, text: String) = app.contentResolver.openOutputStream(dest, "wt")!!.use { it.write(text.toByteArray()) }
+            if (per == null) { write(out, AiText.file(title, unit, pages)); "Saved: ${AiText.size(AiText.tokens(pages))}." }
+            else {
+                val folder = android.provider.DocumentsContract.buildDocumentUriUsingTree(out, android.provider.DocumentsContract.getTreeDocumentId(out))
+                groups.forEach { g ->
+                    val r = g.first().n..g.last().n
+                    val f = android.provider.DocumentsContract.createDocument(app.contentResolver, folder, "text/markdown", TitleKit.partName(title, r) + ".md")
+                        ?: error("Couldn't make a file in that folder")
+                    write(f, AiText.file(title, unit, g, "$unit ${r.first}–${r.last}"))
+                }
+                "Saved ${groups.size} files, ${AiText.size(groups.maxOf { AiText.tokens(it) })} or less each."
+            }
+        }.getOrElse { "Couldn't save: ${it.message}" }
+    }
+
+    /** How much text a book has, for the export dialog. */
+    suspend fun textSize(b: Book): Pair<Int, Int> = withContext(Dispatchers.IO) { db.bookPages(b.id).let { it.size to AiText.tokens(it) } }
+
     /** An AI model is loaded and ready. */
     val modelReady get() = llm.ready
 
