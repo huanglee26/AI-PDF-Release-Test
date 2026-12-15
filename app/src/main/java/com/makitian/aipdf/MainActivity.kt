@@ -475,7 +475,17 @@ fun Messages(vm: MainVM, modifier: Modifier, onSource: (Hit, List<String>) -> Un
                     Text(m.status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 val notFound = m.text.trimStart().startsWith("Not found")
-                if (m.text.isNotEmpty()) {
+                val results = ResultKit.isResults(m.text) && m.sources.isNotEmpty()
+                if (results) {
+                    // no AI model: the results themselves, grouped by book, with filters
+                    val q = vm.msgs.getOrNull(vm.msgs.indexOf(m) - 1)?.text ?: ""
+                    val ins = remember(m.sources) { vm.resultsIn(m.sources) }
+                    val also = remember(q) { (Db.terms(Db.expand(q)) - Db.terms(q).toSet()).filter { it.length >= 3 } }
+                    var calcOpen by remember { mutableStateOf(false) }
+                    SearchResultsView(q, m.terms, ins, Formats::unit, also, onOpen = { r -> m.sources.getOrNull(r.rank)?.let { onSource(it, m.terms) } },
+                        onSearch = { w -> vm.ask(w) }, onCalc = if (vm.calcOn && Calc.weight(q) != null) ({ calcOpen = true }) else null)
+                    if (calcOpen) CalculatorsDialog(onDismiss = { calcOpen = false })
+                } else if (m.text.isNotEmpty()) {
                     if (notFound) OutlinedCard(colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
                         Row(Modifier.padding(12.dp)) {
@@ -503,7 +513,7 @@ fun Messages(vm: MainVM, modifier: Modifier, onSource: (Hit, List<String>) -> Un
                             }
                         }
                     }
-                } else if (m.sources.isNotEmpty()) {
+                } else if (m.sources.isNotEmpty() && !results) {
                     // sources the answer used first; the rest are folded away
                     val used = m.cited
                     val all = used.isEmpty() || notFound

@@ -1,0 +1,159 @@
+package com.makitian.aipdf
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+
+/** A line with the question's words and the numbers in bold. */
+fun boldTerms(text: String, terms: List<String>): AnnotatedString = buildAnnotatedString {
+    var i = 0
+    for (r in ResultKit.boldRanges(text, terms)) {
+        append(text.substring(i, r.first))
+        pushStyle(SpanStyle(fontWeight = FontWeight.Bold)); append(text.substring(r.first, r.last + 1)); pop()
+        i = r.last + 1
+    }
+    append(text.substring(i))
+}
+
+/**
+ * Search results without an AI model: one card per book (the best 5 first, then "More books"), its section, the best lines in
+ * bullets and table rows as a small table, the full passages on request; filters by folder, book, type and tables; sort; a search
+ * within the results; the other words searched (tap one to search it alone); and a calculator shortcut. Shared by both apps.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SearchResultsView(question: String, terms: List<String>, ins: List<ResultKit.In>, unit: (String) -> String, alsoSearched: List<String>,
+                      onOpen: (ResultKit.In) -> Unit, onSearch: (String) -> Unit, onCalc: (() -> Unit)? = null) {
+    val groups = remember(ins, question) { ResultKit.group(question, terms, ins) }
+    var folder by remember { mutableStateOf<String?>(null) }
+    var bookIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var kind by remember { mutableStateOf<String?>(null) }
+    var tablesOnly by remember { mutableStateOf(false) }
+    var sort by remember { mutableIntStateOf(0) }
+    var within by remember { mutableStateOf("") }
+    var showAll by remember { mutableStateOf(false) }
+    var pickBooks by remember { mutableStateOf(false) }
+    val w = within.trim()
+    val shown = groups.filter { g ->
+        (folder == null || g.folder == folder) && (bookIds.isEmpty() || g.fileId in bookIds) && (kind == null || g.kind == kind) && (!tablesOnly || g.hasTable) &&
+            (w.isEmpty() || g.lines.any { it.text.contains(w, true) } || g.passages.any { it.text.contains(w, true) })
+    }.let { l -> when (sort) { 1 -> l.sortedBy { it.book.lowercase() }; 2 -> l.sortedByDescending { it.matches }; else -> l } }
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("🔎 Search results", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        Text("No AI model is loaded, so these are the best lines from your books. Tap a line to open the book at that page.",
+            style = MaterialTheme.typography.bodySmall, color = muted)
+        // filters (only those that would change something)
+        val folders = groups.map { it.folder }.filter { it.isNotBlank() }.distinct()
+        val kinds = groups.map { it.kind }.distinct()
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (folders.size > 1) Menu(folder ?: "Folder", folder != null, listOf("All folders") + folders) { folder = if (it == 0) null else folders[it - 1] }
+            if (groups.size > 1) FilterChip(bookIds.isNotEmpty(), { pickBooks = true }, { Text(if (bookIds.isEmpty()) "Book" else "${bookIds.size} book${if (bookIds.size > 1) "s" else ""}") })
+            if (kinds.size > 1) Menu(kind?.uppercase() ?: "Type", kind != null, listOf("All types") + kinds.map { it.uppercase() }) { kind = if (it == 0) null else kinds[it - 1] }
+            if (groups.any { it.hasTable }) FilterChip(tablesOnly, { tablesOnly = !tablesOnly }, { Text("Has a table") })
+            Menu(listOf("Best match", "Book title", "Most matches")[sort], sort != 0, listOf("Best match", "Book title", "Most matches")) { sort = it }
+        }
+        if (ins.size > 3) OutlinedTextField(within, { within = it }, Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("Search within results (e.g. max, mg/kg)") },
+            textStyle = MaterialTheme.typography.bodyMedium)
+        if (onCalc != null) OutlinedButton(onCalc) { Text("🧮 Work it out with a calculator") }
+        if (shown.isEmpty()) Text("Nothing matches these filters.", style = MaterialTheme.typography.bodySmall, color = muted)
+        (if (showAll) shown else shown.take(5)).forEach { g -> BookCard(g, terms, unit, w, onOpen) }
+        if (!showAll && shown.size > 5) TextButton({ showAll = true }) { Text("More books (${shown.size - 5})") }
+        if (alsoSearched.isNotEmpty()) {
+            Text("Also searched (tap to search one alone):", style = MaterialTheme.typography.labelMedium, color = muted)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) { alsoSearched.take(12).forEach { s -> SuggestionChip({ onSearch(s) }, { Text(s) }) } }
+        }
+    }
+    if (pickBooks) {
+        var find by remember { mutableStateOf("") }
+        var picked by remember { mutableStateOf(bookIds) }
+        AlertDialog(onDismissRequest = { pickBooks = false }, title = { Text("Show these books") },
+            text = {
+                Column {
+                    OutlinedTextField(find, { find = it }, Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("Find a book") })
+                    LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                        items(groups.filter { find.isBlank() || it.book.contains(find, true) }, key = { it.fileId }) { g ->
+                            Row(Modifier.fillMaxWidth().clickable { picked = if (g.fileId in picked) picked - g.fileId else picked + g.fileId }, verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(g.fileId in picked, { picked = if (it) picked + g.fileId else picked - g.fileId })
+                                Text(g.book, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text("${g.matches}", style = MaterialTheme.typography.labelSmall, color = muted)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton({ bookIds = picked; pickBooks = false }) { Text(if (picked.isEmpty()) "All books" else "Show ${picked.size}") } },
+            dismissButton = { TextButton({ picked = emptySet() }) { Text("Clear") } })
+    }
+}
+
+@Composable
+private fun Menu(label: String, on: Boolean, options: List<String>, onPick: (Int) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        FilterChip(on, { open = true }, { Text("$label ▾") })
+        DropdownMenu(open, { open = false }) { options.forEachIndexed { i, o -> DropdownMenuItem({ Text(o) }, { onPick(i); open = false }) } }
+    }
+}
+
+@Composable
+private fun BookCard(g: ResultKit.Group, terms: List<String>, unit: (String) -> String, within: String, onOpen: (ResultKit.In) -> Unit) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    var full by remember(g) { mutableStateOf(false) }
+    val highlight = if (within.isNotEmpty()) terms + within else terms
+    OutlinedCard(Modifier.fillMaxWidth(), colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("📘 " + g.book, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text("${g.matches} ${if (g.matches == 1) "match" else "matches"}", style = MaterialTheme.typography.labelSmall, color = muted)
+            }
+            g.section?.let { Text(it, style = MaterialTheme.typography.labelMedium, fontStyle = FontStyle.Italic, color = muted, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+            val rows = g.lines.filter { it.table }
+            g.lines.filterNot { it.table }.forEach { l ->
+                Row(Modifier.fillMaxWidth().clickable { g.passages.firstOrNull { it.page == l.page }?.let(onOpen) }.padding(vertical = 3.dp)) {
+                    Text(if (l.definition) "▸ " else "• ", color = MaterialTheme.colorScheme.primary)
+                    Text(buildAnnotatedString { append(boldTerms(l.text, highlight)); pushStyle(SpanStyle(color = muted)); append("  ${unit(g.kind)} ${l.page}"); pop() },
+                        style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            // table rows as a small table
+            if (rows.isNotEmpty()) Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+                Column(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp)) {
+                    rows.forEach { l ->
+                        Row(Modifier.clickable { g.passages.firstOrNull { it.page == l.page }?.let(onOpen) }.padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            l.text.split(" | ").forEach { cell -> Text(boldTerms(cell, highlight), Modifier.widthIn(min = 60.dp, max = 180.dp), style = MaterialTheme.typography.bodySmall) }
+                            Text("${unit(g.kind)} ${l.page}", style = MaterialTheme.typography.labelSmall, color = muted)
+                        }
+                    }
+                }
+            }
+            if (g.lines.isEmpty()) Text("Words found, but no clear sentence: open the passage below.", style = MaterialTheme.typography.bodySmall, color = muted)
+            TextButton({ full = !full }, contentPadding = PaddingValues(0.dp)) {
+                Text(if (full) "Hide full passages ▴" else "Show full passage${if (g.passages.size > 1) "s (${g.passages.size})" else ""} ▾", style = MaterialTheme.typography.labelLarge)
+            }
+            if (full) g.passages.forEach { p ->
+                Column(Modifier.fillMaxWidth().clickable { onOpen(p) }.padding(vertical = 4.dp)) {
+                    Text("${unit(g.kind)} ${p.page}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    Text(boldTerms(AiText.splitLabel(p.text).second.take(1200), highlight), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+    }
+}

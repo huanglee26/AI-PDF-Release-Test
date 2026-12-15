@@ -394,6 +394,9 @@ class AppState(private val scope: CoroutineScope) {
     }.getOrElse { "Couldn't save: ${it.message}" }
     fun textSize(b: Book): Pair<Int, Int> = runCatching { store.bookPages(b.id).let { it.size to AiText.tokens(it) } }.getOrDefault(0 to 0)
 
+    /** Passages for the search results view (with each book's folder). */
+    fun resultsIn(hits: List<Hit>) = hits.mapIndexed { i, h -> ResultKit.In(h.fileId, h.book, books.firstOrNull { it.id == h.fileId }?.category ?: "", h.kind, h.page, h.text, i) }
+
     fun exportNotebook(nb: Notebook, pages: List<NPage>, out: File): Result<Unit> = runCatching {
         org.apache.pdfbox.pdmodel.PDDocument().use { doc ->
             val font = org.apache.pdfbox.pdmodel.font.PDType1Font(org.apache.pdfbox.pdmodel.font.Standard14Fonts.FontName.HELVETICA)
@@ -733,10 +736,17 @@ class AppState(private val scope: CoroutineScope) {
                 val own = TextUtil.terms(TextUtil.expand(srq) + " " + aiWords)
                 if (own.isNotEmpty() && hits.none { h -> own.any { t -> Regex("\\b${Regex.escape(t.take(maxOf(4, t.length - 2)))}", RegexOption.IGNORE_CASE).containsMatchIn(h.text) } })
                     hits = emptyList()
+                // no AI model: the results are the answer, so look wider (up to 30 passages across books; filters narrow them later)
+                if (model == null && !compare && hits.isNotEmpty()) {
+                    reply.status = "Reading the pages…"
+                    val wide = runCatching { store.search(sq, category, 30, TextUtil.terms(SearchKit.ageless(question)), picked, qv, question = rq, rerank = rerankFor(rq),
+                        opts = SearchKit.Opts(focus = false)) }.getOrDefault(hits)
+                    hits = withTables(wide.take(8)) + wide.drop(8)
+                }
                 // "discuss / explain" questions: also read the next page of the best section
                 val discuss = Regex("(?i)^\\s*(discuss|explain|describe|overview|summari[sz]e|tell me about|what (is|are)|approach to|management of|how (do|to) (manage|treat))\\b").containsMatchIn(question)
                 // tables on PDF pages, row by row; the best passages with the rest of their section from the pages around them
-                if (!compare && hits.isNotEmpty()) {
+                if (!compare && hits.isNotEmpty() && model != null) {
                     reply.status = "Reading the pages…"
                     hits = withTables(hits).mapIndexed { i, h ->
                         if (i >= 3) h
@@ -748,12 +758,12 @@ class AppState(private val scope: CoroutineScope) {
                 // different editions of the same book: keep only the newest if that's the setting
                 val all = store.books()
                 val ed = hits.map { it.fileId }.distinct().mapNotNull { id -> all.firstOrNull { it.id == id } }
-                    .groupBy { TextUtil.family(it.name) }.filterKeys { it != null }
-                    .filterValues { l -> l.mapNotNull { TextUtil.edition(it.name) }.distinct().size >= 2 }
+                    .groupBy { TextUtil.family(it.file) }.filterKeys { it != null }
+                    .filterValues { l -> l.mapNotNull { TextUtil.edition(it.file) }.distinct().size >= 2 }
                 var editionNote = ""
                 if (ed.isNotEmpty()) {
                     if (preferNewest) {
-                        val older = ed.values.flatMap { l -> val top = l.maxOf { TextUtil.edition(it.name) ?: 0 }; l.filter { (TextUtil.edition(it.name) ?: 0) < top } }.map { it.id }.toSet()
+                        val older = ed.values.flatMap { l -> val top = l.maxOf { TextUtil.edition(it.file) ?: 0 }; l.filter { (TextUtil.edition(it.file) ?: 0) < top } }.map { it.id }.toSet()
                         hits = hits.filter { it.fileId !in older }
                         reserve = reserve.filter { it.fileId !in older }
                         editionNote = "_Older editions were left out (Settings → Prefer the newest edition)._"
@@ -773,8 +783,7 @@ class AppState(private val scope: CoroutineScope) {
                     hits.isEmpty() -> reply.text = "Not found in your library. Try other words or a key term from the book."
                     model == null -> reply.text = if (compare) "No AI model loaded. Here is what each book says:\n\n" +
                             hits.mapIndexed { i, h -> "**[${i + 1}] ${h.book}, ${Formats.unit(h.kind)} ${h.page}**\n${h.text.take(600)}" }.joinToString("\n\n")
-                        else "No AI model loaded, so here are the best matching passages:\n\n" +
-                            hits.mapIndexed { i, h -> "**[${i + 1}] ${h.book}, ${Formats.unit(h.kind)} ${h.page}**\n${h.text.take(600)}" }.joinToString("\n\n")
+                        else ResultKit.markdown(ResultKit.group(question, reply.terms, resultsIn(hits)), reply.terms, Formats::unit)
                     else -> {
                         val image = if (see) runCatching { Figures.forAi(fig!!)?.path }.getOrNull() else null
                         val flow = AnswerFlow(
@@ -1264,7 +1273,17 @@ fun AskScreen(s: AppState, open: (Hit, List<String>) -> Unit) {
                             Text(m.status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         val notFound = m.text.trimStart().startsWith("Not found")
-                        if (m.text.isNotEmpty()) {
+                        val results = ResultKit.isResults(m.text) && m.sources.isNotEmpty()
+                        if (results) Box(Modifier.widthIn(max = 880.dp)) {
+                            // no AI model: the results themselves, grouped by book, with filters
+                            val q = s.msgs.getOrNull(s.msgs.indexOf(m) - 1)?.text ?: ""
+                            val ins = remember(m.sources) { s.resultsIn(m.sources) }
+                            val also = remember(q) { (TextUtil.terms(TextUtil.expand(q)) - TextUtil.terms(q).toSet()).filter { it.length >= 3 } }
+                            var calcOpen by remember { mutableStateOf(false) }
+                            SearchResultsView(q, m.terms, ins, Formats::unit, also, onOpen = { r -> m.sources.getOrNull(r.rank)?.let { open(it, m.terms) } },
+                                onSearch = { w -> s.ask(w) }, onCalc = if (s.calcOn && Calc.weight(q) != null) ({ calcOpen = true }) else null)
+                            if (calcOpen) CalculatorsDialog { calcOpen = false }
+                        } else if (m.text.isNotEmpty()) {
                             if (notFound) OutlinedCard(colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
                                 Row(Modifier.padding(12.dp)) {
@@ -1283,7 +1302,7 @@ fun AskScreen(s: AppState, open: (Hit, List<String>) -> Unit) {
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
-                        if (m.sources.isNotEmpty() && m.done) {
+                        if (m.sources.isNotEmpty() && m.done && !results) {
                             val used = m.cited; val all = used.isEmpty() || notFound
                             val (shown, others) = m.sources.withIndex().partition { all || (it.index + 1) in used }
                             var openSrc by remember(m) { mutableStateOf(false) }

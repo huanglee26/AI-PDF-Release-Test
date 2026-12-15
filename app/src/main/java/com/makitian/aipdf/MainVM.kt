@@ -984,10 +984,17 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                 val own = Db.terms(Db.expand(srq) + " " + aiWords)
                 if (own.isNotEmpty() && hits.none { h -> own.any { t -> Regex("\\b${Regex.escape(t.take(maxOf(4, t.length - 2)))}", RegexOption.IGNORE_CASE).containsMatchIn(h.text) } })
                     hits = emptyList()
+                // no AI model: the results are the answer, so look wider (up to 30 passages across books; filters narrow them later)
+                if (!llm.ready && !compare && hits.isNotEmpty()) {
+                    reply.status = "Reading the pages…"
+                    val wide = runCatching { db.search(sq, qv, category, 30, core = Db.terms(SearchKit.ageless(question)), only = picked, question = rq,
+                        rerank = rerankFor(rq), opts = SearchKit.Opts(focus = false)) }.getOrDefault(hits)
+                    hits = withTables(wide.take(8)) + wide.drop(8)
+                }
                 // "discuss / explain / overview" questions: also read the rest of the best section (next page)
                 val discuss = Regex("(?i)^\\s*(discuss|explain|describe|overview|summari[sz]e|tell me about|what (is|are)|approach to|management of|how (do|to) (manage|treat))\\b").containsMatchIn(question)
                 // tables on PDF pages, row by row; the best passages with the rest of their section from the pages around them
-                if (!compare && hits.isNotEmpty()) {
+                if (!compare && hits.isNotEmpty() && llm.ready) {
                     reply.status = "Reading the pages…"
                     hits = withTables(hits).mapIndexed { i, h ->
                         if (i >= 3) h
@@ -998,12 +1005,12 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                 }
                 // different editions of the same book: keep only the newest if that's the setting
                 val ed = hits.map { it.fileId }.distinct().mapNotNull { id -> books.firstOrNull { it.id == id } }
-                    .groupBy { Db.family(it.name) }.filterKeys { it != null }
-                    .filterValues { l -> l.mapNotNull { Db.edition(it.name) }.distinct().size >= 2 }
+                    .groupBy { Db.family(it.file) }.filterKeys { it != null }
+                    .filterValues { l -> l.mapNotNull { Db.edition(it.file) }.distinct().size >= 2 }
                 var editionNote = ""
                 if (ed.isNotEmpty()) {
                     if (preferNewest) {
-                        val older = ed.values.flatMap { l -> val top = l.maxOf { Db.edition(it.name) ?: 0 }; l.filter { (Db.edition(it.name) ?: 0) < top } }.map { it.id }.toSet()
+                        val older = ed.values.flatMap { l -> val top = l.maxOf { Db.edition(it.file) ?: 0 }; l.filter { (Db.edition(it.file) ?: 0) < top } }.map { it.id }.toSet()
                         hits = hits.filter { it.fileId !in older }
                         reserve = reserve.filter { it.fileId !in older }
                         editionNote = "_Older editions were left out (Settings → Prefer the newest edition)._"
@@ -1023,8 +1030,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                 when {
                     hits.isEmpty() -> reply.text = "Not found in your library. Try other words or a key term from the book."
                     !llm.ready -> reply.text = if (compare) "No AI model loaded. Here is what each book says:"
-                        else "No AI model loaded, so here are the best matching passages:\n\n" +
-                            hits.mapIndexed { i, h -> "**[${i + 1}] ${h.book}, ${Formats.unit(h.kind)} ${h.page}**\n${h.text.take(600)}" }.joinToString("\n\n")
+                        else ResultKit.markdown(ResultKit.group(question, reply.terms, resultsIn(hits)), reply.terms, Formats::unit)
                     else -> {
                         // keep the whole request inside the model's memory: a page picture takes room too
                         val cap = if (safe) 2600 else if (lite) 3200 else if (seeFig) 3800 else 5400
@@ -1093,6 +1099,9 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
     }
 
     /** A passage for the AI (the shared answer code keeps the Hit to hand back). */
+    /** Passages for the search results view (with each book's folder). */
+    fun resultsIn(hits: List<Hit>) = hits.mapIndexed { i, h -> ResultKit.In(h.fileId, h.book, books.firstOrNull { it.id == h.fileId }?.category ?: "", h.kind, h.page, h.text, i) }
+
     private fun src(h: Hit) = Src(h.book, Formats.unit(h.kind), h.page, h.text, AnswerKit.pediatric(h.book), h)
 
     /** PDF pages' tables written row by row (PdfTables), each book opened once; a page stays as it is if that fails. */

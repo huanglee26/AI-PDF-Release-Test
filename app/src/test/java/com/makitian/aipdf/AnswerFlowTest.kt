@@ -407,6 +407,26 @@ class AnswerFlowTest {
         check("size words", AiText.size(85_400) == "about 85,000 tokens")
     }
 
+    @Test fun searchResultsAreGroupedByBook() {
+        val hits = listOf(
+            ResultKit.In(1, "WHO Pocket Book", "Pedia", "pdf", 45, "[Dengue › Management] Dengue is a viral infection spread by mosquitoes. " +
+                "Give Ringer's lactate 10 mL/kg over 1 hour for warning signs. The weather was fine that year.", 0),
+            ResultKit.In(2, "Pharmacology Pocket", "Pharma", "pdf", 2, "Drug | Dose | Maximum\nAmoxicillin | 40 mg/kg/dose | 2 g per dose\nParacetamol | 15 mg/kg | 60 mg/kg/day", 1),
+            ResultKit.In(1, "WHO Pocket Book", "Pedia", "pdf", 44, "Warning signs of dengue: abdominal pain, persistent vomiting, mucosal bleeding.", 2),
+        )
+        val g = ResultKit.group("dengue fluid with warning signs", listOf("dengue", "fluid", "warning", "signs", "ringer"), hits)
+        check("best book first", g.map { it.book } == listOf("WHO Pocket Book", "Pharmacology Pocket"), g.map { it.book }.toString())
+        check("two matches", g[0].matches == 2 && g[0].section == "Dengue › Management")
+        check("definition first", g[0].lines.first().definition && g[0].lines.first().text.startsWith("Dengue is"), g[0].lines.map { it.text }.toString())
+        check("no stray sentence", g[0].lines.none { it.text.contains("weather") })
+        val amox = ResultKit.group("max dose amoxicillin", listOf("amoxicillin", "dose", "maximum"), hits.drop(1).take(1))
+        check("table row", amox[0].lines.first().table && amox[0].lines.first().text == "Amoxicillin | 40 mg/kg/dose | 2 g per dose" && amox[0].hasTable, amox[0].lines.map { it.text }.toString())
+        check("bold", ResultKit.bold("Give Ringer's lactate 10 mL/kg over 1 hour", listOf("ringer")) == "Give **Ringer**'s lactate **10 mL/kg** over **1 hour**",
+            ResultKit.bold("Give Ringer's lactate 10 mL/kg over 1 hour", listOf("ringer")))
+        val md = ResultKit.markdown(g, listOf("dengue"), { "p." })
+        check("markdown", ResultKit.isResults(md) && md.contains("📘 **WHO Pocket Book** · 2 matches") && md.contains("(p. 45)"), md)
+    }
+
     @Test fun falseNotCoveredIsLookedAtAgain() = runBlocking {
         val gina = Src("GINA", "p.", 221, "Severe exacerbation: give ipratropium bromide with SABA, oral corticosteroids (prednisolone 40–50 mg), controlled oxygen, " +
             "and arrange transfer to acute care. Consider magnesium sulfate for severe exacerbations not responding to initial treatment.")
