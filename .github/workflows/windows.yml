@@ -104,6 +104,8 @@ jobs:
           Get-Content (Join-Path $work "selftest.log") -ErrorAction SilentlyContinue
           Get-Content (Join-Path $env:LOCALAPPDATA "AI-PDF/model.log") -ErrorAction SilentlyContinue
           Write-Host "Exit code: $($p.ExitCode)"
+          # a crash of the app's native parts (AI engine): show the start of the crash report
+          Get-ChildItem -Path ., $work, $env:TEMP, (Split-Path $exe) -Filter "hs_err*.log" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1 | ForEach-Object { Get-Content $_.FullName -TotalCount 80 }
           if ($p.ExitCode -ne 0) { exit 1 }
       - name: Open the window for 40 seconds and take a picture
         if: always()
