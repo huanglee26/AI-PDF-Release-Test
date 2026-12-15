@@ -158,7 +158,13 @@ private fun BookCard(g: ResultKit.Group, terms: List<String>, unit: (String) -> 
             // table rows as a small table
             if (rows.isNotEmpty()) Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
                 Column(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp)) {
+                    var lastHeader: String? = null
                     rows.forEach { l ->
+                        // the table's column names above its rows
+                        if (l.header != null && l.header != lastHeader) Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            l.header.split(" | ").forEach { cell -> Text(cell, Modifier.widthIn(min = 60.dp, max = 180.dp), style = MaterialTheme.typography.labelMedium, color = muted) }
+                        }
+                        lastHeader = l.header
                         Row(Modifier.clickable { g.passages.firstOrNull { it.page == l.page }?.let(onOpen) }.padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             l.text.split(" | ").forEach { cell -> Text(boldTerms(cell, highlight), Modifier.widthIn(min = 60.dp, max = 180.dp), style = MaterialTheme.typography.bodySmall) }
                             Text("${unit(g.kind)} ${l.page}", style = MaterialTheme.typography.labelSmall, color = muted)

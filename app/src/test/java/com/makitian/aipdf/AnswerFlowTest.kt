@@ -421,6 +421,7 @@ class AnswerFlowTest {
         check("no stray sentence", g[0].lines.none { it.text.contains("weather") })
         val amox = ResultKit.group("max dose amoxicillin", listOf("amoxicillin", "dose", "maximum"), hits.drop(1).take(1))
         check("table row", amox[0].lines.first().table && amox[0].lines.first().text == "Amoxicillin | 40 mg/kg/dose | 2 g per dose" && amox[0].hasTable, amox[0].lines.map { it.text }.toString())
+        check("table header kept", amox[0].lines.first().header == "Drug | Dose | Maximum" && amox[0].lines.none { it.text.startsWith("Drug") })
         check("bold", ResultKit.bold("Give Ringer's lactate 10 mL/kg over 1 hour", listOf("ringer")) == "Give **Ringer**'s lactate **10 mL/kg** over **1 hour**",
             ResultKit.bold("Give Ringer's lactate 10 mL/kg over 1 hour", listOf("ringer")))
         check("table likely", PdfTables.likely("Drug Dose Max\nAmoxicillin 40 mg 2 g\nParacetamol 15 mg 60 mg\nIbuprofen 10 mg 40 mg") && !PdfTables.likely("Dengue is a viral infection. It is spread by mosquitoes in 2 or 3 days."))

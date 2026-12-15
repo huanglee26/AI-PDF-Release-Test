@@ -9,7 +9,8 @@ object ResultKit {
     class In(val fileId: Long, val book: String, val folder: String, val kind: String, val page: Int, val text: String, val rank: Int)
 
     /** A sentence or table row worth showing. */
-    class Line(val text: String, val page: Int, val table: Boolean, val definition: Boolean, val score: Double)
+    /** [header]: for a table row, the table's first row (its column names). */
+    class Line(val text: String, val page: Int, val table: Boolean, val definition: Boolean, val score: Double, val header: String? = null)
 
     /** One book's results. */
     class Group(val fileId: Long, val book: String, val folder: String, val kind: String, val section: String?, val lines: List<Line>,
@@ -28,14 +29,26 @@ object ResultKit {
     private val NUMBER = Regex("(?i)\\b\\d+(?:[.,]\\d+)?(?:\\s*(?:–|-|to)\\s*\\d+(?:[.,]\\d+)?)?\\s*(?:mg|mcg|µg|g|kg|mL|ml|L|mmol|mEq|units?|IU|%|mmHg|hours?|hrs?|h|days?|weeks?|min(?:utes)?)(?:\\s*/\\s*(?:kg|day|dose|h|hr|hour|min|m²|L|dL))*\\b")
 
     /** Sentences of a passage (table rows stay whole). */
-    fun pieces(text: String): List<Pair<String, Boolean>> = text.lines().flatMap { l ->
-        val t = l.trim()
-        when {
-            t.isEmpty() -> emptyList()
-            isRow(t) -> listOf(t.trim('|', ' ').replace(Regex("\\s*\\|\\s*"), " | ") to true)
-            else -> t.split(Regex("(?<=[.!?])\\s+(?=[\\p{Lu}\\d•(])")).map { it.trim() to false }
+    fun pieces(text: String): List<Pair<String, Boolean>> = piecesWithHeaders(text).map { it.first to it.second }
+
+    /** Sentences and table rows; each row with its table's first row (column names). */
+    fun piecesWithHeaders(text: String): List<Triple<String, Boolean, String?>> {
+        val out = ArrayList<Triple<String, Boolean, String?>>()
+        var header: String? = null; var inTable = false
+        for (l in text.lines()) {
+            val t = l.trim()
+            if (t.isEmpty()) continue
+            if (isRow(t)) {
+                val row = t.trim('|', ' ').replace(Regex("\\s*\\|\\s*"), " | ")
+                if (!inTable) { header = row; inTable = true; continue }
+                if (row.length in 3..500) out += Triple(row, true, header)
+            } else {
+                inTable = false; header = null
+                t.split(Regex("(?<=[.!?])\\s+(?=[\\p{Lu}\\d•(])")).map { it.trim() }.filter { it.length in 12..500 }.forEach { out += Triple(it, false, null) }
+            }
         }
-    }.filter { it.first.length in 12..500 }
+        return out
+    }
 
     /** Groups passages by book: the best book first, its best few lines, at most [perBook] lines each. */
     fun group(question: String, terms: List<String>, hits: List<In>, perBook: Int = 3): List<Group> {
@@ -46,12 +59,12 @@ object ResultKit {
             val sorted = ps.sortedBy { it.rank }
             val lines = sorted.flatMap { p ->
                 val (_, body) = AiText.splitLabel(p.text)
-                pieces(body).map { (s, row) ->
+                piecesWithHeaders(body).map { (s, row, header) ->
                     val hit = pats.count { it.containsMatchIn(s) }.toDouble() / maxOf(1, pats.size)
                     val q = qWords.count { it.containsMatchIn(s) }.toDouble() / maxOf(1, qWords.size)
                     val def = !row && topic != null && Regex("(?i)^(?:an?\\s+|the\\s+)?" + topic.pattern.removePrefix("(?i)") + "[^.]{0,60}?\\b(?:is|are|refers to|is defined as|means)\\b").containsMatchIn(s)
                     val nums = if (NUMBER.containsMatchIn(s)) 0.15 else 0.0
-                    Line(s, p.page, row, def, q * 0.6 + hit * 0.3 + nums + (if (def) 0.5 else 0.0) - p.rank * 0.002)
+                    Line(s, p.page, row, def, q * 0.6 + hit * 0.3 + nums + (if (def) 0.5 else 0.0) - p.rank * 0.002, header)
                 }
             }.filter { it.score > 0.12 }.distinctBy { it.text.lowercase().take(80) }
             // a definition first, then the best lines in page order
@@ -84,7 +97,7 @@ object ResultKit {
         for (g in groups) {
             append("📘 **").append(g.book).append("** · ").append(g.matches).append(if (g.matches == 1) " match" else " matches").append('\n')
             g.section?.let { append("_").append(it).append("_\n") }
-            for (l in g.lines) append("- ").append(bold(l.text, terms)).append(" (").append(unit(g.kind)).append(' ').append(l.page).append(")\n")
+            for (l in g.lines) append("- ").append(if (l.header != null) "${l.header}: " else "").append(bold(l.text, terms)).append(" (").append(unit(g.kind)).append(' ').append(l.page).append(")\n")
             append('\n')
         }
     }.trim()
