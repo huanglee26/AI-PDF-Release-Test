@@ -391,6 +391,29 @@ Rules:
     fun damaged(text: String) = PdfTables.uneven(text) || MISREAD.findAll(text).count() >= 2
 
     /** The note under an answer that cites such a page. */
+    /**
+     * A question about a drug's maximum ("maximum dose of amoxicillin per dose") whose answer leaves out the maximum a source gives
+     * for that drug ("Amoxicillin | 40 mg/kg/dose | Maximum: 2 g per dose"): a line with the book's maximum, cited. Null otherwise.
+     */
+    fun maxNote(question: String, answer: String, sources: List<String>): String? {
+        if (!Regex("(?i)\\bmax(?:imum|\\.)?\\b|\\bceiling\\b|\\bnot (?:to )?exceed\\b|\\bup to\\b").containsMatchIn(question)) return null
+        val names = Regex("[\\p{L}]{5,}").findAll(question.lowercase()).map { it.value }
+            .filter { it !in setOf("maximum", "children", "child", "adult", "adults", "doses", "daily", "infant", "patient", "what", "which") }.toList()
+        if (names.isEmpty()) return null
+        val amount = "(\\d[\\d,]*(?:\\.\\d+)?\\s*(?:mg|mcg|µg|g|mL|units?|IU)(?:\\s*/\\s*(?:kg|day|dose|24\\s*h))*(?:\\s+(?:per|a|each)\\s+(?:dose|day))?)"
+        for ((i, s) in sources.withIndex()) for (line in s.lines()) {
+            val l = line.lowercase()
+            if (names.none { n -> l.contains(n.take(maxOf(5, n.length - 2))) }) continue
+            val m = Regex("(?i)\\bmax(?:imum|\\.)?(?:\\s+(?:dose|daily dose|single dose))?\\s*(?:[:|=]\\s*|of\\s+|is\\s+)?$amount").find(line) ?: continue
+            val v = m.groupValues[1].trim()
+            val num = Regex("\\d[\\d,]*(?:\\.\\d+)?").find(v)!!.value.replace(",", "")
+            // already in the answer (as a maximum or at all): nothing to add
+            if (Regex("(?<![\\d.])" + Regex.escape(num) + "(?![\\d.])").containsMatchIn(answer.replace(Regex("\\[[\\d,\\s]+]"), "").replace(",", ""))) return null
+            return "_The book's maximum: **$v** [${i + 1}]._"
+        }
+        return null
+    }
+
     fun scanNote(n: List<Int>) = "_Source ${n.joinToString(", ") { "[$it]" }} ${if (n.size == 1) "is a scanned page" else "are scanned pages"} " +
         "whose text may be misread (numbers, decimal points, formulas). Check them on the page itself._"
 

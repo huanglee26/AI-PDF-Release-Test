@@ -278,6 +278,8 @@ class AnswerFlow(
         // a cited page that's a badly read scan: say so, so its numbers are checked on the page
         if (!notFound) srcs.indices.filter { i -> Regex("\\[(?:\\d+\\s*,\\s*)*${i + 1}(?:\\s*,\\s*\\d+)*\\]").containsMatchIn(text) && AnswerKit.damaged(srcs[i].text) }
             .takeIf { it.isNotEmpty() }?.let { text += "\n\n" + AnswerKit.scanNote(it.map { i -> i + 1 }) }
+        // asked for a maximum and the answer leaves out the one the book gives: add it
+        if (!notFound && !a.compare) AnswerKit.maxNote(q, text, srcs.map { it.text })?.let { text += "\n\n$it" }
         if (calcText.isNotEmpty()) text = calcText + "\n\n" + text + (if (corrected) "\n\n" + AnswerKit.CORRECTED_NOTE else "") +
             if (Calc.disagrees(calcLines, text)) "\n\n" + Calc.DISAGREE else ""
         view.text = text

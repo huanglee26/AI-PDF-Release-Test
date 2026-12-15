@@ -437,6 +437,12 @@ class AnswerFlowTest {
         val pack = ResultKit.forAi("dengue fluids?", g, { "p." })
         check("pack for an online AI", pack.contains("Question: dengue fluids?") && pack.contains("[1] WHO Pocket Book, p. 45 (Dengue › Management)") &&
             pack.contains("[2] Pharmacology Pocket, p. 2") && pack.contains("[3] WHO Pocket Book, p. 44") && pack.contains("ONLY the passages"), pack)
+        val table = "| Drug: Amoxicillin | Dose: 40 mg/kg/dose | How often: twice daily | Maximum: 2 g per dose |\n| Drug: Paracetamol | Dose: 15 mg/kg/dose | Maximum: 60 mg/kg/day |"
+        check("maximum added", AnswerKit.maxNote("What is the maximum dose of amoxicillin per dose in children?", "It is 40 mg/kg/dose [2].", listOf("other", table)) ==
+            "_The book's maximum: **2 g per dose** [2]._", AnswerKit.maxNote("What is the maximum dose of amoxicillin per dose in children?", "It is 40 mg/kg/dose [2].", listOf("other", table)))
+        check("maximum already there", AnswerKit.maxNote("max dose of amoxicillin", "Up to 2 g per dose [1].", listOf(table)) == null)
+        check("not a maximum question", AnswerKit.maxNote("dose of amoxicillin", "40 mg/kg/dose", listOf(table)) == null)
+        check("other drug's maximum not used", AnswerKit.maxNote("maximum dose of paracetamol", "15 mg/kg", listOf(table)) == "_The book's maximum: **60 mg/kg/day** [1]._")
         check("text for the AI engine", AnswerKit.forEngine("📘 Dose of 𝑥 is 5 mg ⚠️ ok") == " Dose of x is 5 mg ⚠️ ok", AnswerKit.forEngine("📘 Dose of 𝑥 is 5 mg ⚠️ ok"))
         val md = ResultKit.markdown(g, listOf("dengue"), { "p." })
         check("markdown", ResultKit.isResults(md) && md.contains("📘 **WHO Pocket Book** · 2 matches") && md.contains("(p. 45)"), md)
