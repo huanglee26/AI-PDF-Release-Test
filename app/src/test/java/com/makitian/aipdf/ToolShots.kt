@@ -16,6 +16,7 @@ import org.robolectric.annotation.GraphicsMode
 import java.io.File
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.unit.dp
 
 /** The calculator picker and the step-by-step view, drawn on a phone-sized screen (pictures in app/build/shots). */
@@ -54,5 +55,21 @@ class ToolShots {
             "2. Are there danger signs?\nIf yes → admit.\nIf no → go to step 3.\n3. Treat at home and review in 48 hours.")
         assertTrue("an algorithm", FlowKit.isAlgorithm(steps))
         shot("steps", "Step 1 of 3", "younger than 3 months") { FlowDialog(steps) {} }
+    }
+
+    @Test fun searchResults() {
+        val ins = listOf(
+            ResultKit.In(1, "WHO Pocket Book of Hospital Care", "Pedia", "pdf", 45, "[Dengue › Management] Dengue is a viral infection spread by mosquitoes. " +
+                "Give Ringer's lactate 10 mL/kg over 1 hour for warning signs. Recheck the haematocrit.", 0),
+            ResultKit.In(2, "Pharmacology Pocket", "Pharma", "pdf", 2, "Drug | Dose | Maximum\nParacetamol | 15 mg/kg/dose | 60 mg/kg/day\nAmoxicillin | 40 mg/kg/dose | 2 g per dose", 1),
+            ResultKit.In(1, "WHO Pocket Book of Hospital Care", "Pedia", "pdf", 44, "Warning signs of dengue: abdominal pain, persistent vomiting, mucosal bleeding.", 2),
+            ResultKit.In(3, "Dengue Reviewer", "Pedia", "docx", 3, "Fluids for dengue with warning signs: start isotonic crystalloid at 5–7 mL/kg/hour for 1–2 hours.", 3),
+        )
+        shot("search-results", "WHO Pocket Book of Hospital Care", "For an online AI", "Has a table", "Dengue › Management") {
+            androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.padding(12.dp).verticalScroll(androidx.compose.foundation.rememberScrollState())) {
+                SearchResultsView("dengue fluids with warning signs", listOf("dengue", "fluid", "warning", "signs", "paracetamol"), ins, { if (it == "pdf") "p." else "sec." },
+                    listOf("dhf", "crystalloid"), onOpen = {}, onSearch = {}, onCalc = {}, onSharper = {}, onShare = {})
+            }
+        }
     }
 }
