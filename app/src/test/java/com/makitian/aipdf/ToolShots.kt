@@ -68,7 +68,7 @@ class ToolShots {
         shot("search-results", "WHO Pocket Book of Hospital Care", "For an online AI", "Has a table", "Dengue › Management") {
             androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.padding(12.dp).verticalScroll(androidx.compose.foundation.rememberScrollState())) {
                 SearchResultsView("dengue fluids with warning signs", listOf("dengue", "fluid", "warning", "signs", "paracetamol"), ins, { if (it == "pdf") "p." else "sec." },
-                    listOf("dhf", "crystalloid"), onOpen = {}, onSearch = {}, onCalc = {}, onSharper = {}, onShare = {})
+                    listOf("dhf", "crystalloid"), onOpen = {}, onSearch = {}, onCalc = {}, onSharper = {}, onShare = { _, _ -> })
             }
         }
     }
