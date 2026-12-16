@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.QuestionAnswer
 import androidx.compose.material.icons.filled.LocalLibrary
+import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material.icons.automirrored.outlined.CompareArrows
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
