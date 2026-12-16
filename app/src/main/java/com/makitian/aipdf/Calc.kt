@@ -921,13 +921,6 @@ object Calc {
     }
 
     val CALCULATORS: List<Calculator> = listOf(
-        Calculator("SOFA", "Organ failure in the critically ill (original score): the worst values of the day", SOFA.map { (k, l, c) -> Field(k, l, choices = c) }) { v ->
-            val x = SOFA.map { (k, _, c) -> c.indexOf(v[k]) }; if (x.any { it < 0 }) emptyList() else listOf(sofa(x))
-        },
-        Calculator("eGFR in children (Schwartz)", "From height and creatinine (bedside Schwartz)",
-            listOf(Field("h", "Height", "cm"), Field("cr", "Creatinine"), Field("cu", "Creatinine unit", choices = listOf("mg/dL", "µmol/L")))) { v ->
-            val h = v.n("h"); val cr = v.n("cr"); val u = v["cu"]; if (h == null || cr == null || u == null || h <= 0 || cr <= 0) emptyList() else listOf(schwartz(h, cr, u == "µmol/L"))
-        },
         Calculator("BMI", "Body mass index, with the WHO and Asia-Pacific categories",
             listOf(Field("w", "Weight", "kg"), Field("h", "Height", "cm"))) { v -> val w = v.n("w"); val h = v.n("h"); if (w != null && h != null && w > 0 && h > 0) bmi(w, h) else emptyList() },
         Calculator("Body surface area", "Mosteller formula",
@@ -1184,6 +1177,13 @@ object Calc {
         Calculator("GAD-7", "Anxiety screen: over the last 2 weeks, how often…",
             GAD7.mapIndexed { i, l -> Field("q$i", l, choices = OFTEN) }) { v ->
             val xs = GAD7.indices.map { OFTEN.indexOf(v["q$it"]) }; if (xs.any { it < 0 }) emptyList() else listOf(gad7(xs))
+        },
+        Calculator("SOFA", "Organ failure in the critically ill (original score): the worst values of the day", SOFA.map { (k, l, c) -> Field(k, l, choices = c) }) { v ->
+            val x = SOFA.map { (k, _, c) -> c.indexOf(v[k]) }; if (x.any { it < 0 }) emptyList() else listOf(sofa(x))
+        },
+        Calculator("eGFR in children (Schwartz)", "From height and creatinine (bedside Schwartz)",
+            listOf(Field("h", "Height", "cm"), Field("cr", "Creatinine"), Field("cu", "Creatinine unit", choices = listOf("mg/dL", "µmol/L")))) { v ->
+            val h = v.n("h"); val cr = v.n("cr"); val u = v["cu"]; if (h == null || cr == null || u == null || h <= 0 || cr <= 0) emptyList() else listOf(schwartz(h, cr, u == "µmol/L"))
         },
         Calculator("Corrected sodium", "For a high glucose",
             listOf(Field("na", "Sodium", "mmol/L"), Field("g", "Glucose"), Field("gu", "Glucose unit", choices = listOf("mg/dL", "mmol/L")))) { v ->
