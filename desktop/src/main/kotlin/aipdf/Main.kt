@@ -520,7 +520,7 @@ class AppState(private val scope: CoroutineScope) {
 
     /** The sources the AI would get for a question (without the AI's extra keywords). */
     fun findSources(question: String, limit: Int = 5, opts: SearchKit.Opts = SearchKit.Opts()): List<Hit> =
-        store.search(TextUtil.expand(SearchKit.ageless(question)), null, limit, TextUtil.terms(SearchKit.ageless(SearchKit.focus(question, rq))), null, meaningOf(question),
+        store.search(TextUtil.expand(SearchKit.ageless(question)), null, limit, TextUtil.terms(SearchKit.ageless(question)), null, meaningOf(question),
             question = question, rerank = if (opts.rerank) rerankFor(question) else null, opts = opts)
 
     fun runCheck(probes: List<SearchKit.Probe>, opts: SearchKit.Opts = SearchKit.Opts()): List<SearchKit.ProbeResult> =

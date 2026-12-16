@@ -882,7 +882,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
     fun saveProbes(ps: List<SearchKit.Probe>) { checkProbes = ps; runCatching { checkFile.writeText(SearchKit.encode(ps)) } }
     /** The sources the AI would get for a question (without the AI's extra keywords). */
     fun findSources(question: String, limit: Int = 5, opts: SearchKit.Opts = SearchKit.Opts()): List<Hit> =
-        db.search(Db.expand(SearchKit.ageless(question)), emb.embed(question), null, limit, core = Db.terms(SearchKit.ageless(SearchKit.focus(question, rq))), question = question,
+        db.search(Db.expand(SearchKit.ageless(question)), emb.embed(question), null, limit, core = Db.terms(SearchKit.ageless(question)), question = question,
             rerank = if (opts.rerank) rerankFor(question) else null, opts = opts)
     fun runCheck(probes: List<SearchKit.Probe>, opts: SearchKit.Opts = SearchKit.Opts()): List<SearchKit.ProbeResult> =
         SearchKit.check(probes) { q -> findSources(q, 5, opts).map { Triple(it.book, it.page, it.printed) } }
