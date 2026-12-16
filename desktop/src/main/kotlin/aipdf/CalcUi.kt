@@ -155,9 +155,10 @@ fun CalculatorsScreen(medical: Boolean, favorites: Set<String>, recent: List<Str
     val found = all.filter { c -> q.isBlank() || c.name.contains(q.trim(), true) || c.about.contains(q.trim(), true) || Calc.group(c).contains(q.trim(), true) }
     Column(modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         OutlinedTextField(q, { q = it }, Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true, placeholder = { Text("Search calculators") })
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        val groups = Calc.GROUPS.filter { g -> all.any { Calc.group(it) == g } }
+        if (groups.size > 1) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             FilterChip(group == null, { group = null }, { Text("All") })
-            Calc.GROUPS.filter { g -> all.any { Calc.group(it) == g } }.forEach { g -> FilterChip(group == g, { group = if (group == g) null else g }, { Text(g) }) }
+            groups.forEach { g -> FilterChip(group == g, { group = if (group == g) null else g }, { Text(g) }) }
         }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
             @Composable fun row(c: Calc.Calculator) {
