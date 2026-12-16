@@ -40,7 +40,7 @@ fun boldTerms(text: String, terms: List<String>): AnnotatedString = buildAnnotat
 @Composable
 fun SearchResultsView(question: String, terms: List<String>, ins: List<ResultKit.In>, unit: (String) -> String, alsoSearched: List<String>,
                       onOpen: (ResultKit.In) -> Unit, onSearch: (String) -> Unit, onCalc: (() -> Unit)? = null, onSharper: (() -> Unit)? = null,
-                      onShare: ((String) -> Unit)? = null) {
+                      onShare: ((String, List<ResultKit.In>) -> Unit)? = null, picture: (suspend (ResultKit.In) -> androidx.compose.ui.graphics.ImageBitmap?)? = null) {
     val groups = remember(ins, question) { ResultKit.group(question, terms, ins) }
     var folder by remember { mutableStateOf<String?>(null) }
     var bookIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
@@ -91,11 +91,14 @@ fun SearchResultsView(question: String, terms: List<String>, ins: List<ResultKit
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("🤖 For an online AI:", style = MaterialTheme.typography.labelLarge)
                 TextButton({ clip.setText(AnnotatedString(pack())); copied = true }) { Text(if (copied) "Copied ✓" else "Copy") }
-                if (onShare != null) TextButton({ onShare(pack()) }) { Text("Share") }
+                // Share also sends pictures of the first PDF pages, so the AI can read figures and tables too
+                if (onShare != null) TextButton({ onShare(pack(), shown.flatMap { it.passages }.sortedBy { it.rank }) }) { Text("Share with pictures") }
             }
             if (copied) Text("Paste it into Claude, ChatGPT or Gemini: about ${AiText.size(AiText.tokens(pack()))}.", style = MaterialTheme.typography.bodySmall, color = muted)
         }
-        (if (showAll) shown else shown.take(5)).forEach { g -> BookCard(g, terms, unit, w, onOpen) }
+        // a question about a figure, diagram, table…: each book shows a picture of its best page
+        val pic = if (picture != null && PicStore.VISUAL.containsMatchIn(question)) picture else null
+        (if (showAll) shown else shown.take(5)).forEach { g -> BookCard(g, terms, unit, w, onOpen, pic) }
         if (!showAll && shown.size > 5) TextButton({ showAll = true }) { Text("More books (${shown.size - 5})") }
         if (alsoSearched.isNotEmpty()) {
             Text("Also searched (tap to search one alone):", style = MaterialTheme.typography.labelMedium, color = muted)
@@ -135,7 +138,8 @@ private fun Menu(label: String, on: Boolean, options: List<String>, onPick: (Int
 }
 
 @Composable
-private fun BookCard(g: ResultKit.Group, terms: List<String>, unit: (String) -> String, within: String, onOpen: (ResultKit.In) -> Unit) {
+private fun BookCard(g: ResultKit.Group, terms: List<String>, unit: (String) -> String, within: String, onOpen: (ResultKit.In) -> Unit,
+                     picture: (suspend (ResultKit.In) -> androidx.compose.ui.graphics.ImageBitmap?)? = null) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     var full by remember(g) { mutableStateOf(false) }
     val highlight = if (within.isNotEmpty()) terms + within else terms
@@ -147,6 +151,18 @@ private fun BookCard(g: ResultKit.Group, terms: List<String>, unit: (String) -> 
                 Text("${g.matches} ${if (g.matches == 1) "match" else "matches"}", style = MaterialTheme.typography.labelSmall, color = muted)
             }
             g.section?.let { Text(it, style = MaterialTheme.typography.labelMedium, fontStyle = FontStyle.Italic, color = muted, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+            if (picture != null) {
+                val best = g.passages.first()
+                val img by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, best.fileId, best.page) {
+                    value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { picture(best) }.getOrNull() }
+                }
+                img?.let { b ->
+                    Surface(Modifier.fillMaxWidth().heightIn(max = 220.dp).clickable { onOpen(best) }, shape = RoundedCornerShape(8.dp), color = androidx.compose.ui.graphics.Color.White) {
+                        androidx.compose.foundation.Image(b, "${unit(g.kind)} ${best.page}", Modifier.fillMaxWidth(),
+                            contentScale = androidx.compose.ui.layout.ContentScale.FillWidth, alignment = Alignment.TopCenter)
+                    }
+                }
+            }
             val rows = g.lines.filter { it.table }
             g.lines.filterNot { it.table }.forEach { l ->
                 Row(Modifier.fillMaxWidth().clickable { g.passages.firstOrNull { it.page == l.page }?.let(onOpen) }.padding(vertical = 3.dp)) {

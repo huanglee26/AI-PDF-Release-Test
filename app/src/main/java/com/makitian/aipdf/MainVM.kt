@@ -202,6 +202,46 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Settings → Pictures: the cache's size limit (MB, 0: none), and whether "Save to Gallery" is offered. */
+    var picCap by mutableIntStateOf(prefs.getInt("picCap", 300).also { Figures.capMb = it }); private set
+    var galleryOn by mutableStateOf(prefs.getBoolean("galleryOn", false)); private set
+    /** The Pictures screen is open. */
+    var picturesOpen by mutableStateOf(false)
+    fun changePicCap(mb: Int) {
+        picCap = mb; Figures.capMb = mb; prefs.edit().putInt("picCap", mb).apply()
+        viewModelScope.launch(Dispatchers.IO) { PicStore.trim(Figures.cacheDir(app), mb * 1_000_000L) }
+    }
+    fun changeGallery(on: Boolean) { galleryOn = on; prefs.edit().putBoolean("galleryOn", on).apply() }
+
+    /** Page pictures (cached and kept), cover pictures, kept pictures: bytes. */
+    fun pictureSpace(): Triple<Long, Long, Long> = Triple(PicStore.size(Figures.cacheDir(app)), PicStore.size(File(app.cacheDir, "covers")), PicStore.size(Figures.keptDir(app)))
+    fun clearPictures() = PicStore.clear(Figures.cacheDir(app))
+    fun clearCovers() = PicStore.clear(File(app.cacheDir, "covers"))
+
+    fun pictures(): List<PicStore.Pic> = PicStore.list(Figures.cacheDir(app), Figures.keptDir(app))
+    fun keepPicture(p: PicStore.Pic) = PicStore.keep(Figures.cacheDir(app), Figures.keptDir(app), p)
+    fun unkeepPicture(p: PicStore.Pic) = PicStore.unkeep(Figures.cacheDir(app), p)
+    fun deletePicture(p: PicStore.Pic) { p.file.delete() }
+
+    /** Settings → Save to Gallery: a copy in the phone's Pictures/AI-PDF folder (Android 10 and later). */
+    fun saveToGallery(p: PicStore.Pic, title: String): Boolean = runCatching {
+        if (android.os.Build.VERSION.SDK_INT < 29) return false
+        val v = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, TitleKit.safeFile(title) + ".jpg")
+            put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/AI-PDF")
+        }
+        val uri = app.contentResolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v)!!
+        app.contentResolver.openOutputStream(uri)!!.use { o -> p.file.inputStream().use { it.copyTo(o) } }
+        true
+    }.getOrDefault(false)
+
+    /** A picture of a page (made if needed), for search results and "For an online AI". */
+    fun pagePicture(fileId: Long, page: Int): File? {
+        val b = books.firstOrNull { it.id == fileId } ?: return null
+        return if (b.kind == "pdf") Figures.page(app, fileId, b.uri, page) else null
+    }
+
     /** Space used: search index, cached pictures, AI models (bytes). */
     fun storage(): Triple<Long, Long, Long> {
         fun size(f: File?): Long = if (f == null || !f.exists()) 0 else if (f.isFile) f.length() else f.listFiles()?.sumOf { size(it) } ?: 0
@@ -209,7 +249,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
         val index = listOf("", "-wal", "-shm", "-journal").sumOf { size(File(dbf.path + it)) }
         return Triple(index, size(app.cacheDir), size(app.getExternalFilesDir("models")))
     }
-    fun clearCache() { runCatching { app.cacheDir.listFiles()?.forEach { it.deleteRecursively() } } }
+    fun clearCache() { runCatching { clearPictures(); clearCovers() } }
 
     fun backup(out: Uri) = viewModelScope.launch(Dispatchers.IO) {
         val r = runCatching { app.contentResolver.openOutputStream(out)!!.use { it.write(db.backup().toByteArray()) } }

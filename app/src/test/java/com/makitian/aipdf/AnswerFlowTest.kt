@@ -469,6 +469,50 @@ class AnswerFlowTest {
         check("fast enough", ms < 1500, ms.toString())
     }
 
+    @Test fun pictureCacheStaysUnderItsLimit() {
+        val root = kotlin.io.path.createTempDirectory("pics").toFile()
+        val cache = java.io.File(root, "figs"); val kept = java.io.File(root, "pictures")
+        // five 300 KB pictures, oldest first
+        (1..5).forEach { i -> PicStore.target(cache, 7, i).writeBytes(ByteArray(300_000)); PicStore.target(cache, 7, i).setLastModified(1_000_000L * i) }
+        java.io.File(cache, "7_9.png").writeBytes(ByteArray(10))
+        check("found", PicStore.find(cache, kept, 7, 3)?.name == "7_3.jpg" && PicStore.find(cache, kept, 7, 9)?.name == "7_9.png" && PicStore.find(cache, kept, 7, 8) == null)
+        // page 3 was just used: it stays; the oldest others go first
+        val gone = PicStore.trim(cache, 1_000_000)
+        check("trimmed", gone == 2 && PicStore.size(cache) <= 1_000_000 && java.io.File(cache, "7_3.jpg").exists() && !java.io.File(cache, "7_1.jpg").exists(), "$gone ${cache.list()?.toList()}")
+        val p = PicStore.list(cache, kept).first { it.page == 4 }
+        val k = PicStore.keep(cache, kept, p)
+        check("kept", k.kept && java.io.File(kept, "7_4.jpg").exists() && !java.io.File(cache, "7_4.jpg").exists())
+        PicStore.clear(cache)
+        check("kept survives clearing", PicStore.list(cache, kept).map { it.page } == listOf(4) && PicStore.find(cache, kept, 7, 4)?.parentFile == kept)
+        val back = PicStore.unkeep(cache, PicStore.list(cache, kept).first())
+        check("unkept", !back.kept && java.io.File(cache, "7_4.jpg").exists() && kept.list().isNullOrEmpty())
+        check("no limit", PicStore.trim(cache, 0) == 0)
+        check("visual question", PicStore.VISUAL.containsMatchIn("show me the dengue algorithm") && !PicStore.VISUAL.containsMatchIn("dose of amoxicillin"))
+        root.deleteRecursively()
+    }
+
+    @Test fun elevenMoreCalculators() {
+        fun run(name: String, v: Map<String, String>) = Calc.shown(Calc.CALCULATORS.first { it.name == name }.run(v))
+        fun all(name: String, yes: Set<String>, extra: Map<String, String> = emptyMap()) =
+            Calc.CALCULATORS.first { it.name == name }.fields.filter { it.choices == listOf("No", "Yes") }.associate { it.key to if (it.key in yes) "Yes" else "No" } + extra
+        fun has(r: String, vararg s: String) = check(s.first(), s.all { r.contains(it) }, r)
+        has(run("NEWS2", mapOf("rr" to "22", "s" to "94", "o" to "No", "bp" to "105", "hr" to "115", "c" to "Alert", "t" to "38.5")), "= **7**", "high")
+        has(run("NEWS2", mapOf("rr" to "16", "s" to "98", "o" to "No", "bp" to "120", "hr" to "80", "c" to "New confusion, voice, pain or unresponsive", "t" to "37")), "= **3**", "urgent ward review")
+        has(run("PERC rule", all("PERC rule", emptySet())), "**negative**", "ruled out")
+        has(run("PERC rule", all("PERC rule", setOf("a"))), "**positive**")
+        has(run("BISAP", all("BISAP", setOf("b", "a", "p"))), "**3 out of 5**", "higher risk")
+        has(run("HEART score", mapOf("h" to "Moderately suspicious", "e" to "Normal", "a" to "58", "r" to "1–2 risk factors", "t" to "Normal")), "**3 out of 10**", "low risk")
+        has(run("ABCD²", mapOf("a" to "Yes", "b" to "Yes", "c" to "One-sided weakness", "d" to "60 minutes or more", "dm" to "No")), "**6 out of 7**", "high")
+        has(run("Glasgow-Blatchford", all("Glasgow-Blatchford", setOf("m"), mapOf("u" to "30", "uu" to "BUN mg/dL", "hb" to "11", "sex" to "Male", "bp" to "105"))), "= **9**")
+        has(run("Glasgow-Blatchford", all("Glasgow-Blatchford", emptySet(), mapOf("u" to "5", "uu" to "Urea mmol/L", "hb" to "14", "sex" to "Male", "bp" to "120"))), "= **0**", "outpatient")
+        has(run("SAAG", mapOf("s" to "3.0", "a" to "1.2")), "**1.8 g/dL**", "portal hypertension")
+        has(Calc.shown(Calc.dueDate(java.time.LocalDate.of(2026, 3, 1), java.time.LocalDate.of(2026, 6, 15))), "**6 Dec 2026**", "**15 weeks 1 days**", "second trimester")
+        has(run("Anion gap corrected for albumin", mapOf("na" to "140", "cl" to "105", "hco3" to "24", "alb" to "2")), "**16 mmol/L**", "raised")
+        has(run("FIB-4", mapOf("a" to "50", "ast" to "40", "alt" to "25", "p" to "200")), "= **2**", "in between")
+        has(run("APRI", mapOf("ast" to "120", "u" to "40", "p" to "100")), "= **3**", "cirrhosis likely")
+        check("every calculator waits for its values", Calc.CALCULATORS.all { c -> runCatching { c.run(emptyMap()) }.getOrNull()?.isEmpty() == true })
+    }
+
     @Test fun falseNotCoveredIsLookedAtAgain() = runBlocking {
         val gina = Src("GINA", "p.", 221, "Severe exacerbation: give ipratropium bromide with SABA, oral corticosteroids (prednisolone 40–50 mg), controlled oxygen, " +
             "and arrange transfer to acute care. Consider magnesium sulfate for severe exacerbations not responding to initial treatment.")

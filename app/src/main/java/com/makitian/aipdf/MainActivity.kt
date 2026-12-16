@@ -179,6 +179,7 @@ fun App(vm: MainVM) {
                 reading = null
                 vm.studyReturn?.let { vm.studyReturn = null; vm.studyOpen = it }
             }
+            else if (vm.picturesOpen) PicturesScreen(vm, onOpen = { b, p -> vm.picturesOpen = false; reading = ReadReq(b, p, emptyList(), null) }) { vm.picturesOpen = false }
             else if (help) HelpScreen { help = false }
             else if (settings) SettingsScreen(vm) { settings = false }
             else {
@@ -334,6 +335,14 @@ fun DrawerContent(vm: MainVM, onChat: () -> Unit, onSettings: () -> Unit, onHelp
             Spacer(Modifier.width(12.dp))
             Text("How to use", style = MaterialTheme.typography.titleSmall)
         }
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { vm.picturesOpen = true }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Outlined.Image, null)
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Text("Pictures", style = MaterialTheme.typography.titleSmall)
+                Text("Pages and figures the app has shown", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
         val fctx = LocalContext.current
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { Updater.openFeedback(fctx) }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Outlined.Feedback, null)
@@ -482,11 +491,17 @@ fun Messages(vm: MainVM, modifier: Modifier, onSource: (Hit, List<String>) -> Un
                     val ins = remember(m.sources) { vm.resultsIn(m.sources) }
                     val also = remember(q) { (Db.terms(Db.expand(q)) - Db.terms(q).toSet()).filter { it.length >= 3 } }
                     var calcOpen by remember { mutableStateOf(false) }
+                    val shareScope = rememberCoroutineScope()
                     SearchResultsView(q, m.terms, ins, Formats::unit, also, onOpen = { r -> m.sources.getOrNull(r.rank)?.let { onSource(it, m.terms) } },
                         onSearch = { w -> vm.ask(w) }, onCalc = if (vm.calcOn && Calc.weight(q) != null) ({ calcOpen = true }) else null,
                         onSharper = if (!vm.sharperReady) ({ vm.changeRerank(true) }) else null,
-                        onShare = { t -> runCatching { ctx.startActivity(android.content.Intent.createChooser(android.content.Intent(android.content.Intent.ACTION_SEND)
-                            .setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, t), "Send to an online AI")) } })
+                        onShare = { t, ps -> shareScope.launch {
+                            // pictures of the first few PDF pages go with the text
+                            val pics = withContext(Dispatchers.IO) { ps.distinctBy { it.fileId to it.page }.mapNotNull { vm.pagePicture(it.fileId, it.page)?.let { f -> it to f } }.take(4) }
+                            val note = if (pics.isEmpty()) "" else "\n\nPictures of these pages are attached: " + pics.joinToString(", ") { (p, _) -> "${p.book}, p. ${p.page}" } + "."
+                            Figures.shareMany(ctx, t + note, pics.map { it.second })
+                        } },
+                        picture = { r -> vm.pagePicture(r.fileId, r.page)?.let { f -> android.graphics.BitmapFactory.decodeFile(f.path)?.asImageBitmap() } })
                     if (calcOpen) CalculatorsDialog(onDismiss = { calcOpen = false })
                 } else if (m.text.isNotEmpty()) {
                     if (notFound) OutlinedCard(colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),

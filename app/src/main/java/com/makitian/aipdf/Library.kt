@@ -34,8 +34,9 @@ import java.io.File
 /** Cover thumbnails, made once and cached. */
 object Covers {
     fun get(ctx: Context, b: Book): Bitmap? = runCatching {
-        val f = File(ctx.cacheDir, "covers/${b.id}_${b.uri.hashCode()}.png")
+        val f = File(ctx.cacheDir, "covers/${b.id}_${b.uri.hashCode()}.jpg")
         if (f.exists()) return BitmapFactory.decodeFile(f.path)
+        File(ctx.cacheDir, "covers/${b.id}_${b.uri.hashCode()}.png").takeIf { it.exists() }?.let { return BitmapFactory.decodeFile(it.path) }
         val bmp = when (b.kind) {
             "pdf" -> ctx.contentResolver.openFileDescriptor(Uri.parse(b.uri), "r")!!.use { fd ->
                 PdfRenderer(fd).use { r ->
@@ -50,7 +51,7 @@ object Covers {
             "epub" -> Formats.epubCover(ctx, Uri.parse(b.uri), 300)
             else -> null
         } ?: return null
-        f.parentFile?.mkdirs(); f.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 90, it) }
+        f.parentFile?.mkdirs(); f.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 85, it) }
         bmp
     }.getOrNull()
 }

@@ -640,6 +640,102 @@ object Calc {
                 if (t >= 10) "; 10 or more: assess further" else "")
     }
 
+    // ---------------- more calculators (v1.9) ----------------
+
+    /** NEWS2 (SpO₂ scale 1). */
+    fun news2(rr: Double, spo2: Double, oxygen: Boolean, sbp: Double, hr: Double, alert: Boolean, temp: Double): Line {
+        val parts = listOf(
+            "breathing" to when { rr <= 8 -> 3; rr <= 11 -> 1; rr <= 20 -> 0; rr <= 24 -> 2; else -> 3 },
+            "SpO₂" to when { spo2 <= 91 -> 3; spo2 <= 93 -> 2; spo2 <= 95 -> 1; else -> 0 },
+            "oxygen" to if (oxygen) 2 else 0,
+            "systolic" to when { sbp <= 90 -> 3; sbp <= 100 -> 2; sbp <= 110 -> 1; sbp < 220 -> 0; else -> 3 },
+            "pulse" to when { hr <= 40 -> 3; hr <= 50 -> 1; hr <= 90 -> 0; hr <= 110 -> 1; hr <= 130 -> 2; else -> 3 },
+            "consciousness" to if (alert) 0 else 3,
+            "temperature" to when { temp <= 35.0 -> 3; temp <= 36.0 -> 1; temp <= 38.0 -> 0; temp <= 39.0 -> 1; else -> 2 })
+        val t = parts.sumOf { it.second }
+        return Line("NEWS2", parts.joinToString(" + ") { "${it.second} ${it.first}" }, "$t", 0,
+            note = "SpO₂ scale 1 (use scale 2 for known hypercapnic respiratory failure)",
+            means = when { t >= 7 -> "7 or more: high, emergency response"; t >= 5 -> "5–6: medium, urgent response"
+                parts.any { it.second == 3 } -> "low total but one item scores 3: urgent ward review"; else -> "0–4: low" })
+    }
+
+    /** PERC rule: all eight absent (with a low clinical chance) rules out PE without testing. */
+    fun perc(items: List<Boolean>): Line {
+        val n = items.count { it }
+        return Line("PERC rule", "$n of 8 criteria present", if (n == 0) "negative" else "positive", 0,
+            means = if (n == 0) "all absent: with a low clinical chance (under 15%), PE is ruled out without more tests" else "one or more present: PERC can't rule out PE (use Wells / D-dimer)")
+    }
+
+    /** BISAP for acute pancreatitis. */
+    fun bisap(items: List<Boolean>): Line = items.count { it }.let { t ->
+        Line("BISAP", "BUN, mental state, SIRS, age over 60, pleural effusion: $t present", "$t out of 5", 0,
+            means = if (t >= 3) "3 or more: higher risk of death and organ failure" else "0–2: lower risk")
+    }
+
+    /** HEART score for chest pain. */
+    fun heart(history: Int, ecg: Int, age: Double, risk: Int, troponin: Int): Line {
+        val a = when { age < 45 -> 0; age < 65 -> 1; else -> 2 }
+        val t = history + ecg + a + risk + troponin
+        return Line("HEART score", "$history history + $ecg ECG + $a age + $risk risk factors + $troponin troponin", "$t out of 10", 0,
+            means = when { t <= 3 -> "0–3: low risk of a major cardiac event in 6 weeks (about 2%)"; t <= 6 -> "4–6: moderate risk (about 12–17%)"; else -> "7–10: high risk (50–65%)" })
+    }
+
+    /** ABCD² after a TIA. */
+    fun abcd2(age60: Boolean, bp: Boolean, clinical: Int, duration: Int, diabetes: Boolean): Line {
+        val t = (if (age60) 1 else 0) + (if (bp) 1 else 0) + clinical + duration + (if (diabetes) 1 else 0)
+        return Line("ABCD²", "${if (age60) 1 else 0} age + ${if (bp) 1 else 0} blood pressure + $clinical clinical + $duration duration + ${if (diabetes) 1 else 0} diabetes",
+            "$t out of 7", 0, means = when { t <= 3 -> "0–3: low 2-day stroke risk (about 1%)"; t <= 5 -> "4–5: moderate (about 4%)"; else -> "6–7: high (about 8%)" })
+    }
+
+    /** Glasgow-Blatchford score for upper GI bleeding. [urea] in mmol/L. */
+    fun blatchford(urea: Double, hb: Double, female: Boolean, sbp: Double, pulse100: Boolean, melaena: Boolean, syncope: Boolean, liver: Boolean, heartFailure: Boolean): Line {
+        val u = when { urea < 6.5 -> 0; urea < 8 -> 2; urea < 10 -> 3; urea < 25 -> 4; else -> 6 }
+        val h = if (female) when { hb >= 12 -> 0; hb >= 10 -> 1; else -> 6 } else when { hb >= 13 -> 0; hb >= 12 -> 1; hb >= 10 -> 3; else -> 6 }
+        val b = when { sbp >= 110 -> 0; sbp >= 100 -> 1; sbp >= 90 -> 2; else -> 3 }
+        val o = (if (pulse100) 1 else 0) + (if (melaena) 1 else 0) + (if (syncope) 2 else 0) + (if (liver) 2 else 0) + (if (heartFailure) 2 else 0)
+        val t = u + h + b + o
+        return Line("Glasgow-Blatchford", "$u urea + $h haemoglobin + $b systolic + $o other", "$t", 0,
+            means = if (t == 0) "0: low risk; outpatient care can be considered" else "1 or more: more likely to need a transfusion or endoscopic treatment (higher scores, higher risk)")
+    }
+
+    /** Serum–ascites albumin gradient. */
+    fun saag(serum: Double, ascites: Double): Line = (serum - ascites).let { g ->
+        Line("SAAG", "${plain(serum)} − ${plain(ascites)}", "${num((g * 100).roundToLong() / 100.0)} g/dL", 0,
+            means = if (g >= 1.1) "1.1 or more: portal hypertension (cirrhosis, heart failure, Budd-Chiari)" else "under 1.1: not portal hypertension (peritoneal cancer, TB, pancreatitis, nephrotic)")
+    }
+
+    /** Due date (Naegele: first day of the last period + 280 days) and age of gestation today. */
+    fun dueDate(lmp: java.time.LocalDate, today: java.time.LocalDate = java.time.LocalDate.now()): List<Line> {
+        val f = java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy", java.util.Locale.ENGLISH)
+        val edd = lmp.plusDays(280)
+        val days = java.time.temporal.ChronoUnit.DAYS.between(lmp, today)
+        val out = arrayListOf(Line("Due date (Naegele)", "${lmp.format(f)} + 280 days", edd.format(f), 0))
+        if (days in 0..320) out += Line("Age of gestation today", "${today.format(f)} − ${lmp.format(f)} = $days days", "${days / 7} weeks ${days % 7} days", 0,
+            means = when { days < 98 -> "first trimester"; days < 196 -> "second trimester"; days < 259 -> "third trimester (preterm before 37 weeks)"; days < 294 -> "term (37–41 weeks)"; else -> "post-term (42 weeks or more)" })
+        return out
+    }
+
+    /** Anion gap corrected for a low albumin: + 2.5 for each g/dL under 4. */
+    fun anionGapAlbumin(na: Double, cl: Double, hco3: Double, alb: Double): Line {
+        val ag = na - cl - hco3
+        val c = ag + 2.5 * (4.0 - alb)
+        return Line("Anion gap corrected for albumin", "${plain(ag)} + 2.5 × (4 − ${plain(alb)})", "${num(r1(c))} mmol/L", 0,
+            means = if (c > 12) "raised (over about 12): a high anion gap acidosis may be hidden by the low albumin" else "normal (about 12 or less)")
+    }
+
+    /** FIB-4 for liver fibrosis. */
+    fun fib4(age: Double, ast: Double, alt: Double, plt: Double): Line = (age * ast / (plt * Math.sqrt(alt))).let { v ->
+        Line("FIB-4", "(${plain(age)} × ${plain(ast)}) ÷ (${plain(plt)} × √${plain(alt)})", num((v * 100).roundToLong() / 100.0), 0,
+            means = when { v < 1.3 -> "under 1.3: advanced fibrosis unlikely" + if (age >= 65) " (age 65 or more: use 2.0 as the lower cut-off)" else ""
+                v > 2.67 -> "over 2.67: advanced fibrosis likely; refer or do elastography"; else -> "1.3–2.67: in between; elastography helps" })
+    }
+
+    /** APRI: AST over its upper limit × 100 ÷ platelets. */
+    fun apri(ast: Double, uln: Double, plt: Double): Line = (ast / uln * 100 / plt).let { v ->
+        Line("APRI", "(${plain(ast)} ÷ ${plain(uln)}) × 100 ÷ ${plain(plt)}", num((v * 100).roundToLong() / 100.0), 0,
+            means = when { v > 2 -> "over 2: cirrhosis likely (WHO)"; v < 0.5 -> "under 0.5: significant fibrosis unlikely"; else -> "0.5–2: in between" })
+    }
+
     // ---------------- the calculator picker's list ----------------
 
     /** A value to fill in: a number, or one of [choices]. */
@@ -650,6 +746,16 @@ object Calc {
 
     private fun Map<String, String>.n(k: String) = this[k]?.trim()?.replace(",", ".")?.toDoubleOrNull()
 
+    private val PERC = listOf("a" to "Age 50 or more", "h" to "Pulse 100 or more", "s" to "SpO₂ under 95%", "l" to "One leg swollen", "b" to "Coughing up blood",
+        "su" to "Surgery or trauma in the past 4 weeks", "p" to "Previous DVT or PE", "o" to "Oestrogen (pill, HRT)")
+    private val BISAP = listOf("b" to "BUN over 25 mg/dL (urea over 8.9 mmol/L)", "m" to "Impaired mental state", "s" to "SIRS (2 or more criteria)", "a" to "Age over 60", "p" to "Pleural effusion")
+    private val HEART = mapOf("h" to listOf("Slightly suspicious", "Moderately suspicious", "Highly suspicious"),
+        "e" to listOf("Normal", "Non-specific repolarisation changes", "Significant ST deviation"),
+        "r" to listOf("None known", "1–2 risk factors", "3 or more, or known atherosclerotic disease"),
+        "t" to listOf("Normal", "1–3 × normal limit", "Over 3 × normal limit"))
+    private val ABCD = mapOf("c" to listOf("Other", "Speech problem without weakness", "One-sided weakness"),
+        "d" to listOf("Under 10 minutes", "10–59 minutes", "60 minutes or more"))
+    private val GBS = listOf("p" to "Pulse 100 or more", "m" to "Melaena", "sy" to "Fainted (syncope)", "l" to "Liver disease", "hf" to "Heart failure")
     private val OFTEN = listOf("0 Not at all", "1 Several days", "2 More than half the days", "3 Nearly every day")
     private val PHQ9 = listOf("Little interest or pleasure in doing things", "Feeling down, depressed or hopeless", "Trouble sleeping, or sleeping too much",
         "Feeling tired or having little energy", "Poor appetite or overeating", "Feeling bad about yourself, or a failure",
@@ -769,6 +875,55 @@ object Calc {
         Calculator("MELD", "Liver disease: 3-month mortality",
             listOf(Field("b", "Bilirubin", "mg/dL"), Field("i", "INR"), Field("c", "Creatinine", "mg/dL"), Field("d", "Dialysis twice in the past week", choices = listOf("No", "Yes")))) { v ->
             val b = v.n("b"); val i = v.n("i"); val c = v.n("c"); if (b != null && i != null && c != null && b > 0 && i > 0 && c > 0) listOf(meld(b, i, c, v["d"] == "Yes")) else emptyList()
+        },
+        Calculator("NEWS2", "Early warning score for an acutely ill adult",
+            listOf(Field("rr", "Breathing rate", "/min"), Field("s", "SpO₂", "%"), Field("o", "On oxygen", choices = listOf("No", "Yes")), Field("bp", "Systolic BP", "mmHg"),
+                Field("hr", "Pulse", "/min"), Field("c", "Consciousness", choices = listOf("Alert", "New confusion, voice, pain or unresponsive")), Field("t", "Temperature", "°C"))) { v ->
+            val rr = v.n("rr"); val sp = v.n("s"); val bp = v.n("bp"); val hr = v.n("hr"); val t = v.n("t")
+            if (rr == null || sp == null || bp == null || hr == null || t == null || v["o"] == null || v["c"] == null) emptyList() else listOf(news2(rr, sp, v["o"] == "Yes", bp, hr, v["c"] == "Alert", t))
+        },
+        Calculator("PERC rule", "Rule out PE without tests when the clinical chance is low",
+            PERC.map { (k, l) -> Field(k, l, choices = listOf("No", "Yes")) }) { v -> if (PERC.any { v[it.first] == null }) emptyList() else listOf(perc(PERC.map { v[it.first] == "Yes" })) },
+        Calculator("BISAP", "Severity of acute pancreatitis",
+            BISAP.map { (k, l) -> Field(k, l, choices = listOf("No", "Yes")) }) { v -> if (BISAP.any { v[it.first] == null }) emptyList() else listOf(bisap(BISAP.map { v[it.first] == "Yes" })) },
+        Calculator("HEART score", "Chest pain: risk of a major cardiac event",
+            listOf(Field("h", "History", choices = HEART.getValue("h")), Field("e", "ECG", choices = HEART.getValue("e")), Field("a", "Age", "years"),
+                Field("r", "Risk factors", choices = HEART.getValue("r")), Field("t", "Troponin", choices = HEART.getValue("t")))) { v ->
+            val a = v.n("a"); val idx = listOf("h", "e", "r", "t").map { k -> HEART.getValue(k).indexOf(v[k]) }
+            if (a == null || idx.any { it < 0 }) emptyList() else listOf(heart(idx[0], idx[1], a, idx[2], idx[3]))
+        },
+        Calculator("ABCD²", "Stroke risk in the 2 days after a TIA",
+            listOf(Field("a", "Age 60 or more", choices = listOf("No", "Yes")), Field("b", "BP 140/90 or more at first check", choices = listOf("No", "Yes")),
+                Field("c", "Clinical features", choices = ABCD.getValue("c")), Field("d", "Duration", choices = ABCD.getValue("d")),
+                Field("dm", "Diabetes", choices = listOf("No", "Yes")))) { v ->
+            val c = ABCD.getValue("c").indexOf(v["c"]); val d = ABCD.getValue("d").indexOf(v["d"])
+            if (c < 0 || d < 0 || listOf("a", "b", "dm").any { v[it] == null }) emptyList() else listOf(abcd2(v["a"] == "Yes", v["b"] == "Yes", c, d, v["dm"] == "Yes"))
+        },
+        Calculator("Glasgow-Blatchford", "Upper GI bleeding: who needs treatment",
+            listOf(Field("u", "Urea / BUN"), Field("uu", "Unit", choices = listOf("Urea mmol/L", "BUN mg/dL")), Field("hb", "Haemoglobin", "g/dL"), Field("sex", "Sex", choices = listOf("Male", "Female")),
+                Field("bp", "Systolic BP", "mmHg")) + GBS.map { (k, l) -> Field(k, l, choices = listOf("No", "Yes")) }) { v ->
+            val u = v.n("u"); val hb = v.n("hb"); val bp = v.n("bp")
+            if (u == null || hb == null || bp == null || v["uu"] == null || v["sex"] == null || GBS.any { v[it.first] == null }) emptyList()
+            else listOf(blatchford(if (v["uu"] == "BUN mg/dL") u * 0.357 else u, hb, v["sex"] == "Female", bp, v["p"] == "Yes", v["m"] == "Yes", v["sy"] == "Yes", v["l"] == "Yes", v["hf"] == "Yes"))
+        },
+        Calculator("SAAG", "Serum–ascites albumin gradient",
+            listOf(Field("s", "Serum albumin", "g/dL"), Field("a", "Ascitic fluid albumin", "g/dL"))) { v -> val a = v.n("s"); val b = v.n("a"); if (a != null && b != null) listOf(saag(a, b)) else emptyList() },
+        Calculator("Due date and age of gestation", "From the first day of the last period (Naegele)",
+            listOf(Field("d", "Day"), Field("m", "Month (1–12)"), Field("y", "Year"))) { v ->
+            val d = v.n("d")?.toInt(); val m = v.n("m")?.toInt(); val y = v.n("y")?.toInt()
+            if (d == null || m == null || y == null) emptyList() else runCatching { dueDate(java.time.LocalDate.of(if (y < 100) 2000 + y else y, m, d)) }.getOrDefault(emptyList())
+        },
+        Calculator("Anion gap corrected for albumin", "A low albumin hides a high anion gap",
+            listOf(Field("na", "Sodium", "mmol/L"), Field("cl", "Chloride", "mmol/L"), Field("hco3", "Bicarbonate", "mmol/L"), Field("alb", "Albumin", "g/dL"))) { v ->
+            val na = v.n("na"); val cl = v.n("cl"); val b = v.n("hco3"); val al = v.n("alb"); if (na != null && cl != null && b != null && al != null) listOf(anionGapAlbumin(na, cl, b, al)) else emptyList()
+        },
+        Calculator("FIB-4", "Liver fibrosis from age, AST, ALT and platelets",
+            listOf(Field("a", "Age", "years"), Field("ast", "AST", "U/L"), Field("alt", "ALT", "U/L"), Field("p", "Platelets", "× 10⁹/L"))) { v ->
+            val a = v.n("a"); val s0 = v.n("ast"); val l = v.n("alt"); val p0 = v.n("p"); if (a != null && s0 != null && l != null && p0 != null && l > 0 && p0 > 0) listOf(fib4(a, s0, l, p0)) else emptyList()
+        },
+        Calculator("APRI", "AST to platelet ratio: liver fibrosis",
+            listOf(Field("ast", "AST", "U/L"), Field("u", "AST upper limit of normal", "U/L"), Field("p", "Platelets", "× 10⁹/L"))) { v ->
+            val a = v.n("ast"); val u = v.n("u"); val p0 = v.n("p"); if (a != null && u != null && p0 != null && u > 0 && p0 > 0) listOf(apri(a, u, p0)) else emptyList()
         },
         Calculator("Winter's formula", "The PaCO₂ expected in a metabolic acidosis",
             listOf(Field("b", "Bicarbonate", "mmol/L"), Field("c", "Measured PaCO₂", "mmHg", optional = true))) { v -> v.n("b")?.let { listOf(winter(it, v.n("c"))) } ?: emptyList() },

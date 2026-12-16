@@ -34,13 +34,21 @@ object Figures {
         }
     }
 
-    /** The page as an image with the empty margins trimmed away; cached. */
-    fun file(ctx: Context, h: Hit): File? = runCatching {
-        val f = File(ctx.cacheDir, "figs/${h.fileId}_${h.page}.png")
-        if (f.exists()) return f
-        val bmp = ctx.contentResolver.openFileDescriptor(Uri.parse(h.uri), "r")!!.use { fd ->
+    /** The picture cache (under its size limit) and the pictures you kept. */
+    fun cacheDir(ctx: Context) = File(ctx.cacheDir, "figs")
+    fun keptDir(ctx: Context) = File(ctx.filesDir, "pictures")
+    /** Size limit of the picture cache (Settings), in MB; 0: none. */
+    @Volatile var capMb = 300
+
+    /** The page as an image with the empty margins trimmed away; kept in the picture cache (JPEG, about 4× smaller than PNG). */
+    fun file(ctx: Context, h: Hit): File? = page(ctx, h.fileId, h.uri, h.page)
+
+    fun page(ctx: Context, fileId: Long, uri: String, page: Int): File? = runCatching {
+        PicStore.find(cacheDir(ctx), keptDir(ctx), fileId, page)?.let { return it }
+        val f = PicStore.target(cacheDir(ctx), fileId, page)
+        val bmp = ctx.contentResolver.openFileDescriptor(Uri.parse(uri), "r")!!.use { fd ->
             PdfRenderer(fd).use { r ->
-                r.openPage((h.page - 1).coerceIn(0, r.pageCount - 1)).use { p ->
+                r.openPage((page - 1).coerceIn(0, r.pageCount - 1)).use { p ->
                     Bitmap.createBitmap(1400, (p.height * 1400f / p.width).toInt(), Bitmap.Config.ARGB_8888).also {
                         it.eraseColor(android.graphics.Color.WHITE)
                         p.render(it, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
@@ -49,7 +57,8 @@ object Figures {
             }
         }
         val out = trim(bmp)
-        f.parentFile?.mkdirs(); f.outputStream().use { out.compress(Bitmap.CompressFormat.PNG, 95, it) }
+        f.parentFile?.mkdirs(); f.outputStream().use { out.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+        PicStore.trim(cacheDir(ctx), capMb * 1_000_000L)
         f
     }.getOrNull()
 
@@ -72,12 +81,23 @@ object Figures {
     }
 
     /** Share text, with the figure attached when there is one. */
+    /** Text with several pictures (pages for an online AI). */
+    fun shareMany(ctx: Context, text: String, pics: List<File>) {
+        if (pics.isEmpty()) return share(ctx, text, null)
+        runCatching {
+            val uris = ArrayList(pics.map { FileProvider.getUriForFile(ctx, ctx.packageName + ".files", it) })
+            val i = Intent(Intent.ACTION_SEND_MULTIPLE).setType("image/jpeg").putExtra(Intent.EXTRA_TEXT, text)
+                .putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            ctx.startActivity(Intent.createChooser(i, "Send to an online AI"))
+        }
+    }
+
     fun share(ctx: Context, text: String, figure: File?) {
         runCatching {
             val i = Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, text)
             if (figure != null) {
                 val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", figure)
-                i.setType("image/png").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                i.setType(if (figure.name.endsWith(".png")) "image/png" else "image/jpeg").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             } else i.setType("text/plain")
             ctx.startActivity(Intent.createChooser(i, "Share"))
         }

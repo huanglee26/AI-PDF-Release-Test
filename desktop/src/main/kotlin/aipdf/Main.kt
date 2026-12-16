@@ -396,6 +396,30 @@ class AppState(private val scope: CoroutineScope) {
     }.getOrElse { "Couldn't save: ${it.message}" }
     fun textSize(b: Book): Pair<Int, Int> = runCatching { store.bookPages(b.id).let { it.size to AiText.tokens(it) } }.getOrDefault(0 to 0)
 
+    // ---------- pictures ----------
+    /** Settings → Pictures: the cache's size limit (MB, 0: none), and whether "Save to Pictures folder" is offered. */
+    var picCap by mutableStateOf(prefs.getInt("picCap", 300).also { Figures.capMb = it }); private set
+    var galleryOn by mutableStateOf(prefs.getBoolean("galleryOn", false)); private set
+    fun changePicCap(mb: Int) { picCap = mb; Figures.capMb = mb; prefs.putInt("picCap", mb); scope.launch(Dispatchers.IO) { PicStore.trim(Figures.cacheDir, mb * 1_000_000L) } }
+    fun changeGallery(on: Boolean) { galleryOn = on; prefs.putBoolean("galleryOn", on) }
+    fun pictureSpace() = Triple(PicStore.size(Figures.cacheDir), PicStore.size(File(APP_DIR, "covers")), PicStore.size(Figures.keptDir))
+    fun clearPictures() = PicStore.clear(Figures.cacheDir)
+    fun clearCovers() = PicStore.clear(File(APP_DIR, "covers"))
+    fun pictures() = PicStore.list(Figures.cacheDir, Figures.keptDir)
+    fun keepPicture(p: PicStore.Pic) = PicStore.keep(Figures.cacheDir, Figures.keptDir, p)
+    fun unkeepPicture(p: PicStore.Pic) = PicStore.unkeep(Figures.cacheDir, p)
+    fun deletePicture(p: PicStore.Pic) { p.file.delete() }
+    /** Settings → Save to Pictures folder: a copy in your Pictures\AI-PDF folder. */
+    fun saveToPictures(p: PicStore.Pic, title: String): File? = runCatching {
+        val dir = File(System.getProperty("user.home"), "Pictures${File.separator}AI-PDF").apply { mkdirs() }
+        File(dir, TitleKit.safeFile(title) + ".jpg").also { p.file.copyTo(it, overwrite = true) }
+    }.getOrNull()
+    /** A picture of a page (made if needed), for search results and "For an online AI". */
+    fun pagePicture(fileId: Long, page: Int): File? {
+        val b = books.firstOrNull { it.id == fileId } ?: return null
+        return if (b.kind == "pdf") Figures.page(fileId, b.path, page) else null
+    }
+
     /** Passages for the search results view (with each book's folder). */
     fun resultsIn(hits: List<Hit>) = hits.mapIndexed { i, h -> ResultKit.In(h.fileId, h.book, books.firstOrNull { it.id == h.fileId }?.category ?: "", h.kind, h.page, h.text, i) }
 
@@ -977,11 +1001,22 @@ object Figures {
         ImageIO.write(small, "jpg", out); out
     }.getOrNull()
 
-    fun file(h: Hit): File? = runCatching {
-        val f = File(APP_DIR, "figs/${h.fileId}_${h.page}.png")
-        if (f.exists()) return f
-        val img = Formats.openPdf(File(h.path)).use { org.apache.pdfbox.rendering.PDFRenderer(it).renderImage(h.page - 1, 2.2f) }
-        f.parentFile.mkdirs(); ImageIO.write(trim(img), "png", f); f
+    /** The picture cache (under its size limit) and the pictures you kept. */
+    val cacheDir get() = File(APP_DIR, "figs")
+    val keptDir get() = File(APP_DIR, "pictures")
+    /** Size limit of the picture cache (Settings), in MB; 0: none. */
+    @Volatile var capMb = 300
+
+    fun file(h: Hit): File? = page(h.fileId, h.path, h.page)
+
+    /** The page as a picture with the empty margins trimmed away; kept in the picture cache (JPEG, about 4× smaller than PNG). */
+    fun page(fileId: Long, path: String, page: Int): File? = runCatching {
+        PicStore.find(cacheDir, keptDir, fileId, page)?.let { return it }
+        val f = PicStore.target(cacheDir, fileId, page)
+        val img = Formats.openPdf(File(path)).use { org.apache.pdfbox.rendering.PDFRenderer(it).renderImage(page - 1, 2.2f) }
+        ImageIO.write(trim(img), "jpg", f)
+        PicStore.trim(cacheDir, capMb * 1_000_000L)
+        f
     }.getOrNull()
 
     private fun trim(b: BufferedImage): BufferedImage {
@@ -1149,6 +1184,7 @@ fun App(s: AppState) {
                         NavigationRailItem(tab == 0 && reading == null, { tab = 0; reading = null }, { Icon(Icons.Outlined.QuestionAnswer, null) }, label = { Text("Ask") })
                         NavigationRailItem(tab == 1 && reading == null, { tab = 1; reading = null }, { Icon(Icons.Outlined.LocalLibrary, null) }, label = { Text("Library") })
                         NavigationRailItem(tab == 2 && reading == null, { tab = 2; reading = null }, { Icon(Icons.Outlined.BookmarkBorder, null) }, label = { Text("Saved") })
+                        NavigationRailItem(tab == 4 && reading == null, { tab = 4; reading = null }, { Icon(Icons.Outlined.Image, null) }, label = { Text("Pictures") })
                         NavigationRailItem(tab == 3 && reading == null, { tab = 3; reading = null }, { Icon(Icons.Outlined.Settings, null) }, label = { Text("Settings") })
                     }
                     Box(Modifier.width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
@@ -1164,6 +1200,7 @@ fun App(s: AppState) {
                             tab == 0 -> AskScreen(s, open)
                             tab == 1 -> LibraryScreen(s) { reading = ReadReq(it, null, emptyList(), null) }
                             tab == 2 -> SavedScreen(s, open)
+                            tab == 4 -> PicturesScreen(s) { b, p -> reading = ReadReq(b, p, emptyList(), null) }
                             else -> SettingsScreen(s)
                         }
                     }
@@ -1286,7 +1323,15 @@ fun AskScreen(s: AppState, open: (Hit, List<String>) -> Unit) {
                             SearchResultsView(q, m.terms, ins, Formats::unit, also, onOpen = { r -> m.sources.getOrNull(r.rank)?.let { open(it, m.terms) } },
                                 onSearch = { w -> s.ask(w) }, onCalc = if (s.calcOn && Calc.weight(q) != null) ({ calcOpen = true }) else null,
                                 onSharper = if (!s.sharperReady) ({ s.changeRerank(true) }) else null,
-                                onShare = { t -> pickSave("Search results for an AI.md")?.let { f -> runCatching { f.writeText(t) } } })
+                                onShare = { t, ps -> pickSave("Search results for an AI.md")?.let { f ->
+                                    // pictures of the first few PDF pages are saved next to it, to attach with the text
+                                    CoroutineScope(Dispatchers.IO).launch { runCatching {
+                                        val pics = ps.distinctBy { it.fileId to it.page }.mapNotNull { r -> s.pagePicture(r.fileId, r.page)?.let { r to it } }.take(4)
+                                        pics.forEachIndexed { i, (r, pf) -> pf.copyTo(File(f.parentFile, f.nameWithoutExtension + " - picture ${i + 1} (${TitleKit.safeFile(r.book)} p${r.page}).jpg"), true) }
+                                        f.writeText(t + if (pics.isEmpty()) "" else "\n\nPictures of these pages are attached: " + pics.joinToString(", ") { (r, _) -> "${r.book}, p. ${r.page}" } + ".")
+                                    } }
+                                } },
+                                picture = { r -> s.pagePicture(r.fileId, r.page)?.let { pf -> org.jetbrains.skia.Image.makeFromEncoded(pf.readBytes()).toComposeImageBitmap() } })
                             if (calcOpen) CalculatorsDialog { calcOpen = false }
                         } else if (m.text.isNotEmpty()) {
                             if (notFound) OutlinedCard(colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -1421,14 +1466,18 @@ fun SourceRow(n: Int, h: Hit, used: Boolean, onClick: () -> Unit) {
 // ======================= Library =======================
 object Covers {
     fun get(b: Book): ImageBitmap? = runCatching {
-        val f = File(APP_DIR, "covers/${b.id}_${b.path.hashCode()}.png")
+        val f = File(APP_DIR, "covers/${b.id}_${b.path.hashCode()}.jpg")
         if (f.exists()) return ImageIO.read(f)?.toComposeImageBitmap()
+        File(APP_DIR, "covers/${b.id}_${b.path.hashCode()}.png").takeIf { it.exists() }?.let { return ImageIO.read(it)?.toComposeImageBitmap() }
         val img = when (b.kind) {
             "pdf" -> Formats.openPdf(File(b.path)).use { org.apache.pdfbox.rendering.PDFRenderer(it).renderImage(0, 0.6f) }
             "epub" -> Formats.epubCover(File(b.path))
             else -> null
         } ?: return null
-        f.parentFile.mkdirs(); ImageIO.write(img, "png", f)
+        f.parentFile.mkdirs()
+        // JPEG has no transparency: drawn on white first
+        val rgb = BufferedImage(img.width, img.height, BufferedImage.TYPE_INT_RGB).apply { createGraphics().apply { color = java.awt.Color.WHITE; fillRect(0, 0, width, height); drawImage(img, 0, 0, null); dispose() } }
+        ImageIO.write(rgb, "jpg", f)
         img.toComposeImageBitmap()
     }.getOrNull()
 }
@@ -1583,6 +1632,26 @@ fun SettingsScreen(s: AppState) {
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             OutlinedButton({ s.freeMemory(); memTick++ }, enabled = !s.generating) { Text("Free up memory") }
+        }
+        // pictures: page pictures (under a size limit), covers, the ones you kept
+        var picTick by remember { mutableStateOf(0) }
+        val pics by produceState(Triple(0L, 0L, 0L), picTick) { value = withContext(Dispatchers.IO) { s.pictureSpace() } }
+        fun mb(b: Long) = if (b >= 1_000_000_000) "%.1f GB".format(b / 1e9) else "${b / 1_000_000} MB"
+        Text("Pictures", style = MaterialTheme.typography.labelLarge)
+        Text("Page pictures ${mb(pics.first)} · Covers ${mb(pics.second)} · Kept ${mb(pics.third)}", style = MaterialTheme.typography.bodySmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton({ s.clearPictures(); picTick++ }) { Text("Clear page pictures") }
+            TextButton({ s.clearCovers(); picTick++ }) { Text("Clear covers") }
+            Text("Size limit:", style = MaterialTheme.typography.bodySmall)
+            PicStore.LIMITS.forEach { l -> FilterChip(s.picCap == l, { s.changePicCap(l); picTick++ }, { Text(PicStore.limitLabel(l)) }) }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Offer \"Save to Pictures folder\"")
+                Text("Adds a button in Pictures that saves a copy to your Pictures\\AI-PDF folder.", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Switch(s.galleryOn, { s.changeGallery(it) })
         }
         if (s.timings.isNotEmpty()) {
             Text("Recent answers", style = MaterialTheme.typography.labelLarge)

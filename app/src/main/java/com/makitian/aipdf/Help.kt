@@ -56,6 +56,7 @@ private val GUIDE = listOf(
         "Questions with values (\"maintenance fluid for 37 kg\") get the app's own sum at the top of the answer.",
         "Also: Winter's formula, delta ratio, FENa, FEUrea, osmolal gap, ideal body weight, ANC, reticulocyte index, LDL, pack-years, steroid equivalents, " +
             "qSOFA, Wells (PE and DVT), HAS-BLED, Alvarado, Bishop, child weight and tube size by age, Light's criteria, PHQ-9 and GAD-7.",
+        "New: NEWS2, PERC, BISAP, HEART, ABCD², Glasgow-Blatchford, SAAG, due date and age of gestation, albumin-corrected anion gap, FIB-4 and APRI.",
         "When an answer is an algorithm, tap Steps under it to follow it one question at a time, with Yes and No.",
         "Don't need them? Settings → Calculators turns off the 🧮 button and the app's sums."),
     "Without an AI model" to listOf(
@@ -63,6 +64,11 @@ private val GUIDE = listOf(
         "Narrow them with the chips: folder, book, type, or only matches from tables. Type in \"Search within results\" to find a word.",
         "Tap 🤖 For an online AI → Copy, and paste it into Claude, ChatGPT or Gemini: it answers from your own pages and cites them.",
         "The app learns your books' abbreviations (\"DHF\") and uses each book's own index to find the right pages."),
+    "Pictures" to listOf(
+        "Menu → Pictures shows every page picture the app made: figures and tables the AI read, pages shown in answers and results.",
+        "Open one to go to its page, ⭐ Keep it (clearing won't remove it), add it to a notebook (as a link to the page) or share it.",
+        "Settings → Pictures: a size limit (the oldest go first), clear page pictures or covers separately, and an optional Save to Gallery button.",
+        "Search for a figure, diagram, algorithm or table: results show a picture of each book's best page. Share for an online AI sends page pictures too."),
     "Export, split and rename" to listOf(
         "In a book, tap ⋮ → Export: pages, a chapter, or the whole book split into equal parts (for example 100 pages each).",
         "The file name starts as a short title; tap ✨ Suggest for another. Rename a book itself by pressing and holding it in the Library.",

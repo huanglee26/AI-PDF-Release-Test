@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
@@ -269,10 +270,29 @@ fun SettingsScreen(vm: MainVM, onClose: () -> Unit) {
             val space by produceState(Triple(0L, 0L, 0L), tick) { value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { vm.storage() } }
             fun mb(b: Long) = if (b >= 1_000_000_000) "%.1f GB".format(b / 1e9) else "${b / 1_000_000} MB"
             Text("Storage", fontWeight = FontWeight.Bold)
+            Text("Search index ${mb(space.first)} · AI models ${mb(space.third)}", style = MaterialTheme.typography.bodySmall)
+
+            // pictures: page pictures (under a size limit), covers, the ones you kept
+            val pics by produceState(Triple(0L, 0L, 0L), tick) { value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { vm.pictureSpace() } }
+            Text("Pictures", fontWeight = FontWeight.Bold)
+            Text("Page pictures ${mb(pics.first)} · Covers ${mb(pics.second)} · Kept ${mb(pics.third)}", style = MaterialTheme.typography.bodySmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton({ vm.picturesOpen = true }) { Text("Open pictures") }
+                TextButton({ vm.clearPictures(); tick++ }) { Text("Clear page pictures") }
+                TextButton({ vm.clearCovers(); tick++ }) { Text("Clear covers") }
+            }
+            Text("Size limit for page pictures (the oldest go first; kept pictures don't count):", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                PicStore.LIMITS.forEach { l -> FilterChip(vm.picCap == l, { vm.changePicCap(l); tick++ }, { Text(PicStore.limitLabel(l)) }) }
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Search index ${mb(space.first)} · Pictures cache ${mb(space.second)} · AI models ${mb(space.third)}",
-                    Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                TextButton({ vm.clearCache(); tick++ }) { Text("Clear cache") }
+                Column(Modifier.weight(1f)) {
+                    Text("Offer \"Save to Gallery\"")
+                    Text("Adds a button in Pictures that saves a copy to your phone's Gallery (Pictures/AI-PDF).",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(vm.galleryOn, { vm.changeGallery(it) })
             }
 
             // backup
