@@ -25,6 +25,9 @@ class Store(dbFile: File) : NoteStore {
             runCatching { s.executeUpdate("ALTER TABLE files ADD COLUMN shelf TEXT") }
             // 1 = words cut at line ends have been joined
             runCatching { s.executeUpdate("ALTER TABLE files ADD COLUMN mended INTEGER DEFAULT 0") }
+            // the first and last row of a book's passages (see rowsOf); NULL: not known
+            runCatching { s.executeUpdate("ALTER TABLE files ADD COLUMN c0 INTEGER") }
+            runCatching { s.executeUpdate("ALTER TABLE files ADD COLUMN c1 INTEGER") }
             // learned while reading: abbreviations spelled out in the books, and the books' own index entries
             s.executeUpdate("CREATE TABLE IF NOT EXISTS abbrevs(abbr TEXT, full TEXT, n INTEGER DEFAULT 0, PRIMARY KEY(abbr, full))")
             s.executeUpdate("CREATE TABLE IF NOT EXISTS bookindex(file_id INTEGER, term TEXT, pages TEXT)")
@@ -41,6 +44,23 @@ class Store(dbFile: File) : NoteStore {
         }
     }
 
+    // ---------- where a book's passages are ----------
+    /** The condition for "passages of this book": with its rows, so SQLite needn't read through the whole library for it. */
+    @Synchronized internal fun rowsOf(id: Long): String = c.createStatement().use { s ->
+        s.executeQuery("SELECT c0, c1 FROM files WHERE id=$id AND c0 IS NOT NULL").use { r -> if (r.next()) "rowid>=${r.getLong(1)} AND rowid<=${r.getLong(2)} AND file_id=$id" else "file_id=$id" }
+    }
+    private fun lastRow(): Long = c.createStatement().use { s -> s.executeQuery("SELECT max(id) FROM chunks_docsize").use { if (it.next()) it.getLong(1) else 0L } }
+    /** Finds the rows of books read by an earlier version: one look through the library for all of them. */
+    @Synchronized fun findRows() {
+        val none = c.createStatement().use { s -> s.executeQuery("SELECT 1 FROM files WHERE c0 IS NULL AND done=1 LIMIT 1").use { !it.next() } }
+        if (none) return
+        val rows = c.createStatement().use { s -> s.executeQuery("SELECT file_id, min(rowid), max(rowid) FROM chunks GROUP BY file_id").use { r ->
+            buildList { while (r.next()) add(Triple(r.getLong(1), r.getLong(2), r.getLong(3))) } } }
+        rows.forEach { (id, a, b) -> exec("UPDATE files SET c0=?, c1=? WHERE id=? AND c0 IS NULL", a, b, id) }
+        // nothing kept for these (couldn't be read)
+        exec("UPDATE files SET c0=1, c1=0 WHERE c0 IS NULL AND done=1")
+    }
+
     /** Settings → Sort books by subject: "off", "loose" (only books not in a subfolder) or "all". */
     @Volatile var sortMode = "loose"
     /** The folder you chose for a book; null goes back to its own folder or subject. */
@@ -50,8 +70,8 @@ class Store(dbFile: File) : NoteStore {
     }
     /** Joins words cut at line ends ("can-cer") and removes unreadable dotted lines in a book already read, so a search finds them. Nothing is read again. */
     @Synchronized fun mend(id: Long) {
-        fun each(f: (Long, String) -> Unit) = c.prepareStatement("SELECT rowid, text FROM chunks WHERE file_id=?").use { p ->
-            p.setLong(1, id); p.executeQuery().use { r -> while (r.next()) f(r.getLong(1), r.getString(2) ?: "") }
+        fun each(f: (Long, String) -> Unit) = c.prepareStatement("SELECT rowid, text FROM chunks WHERE ${rowsOf(id)}").use { p ->
+            p.executeQuery().use { r -> while (r.next()) f(r.getLong(1), r.getString(2) ?: "") }
         }
         runCatching {
             val words = BookText.Words(); each { _, t -> words.add(t) }
@@ -68,10 +88,10 @@ class Store(dbFile: File) : NoteStore {
     @Synchronized fun setSubject(id: Long, subject: String) = exec("UPDATE files SET subject=? WHERE id=?", subject, id)
     /** About 150 passages from all through a book (for working out its subject). */
     @Synchronized fun sample(id: Long): List<String> {
-        val n = c.prepareStatement("SELECT count(*) FROM chunks WHERE file_id=?").use { p -> p.setLong(1, id); p.executeQuery().use { it.next(); it.getInt(1) } }
+        val n = c.prepareStatement("SELECT count(*) FROM chunks WHERE ${rowsOf(id)}").use { p -> p.executeQuery().use { it.next(); it.getInt(1) } }
         val step = ((n + 149) / 150).coerceAtLeast(1)
-        return c.prepareStatement("SELECT text FROM chunks WHERE file_id=? AND rowid % $step = 0 LIMIT 160").use { p ->
-            p.setLong(1, id); p.executeQuery().use { r -> buildList { while (r.next()) add(r.getString(1) ?: "") } }
+        return c.prepareStatement("SELECT text FROM chunks WHERE ${rowsOf(id)} AND rowid % $step = 0 LIMIT 160").use { p ->
+            p.executeQuery().use { r -> buildList { while (r.next()) add(r.getString(1) ?: "") } }
         }
     }
 
@@ -86,8 +106,8 @@ class Store(dbFile: File) : NoteStore {
     }
 
     /** The text of a book's first pages (for suggesting its title). */
-    @Synchronized fun firstText(id: Long, pages: Int = 4): String = c.prepareStatement("SELECT text FROM chunks WHERE file_id=? AND page<=? ORDER BY rowid LIMIT 8").use { p ->
-        p.setLong(1, id); p.setInt(2, pages)
+    @Synchronized fun firstText(id: Long, pages: Int = 4): String = c.prepareStatement("SELECT text FROM chunks WHERE ${rowsOf(id)} AND page<=? ORDER BY rowid LIMIT 8").use { p ->
+        p.setInt(1, pages)
         p.executeQuery().use { r -> buildString { while (r.next() && length < 2000) append(r.getString(1)).append('\n') } }
     }
 
@@ -115,7 +135,7 @@ class Store(dbFile: File) : NoteStore {
         books().filter { it.path !in keep }.forEach { clear(it.id); exec("DELETE FROM files WHERE id=?", it.id) }
 
     @Synchronized private fun clear(id: Long) {
-        exec("DELETE FROM chunks WHERE file_id=?", id)
+        exec("DELETE FROM chunks WHERE ${rowsOf(id)}"); exec("UPDATE files SET c0=NULL, c1=NULL WHERE id=?", id)
         exec("DELETE FROM plabels WHERE file_id=?", id); exec("DELETE FROM labelled WHERE file_id=?", id)
         recent.clear()
         runCatching { exec("DELETE FROM vecs WHERE file_id=?", id) }; vecCache = null
@@ -123,11 +143,12 @@ class Store(dbFile: File) : NoteStore {
 
     // ---------- meaning vectors (search by meaning) ----------
     @Synchronized fun countMissingVecs(): Int = c.createStatement().use { st ->
-        st.executeQuery("SELECT count(*) FROM chunks WHERE rowid NOT IN (SELECT id FROM vecs)").use { it.next(); it.getInt(1) }
+        st.executeQuery("SELECT count(*) FROM chunks_docsize WHERE id NOT IN (SELECT id FROM vecs)").use { it.next(); it.getInt(1) }
     }
     @Synchronized fun countVecs(): Int = runCatching { c.createStatement().use { st -> st.executeQuery("SELECT count(*) FROM vecs").use { it.next(); it.getInt(1) } } }.getOrDefault(0)
+    /** The next passages without a vector. (The small size list says which rows exist; the texts themselves needn't be gone through.) */
     @Synchronized fun missingVecs(limit: Int): List<Triple<Long, Long, String>> = c.prepareStatement(
-        "SELECT rowid, file_id, text FROM chunks WHERE rowid NOT IN (SELECT id FROM vecs) LIMIT ?").use { p ->
+        "SELECT rowid, file_id, text FROM chunks WHERE rowid IN (SELECT id FROM chunks_docsize WHERE id NOT IN (SELECT id FROM vecs) ORDER BY id LIMIT ?)").use { p ->
         p.setInt(1, limit); p.executeQuery().use { r -> buildList { while (r.next()) add(Triple(r.getLong(1), r.getLong(2), r.getString(3))) } }
     }
     @Synchronized fun addVecs(rows: List<Triple<Long, Long, FloatArray>>) {
@@ -167,10 +188,13 @@ class Store(dbFile: File) : NoteStore {
     @Synchronized fun addPages(id: Long, pages: List<Pair<Int, List<String>>>) {
         c.autoCommit = false
         try {
+            val a = lastRow() + 1
             c.prepareStatement("INSERT INTO chunks(text, file_id, page) VALUES(?,?,?)").use { p ->
                 for ((page, chunks) in pages) for (t in chunks) { p.setString(1, t); p.setLong(2, id); p.setInt(3, page); p.addBatch() }
                 p.executeBatch()
             }
+            val b = lastRow()
+            if (b >= a) exec("UPDATE files SET c0=min(ifnull(c0,?),?), c1=max(ifnull(c1,?),?) WHERE id=?", a, a, b, b, id)
             // abbreviations spelled out on the pages, and the book's own index entries
             for ((_, chunks) in pages) runCatching { learn(id, chunks.joinToString("\n")) }
             c.commit()
@@ -304,8 +328,7 @@ class Store(dbFile: File) : NoteStore {
                 .mapNotNull { it.toIntOrNull() }.filter { it > 0 }.map { page - it }.filter { it in -10..400 }.distinct()
                 .forEach { counts[it] = (counts[it] ?: 0) + 1 }
         }
-        c.prepareStatement("SELECT page, text FROM chunks WHERE file_id=? ORDER BY rowid").use { p ->
-            p.setLong(1, id)
+        c.prepareStatement("SELECT page, text FROM chunks WHERE ${rowsOf(id)} ORDER BY rowid").use { p ->
             p.executeQuery().use { r ->
                 var page = -1; var first = ""; var last = ""
                 while (r.next()) {
@@ -329,8 +352,7 @@ class Store(dbFile: File) : NoteStore {
             p.setLong(1, id); p.executeQuery().use { r -> while (r.next()) labels[r.getInt(1)] = r.getString(2) ?: "" }
         }
         val texts = LinkedHashMap<Int, StringBuilder>()
-        c.prepareStatement("SELECT page, text FROM chunks WHERE file_id=? ORDER BY CAST(page AS INTEGER), rowid").use { p ->
-            p.setLong(1, id)
+        c.prepareStatement("SELECT page, text FROM chunks WHERE ${rowsOf(id)} ORDER BY CAST(page AS INTEGER), rowid").use { p ->
             p.executeQuery().use { r -> while (r.next()) {
                 val sb = texts.getOrPut(r.getInt(1)) { StringBuilder() }
                 val t = r.getString(2) ?: ""
@@ -340,8 +362,8 @@ class Store(dbFile: File) : NoteStore {
         return texts.map { (pg, sb) -> AiText.Page(pg, labels[pg]?.takeIf { it.isNotBlank() }, sb.toString()) }
     }
 
-    @Synchronized fun pageText(id: Long, page: Int): String = c.prepareStatement("SELECT text FROM chunks WHERE file_id=? AND page=?").use { p ->
-        p.setLong(1, id); p.setInt(2, page)
+    @Synchronized fun pageText(id: Long, page: Int): String = c.prepareStatement("SELECT text FROM chunks WHERE ${rowsOf(id)} AND page=?").use { p ->
+        p.setInt(1, page)
         p.executeQuery().use { r -> buildList { while (r.next()) add(r.getString(1)) } }.joinToString(" ")
     }
 
@@ -408,8 +430,8 @@ class Store(dbFile: File) : NoteStore {
         // the rest of each page, for fuller context
         val more = HashMap<Pair<Long, Int>, MutableList<String>>()
         picked.groupBy { it.fileId }.forEach { (fid, cs) ->
-            c.prepareStatement("SELECT page, text FROM chunks WHERE file_id=? AND page IN (" + cs.joinToString(",") { it.page.toString() } + ")").use { p ->
-                p.setLong(1, fid); p.executeQuery().use { r -> while (r.next()) more.getOrPut(fid to r.getInt(1)) { ArrayList() } += r.getString(2) }
+            c.prepareStatement("SELECT page, text FROM chunks WHERE ${rowsOf(fid)} AND page IN (" + cs.joinToString(",") { it.page.toString() } + ")").use { p ->
+                p.executeQuery().use { r -> while (r.next()) more.getOrPut(fid to r.getInt(1)) { ArrayList() } += r.getString(2) }
             }
         }
         val out = picked.mapNotNull { cd ->

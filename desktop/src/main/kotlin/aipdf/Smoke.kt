@@ -131,6 +131,10 @@ fun selfTest(args: List<String>) {
         s.addFolder(more.path); check("second folder read", waitFor("second folder", 120) { !s.busy && s.books.size == lib.size + 1 && s.books.all { it.done } }, s.books.map { it.name })
         s.removeFolder(s.folders.last()); check("second folder removed, the rest kept", waitFor("remove folder", 120) { !s.busy && s.books.map { it.id }.toSet() == lib.map { it.id }.toSet() }, s.books.map { it.name })
         check("its files are still there", File(more, "Contracts.txt").exists())
+        // each book's passages are looked up by their rows, and that finds all of them
+        fun texts(where: String) = st.c.createStatement().use { q -> q.executeQuery("SELECT rowid, text FROM chunks WHERE $where ORDER BY rowid").use { r -> buildList { while (r.next()) add(r.getLong(1) to r.getString(2)) } } }
+        check("a book's passages found by their rows", s.books.all { b -> st.rowsOf(b.id).startsWith("rowid>=") && texts(st.rowsOf(b.id)).let { it.isNotEmpty() && it == texts("file_id=${b.id}") } }, s.books.map { st.rowsOf(it.id) })
+        check("nothing left to prepare", st.countMissingVecs() == 0 && st.missingVecs(5).isEmpty(), st.countMissingVecs())
     }
     val pdf = lib.firstOrNull { it.kind == "pdf" }
     check("PDF has 2 pages", pdf?.pages == 2, pdf?.pages)

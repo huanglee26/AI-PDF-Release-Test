@@ -23,13 +23,13 @@ data class Chapter(val id: Long, val fileId: Long, val page: Int, val title: Str
 data class SavedItem(val id: Long, val question: String, val answer: String, val sources: List<Hit>, val created: Long, val figure: Int = -1)
 
 /** Library index: one row per PDF, a full-text (FTS4) table of page chunks, and meaning vectors per chunk. */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 16), NoteStore {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 17), NoteStore {
     // the background reader writes from its own process while the app reads
     init { setWriteAheadLoggingEnabled(true) }
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE files(id INTEGER PRIMARY KEY, uri TEXT UNIQUE, name TEXT, category TEXT, modified INTEGER, size INTEGER, pages INTEGER DEFAULT 0, done INTEGER DEFAULT 0)")
         db.execSQL("CREATE VIRTUAL TABLE chunks USING fts4(text, file_id, page, notindexed=file_id, notindexed=page, tokenize=porter)")
-        onUpgrade(db, 1, 16)
+        onUpgrade(db, 1, 17)
     }
     override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) {
         if (o < 2) db.execSQL("CREATE TABLE IF NOT EXISTS vecs(id INTEGER PRIMARY KEY, file_id INTEGER, v BLOB)")
@@ -104,6 +104,11 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 16), NoteStor
             // 1 = words cut at line ends have been joined
             db.execSQL("ALTER TABLE files ADD COLUMN mended INTEGER DEFAULT 0")
         }
+        if (o < 17) {
+            // the first and last row of a book's passages (see rowsOf); NULL: not known
+            db.execSQL("ALTER TABLE files ADD COLUMN c0 INTEGER")
+            db.execSQL("ALTER TABLE files ADD COLUMN c1 INTEGER")
+        }
     }
 
     // ---------- Notebooks ----------
@@ -164,6 +169,36 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 16), NoteStor
     }
     fun deleteItem(id: Long) = writableDatabase.delete("study", "id=?", arrayOf(id.toString()))
 
+    // ---------- where a book's passages are ----------
+    /**
+     * The condition for "passages of this book". The search table can't look a book up, so without the rows SQLite reads
+     * through the whole library for it, every time (and again for every 2 MB of text it returns).
+     */
+    internal fun rowsOf(id: Long): String = readableDatabase.rawQuery("SELECT c0, c1 FROM files WHERE id=$id AND c0 IS NOT NULL", null).use { c ->
+        if (c.moveToFirst()) "rowid>=${c.getLong(0)} AND rowid<=${c.getLong(1)} AND file_id=$id" else "file_id=$id"
+    }
+    private fun lastRow(w: SQLiteDatabase): Long = w.rawQuery("SELECT max(docid) FROM chunks_docsize", null).use { if (it.moveToFirst()) it.getLong(0) else 0L }
+    /** Adds passages with [f] (inside a transaction) and keeps which rows they got. */
+    fun adding(w: SQLiteDatabase, id: Long, f: () -> Unit) {
+        val a = lastRow(w) + 1; f(); val b = lastRow(w)
+        if (b >= a) w.execSQL("UPDATE files SET c0=min(ifnull(c0,$a),$a), c1=max(ifnull(c1,$b),$b) WHERE id=$id")
+    }
+    /** Finds the rows of books read by an earlier version: one look through the library for all of them. */
+    fun findRows() {
+        val w = writableDatabase
+        if (w.rawQuery("SELECT 1 FROM files WHERE c0 IS NULL AND (done=1 OR progress>0) LIMIT 1", null).use { !it.moveToFirst() }) return
+        val rows = w.rawQuery("SELECT file_id, min(rowid), max(rowid) FROM chunks GROUP BY file_id", null).use { c ->
+            buildList { while (c.moveToNext()) add(Triple(c.getLong(0), c.getLong(1), c.getLong(2))) }
+        }
+        w.beginTransaction()
+        try {
+            rows.forEach { (id, a, b) -> w.execSQL("UPDATE files SET c0=$a, c1=$b WHERE id=$id AND c0 IS NULL") }
+            // nothing kept for these (couldn't be read, or the same file twice)
+            w.execSQL("UPDATE files SET c0=1, c1=0 WHERE c0 IS NULL AND done=1")
+            w.setTransactionSuccessful()
+        } finally { w.endTransaction() }
+    }
+
     /** Settings → Sort books by subject: "off", "loose" (only books not in a subfolder) or "all". */
     @Volatile var sortMode = "loose"
     /** The folder you chose for a book; null goes back to its own folder or subject. */
@@ -173,7 +208,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 16), NoteStor
     }
     /** Joins words cut at line ends ("can-cer") and removes unreadable dotted lines in a book already read, so a search finds them. Nothing is read again. */
     fun mend(id: Long) {
-        fun each(f: (Long, String) -> Unit) = readableDatabase.rawQuery("SELECT rowid, text FROM chunks WHERE file_id=CAST(? AS INTEGER)", arrayOf(id.toString())).use { c ->
+        fun each(f: (Long, String) -> Unit) = readableDatabase.rawQuery("SELECT rowid, text FROM chunks WHERE ${rowsOf(id)}", null).use { c ->
             while (c.moveToNext()) f(c.getLong(0), c.getString(1) ?: "")
         }
         val w = writableDatabase
@@ -196,7 +231,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 16), NoteStor
     /** About 150 passages from all through a book, with their section titles (for working out its subject). */
     fun sample(id: Long): List<String> {
         val step = ((chunkCount(id) + 149) / 150).coerceAtLeast(1)
-        return readableDatabase.rawQuery("SELECT text FROM chunks WHERE file_id=CAST(? AS INTEGER) AND rowid % $step = 0 LIMIT 160", arrayOf(id.toString())).use { c ->
+        return readableDatabase.rawQuery("SELECT text FROM chunks WHERE ${rowsOf(id)} AND rowid % $step = 0 LIMIT 160", null).use { c ->
             buildList { while (c.moveToNext()) add(c.getString(0) ?: "") }
         }
     }
@@ -211,7 +246,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 16), NoteStor
 
     /** The text of a book's first pages (for suggesting its title). */
     fun firstText(id: Long, pages: Int = 4): String = readableDatabase.rawQuery(
-        "SELECT text FROM chunks WHERE file_id=CAST(? AS INTEGER) AND CAST(page AS INTEGER)<=? ORDER BY rowid LIMIT 8", arrayOf(id.toString(), pages.toString())).use { c ->
+        "SELECT text FROM chunks WHERE ${rowsOf(id)} AND CAST(page AS INTEGER)<=$pages ORDER BY rowid LIMIT 8", null).use { c ->
         buildString { while (c.moveToNext() && length < 2000) append(c.getString(0)).append('\n') }
     }
 
@@ -246,6 +281,9 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 16), NoteStor
         buildMap { while (c.moveToNext()) put(c.getString(0), Triple(c.getLong(1), c.getLong(2), c.getInt(3) == 1)) }
     }
 
+    /** A book already read that is now found at another address (its folder was added in another way, or the file was moved): it isn't read again. */
+    fun moved(id: Long, uri: String, modified: Long) = writableDatabase.execSQL("UPDATE files SET uri=?, modified=? WHERE id=?", arrayOf<Any>(uri, modified, id))
+
     fun setTotal(id: Long, pages: Int) = writableDatabase.execSQL("UPDATE files SET pages=? WHERE id=?", arrayOf<Any>(pages, id))
     fun setProgress(w: SQLiteDatabase, id: Long, page: Int) = w.execSQL("UPDATE files SET progress=? WHERE id=?", arrayOf<Any>(page, id))
 
@@ -258,12 +296,12 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 16), NoteStor
         var pages = 0
         fun look(page: Int, first: String, last: String) {
             pages++
-            val nums = listOfNotNull(Regex("^\\s*(\\d{1,4})(?!\\d)").find(first.replace(LABEL, "").take(14))?.groupValues?.get(1),
-                Regex("(?<!\\d)(\\d{1,4})\\s*$").find(last.takeLast(14))?.groupValues?.get(1))
+            val nums = listOfNotNull(FIRST_NUMBER.find(first.replace(LABEL, "").take(14))?.groupValues?.get(1),
+                LAST_NUMBER.find(last.takeLast(14))?.groupValues?.get(1))
             nums.mapNotNull { it.toIntOrNull() }.filter { it > 0 }.map { page - it }.filter { it in -10..400 }.distinct()
                 .forEach { counts[it] = (counts[it] ?: 0) + 1 }
         }
-        readableDatabase.rawQuery("SELECT page, text FROM chunks WHERE file_id=CAST(? AS INTEGER) ORDER BY rowid", arrayOf(id.toString())).use { c ->
+        readableDatabase.rawQuery("SELECT page, text FROM chunks WHERE ${rowsOf(id)} ORDER BY rowid", null).use { c ->
             var page = -1; var first = ""; var last = ""
             while (c.moveToNext()) {
                 val p = c.getInt(0); val t = c.getString(1)
@@ -368,7 +406,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 16), NoteStor
         forgetSearches()
         writableDatabase.execSQL("DELETE FROM chunks")
         writableDatabase.execSQL("DELETE FROM vecs")
-        writableDatabase.execSQL("UPDATE files SET done=0, pages=0, progress=0, modified=0, error=NULL, poffset=NULL, labeled=0")
+        writableDatabase.execSQL("UPDATE files SET done=0, pages=0, progress=0, modified=0, error=NULL, poffset=NULL, labeled=0, c0=NULL, c1=NULL")
         vecCache = null
     }
 
@@ -380,13 +418,13 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 16), NoteStor
 
     /** What the index holds for one page (to check that a book was read correctly). */
     fun pageText(id: Long, page: Int): String = readableDatabase.rawQuery(
-        "SELECT text FROM chunks WHERE file_id=CAST(? AS INTEGER) AND page=CAST(? AS INTEGER) ORDER BY rowid", arrayOf(id.toString(), page.toString())).use { c ->
+        "SELECT text FROM chunks WHERE ${rowsOf(id)} AND page=$page ORDER BY rowid", null).use { c ->
         buildList { while (c.moveToNext()) add(c.getString(0)) }.fold("") { acc, t -> if (acc.isEmpty()) t else joinOverlap(acc, t.replace(LABEL, "")) }
     }
 
     /** Every page of a book as the index holds it, with its section name (for "Export text for AI"). */
     fun bookPages(id: Long): List<AiText.Page> = readableDatabase.rawQuery(
-        "SELECT CAST(page AS INTEGER), text FROM chunks WHERE file_id=CAST(? AS INTEGER) ORDER BY CAST(page AS INTEGER), rowid", arrayOf(id.toString())).use { c ->
+        "SELECT CAST(page AS INTEGER), text FROM chunks WHERE ${rowsOf(id)} ORDER BY CAST(page AS INTEGER), rowid", null).use { c ->
         val out = ArrayList<AiText.Page>()
         var page = -1; var label: String? = null; val sb = StringBuilder()
         fun flush() { if (page >= 0) out += AiText.Page(page, label?.let { labelParts(it) }?.takeUnless { junkLabel(it) }, sb.toString()) }
@@ -399,7 +437,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 16), NoteStor
     }
 
     fun chunkCount(id: Long): Int = readableDatabase.rawQuery(
-        "SELECT count(*) FROM chunks WHERE file_id=CAST(? AS INTEGER)", arrayOf(id.toString())).use { it.moveToFirst(); it.getInt(0) }
+        "SELECT count(*) FROM chunks WHERE ${rowsOf(id)}", null).use { it.moveToFirst(); it.getInt(0) }
 
     /** Forgets books no longer in the folder (or just [only]). Returns how many were removed. */
     fun removeMissing(keep: Set<String>, only: String? = null): Int {
@@ -439,7 +477,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 16), NoteStor
     /** Puts "[Chapter › Section]" in front of each passage of a book read before labels existed. */
     fun applyLabels(id: Long, labels: Array<String?>) {
         forgetSearches()
-        val rows = readableDatabase.rawQuery("SELECT rowid, page, text FROM chunks WHERE file_id=CAST(? AS INTEGER)", arrayOf(id.toString())).use { c ->
+        val rows = readableDatabase.rawQuery("SELECT rowid, page, text FROM chunks WHERE ${rowsOf(id)}", null).use { c ->
             buildList { while (c.moveToNext()) add(Triple(c.getLong(0), c.getInt(1), c.getString(2))) }
         }
         val w = writableDatabase
@@ -465,7 +503,8 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 16), NoteStor
     private fun clearChunks(id: Long) {
         forgetSearches()
         writableDatabase.execSQL("DELETE FROM bookindex WHERE file_id=?", arrayOf<Any>(id))
-        writableDatabase.execSQL("DELETE FROM chunks WHERE file_id=?", arrayOf<Any>(id))
+        writableDatabase.execSQL("DELETE FROM chunks WHERE ${rowsOf(id)}")
+        writableDatabase.execSQL("UPDATE files SET c0=NULL, c1=NULL WHERE id=$id")
         writableDatabase.execSQL("DELETE FROM vecs WHERE file_id=?", arrayOf<Any>(id))
         vecCache = null
     }
@@ -488,7 +527,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 16), NoteStor
     /** Once, for books read before the app learned: goes through the text already kept (no re-reading). */
     fun learnAll(stop: () -> Boolean = { false }) {
         val w = writableDatabase
-        if (w.rawQuery("SELECT 1 FROM abbrevs LIMIT 1", null).use { it.moveToFirst() } && w.rawQuery("SELECT 1 FROM bookindex LIMIT 1", null).use { it.moveToFirst() }) return
+        if (w.rawQuery("SELECT 1 FROM abbrevs LIMIT 1", null).use { it.moveToFirst() } || w.rawQuery("SELECT 1 FROM bookindex LIMIT 1", null).use { it.moveToFirst() }) return
         var last = 0L
         while (!stop()) {
             val batch = w.rawQuery("SELECT rowid, file_id, text FROM chunks WHERE rowid > ? ORDER BY rowid LIMIT 2000", arrayOf(last.toString())).use { c ->
@@ -538,11 +577,17 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 16), NoteStor
 
     // ---------- meaning vectors ----------
     fun countMissingVecs(): Int = readableDatabase.rawQuery(
-        "SELECT count(*) FROM chunks WHERE rowid NOT IN (SELECT id FROM vecs)", null).use { it.moveToFirst(); it.getInt(0) }
+        "SELECT count(*) FROM chunks_docsize WHERE docid NOT IN (SELECT id FROM vecs)", null).use { it.moveToFirst(); it.getInt(0) }
 
-    fun missingVecs(limit: Int): List<Triple<Long, Long, String>> = readableDatabase.rawQuery(
-        "SELECT rowid, file_id, text FROM chunks WHERE rowid NOT IN (SELECT id FROM vecs) LIMIT $limit", null).use { c ->
-        buildList { while (c.moveToNext()) add(Triple(c.getLong(0), c.getLong(1), c.getString(2))) }
+    /** The next passages without a vector, after row [after]. (The small size list says which rows exist; the texts themselves needn't be gone through.) */
+    fun missingVecs(limit: Int, after: Long = 0): List<Triple<Long, Long, String>> {
+        val rows = readableDatabase.rawQuery("SELECT docid FROM chunks_docsize WHERE docid>$after AND docid NOT IN (SELECT id FROM vecs) ORDER BY docid LIMIT $limit", null).use { c ->
+            buildList { while (c.moveToNext()) add(c.getLong(0)) }
+        }
+        if (rows.isEmpty()) return emptyList()
+        return readableDatabase.rawQuery("SELECT rowid, file_id, text FROM chunks WHERE rowid IN (${rows.joinToString(",")})", null).use { c ->
+            buildList { while (c.moveToNext()) add(Triple(c.getLong(0), c.getLong(1), c.getString(2) ?: "")) }
+        }.sortedBy { it.first }
     }
 
     fun addVecs(rows: List<Triple<Long, Long, FloatArray>>) {
@@ -821,6 +866,11 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 16), NoteStor
     companion object {
         /** The "[Chapter › Section] " put in front of passages. */
         val LABEL = Regex("^\\[[^\\]]{0,200}\\]\\s*")
+        private val FIRST_NUMBER = Regex("^\\s*(\\d{1,4})(?!\\d)")
+        private val LAST_NUMBER = Regex("(?<!\\d)(\\d{1,4})\\s*$")
+        private val PART_WORD = Regex("^\\s*(chapter|chap\\.?|section|part)\\b")
+        private val NOT_PLAIN = Regex("[^a-z0-9]+")
+        private val JUNK_LABEL = Regex("(?i)\\.(indd|pdf|docx?|qxd|xml)\\b|_v\\d|\\d{6,}|[a-z0-9]+_[a-z0-9]+_")
         fun hitsToJson(h: List<Hit>) = JSONArray().apply {
             h.forEach { put(JSONObject().put("f", it.fileId).put("b", it.book).put("u", it.uri).put("p", it.page).put("t", it.text).put("k", it.kind).put("pp", it.printed)) }
         }.toString()
@@ -953,7 +1003,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 16), NoteStor
         }
 
         /** Labels that are really file names from the publisher's layout ("07_MPG-PH_HowToUse_20230815_v6"). */
-        fun junkLabel(l: String) = Regex("(?i)\\.(indd|pdf|docx?|qxd|xml)\\b|_v\\d|\\d{6,}|[a-z0-9]+_[a-z0-9]+_").containsMatchIn(l) ||
+        fun junkLabel(l: String) = JUNK_LABEL.containsMatchIn(l) ||
             l.none { it.isLetter() }
 
         /** Removes a junk "[label] " from the start of a passage. */
@@ -968,8 +1018,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 16), NoteStor
         /** Drops a label part that only repeats the one before it ("Chapter 765 – Bites › 765 - Bites" → "Chapter 765 – Bites"). */
         private val NO_NAME = setOf("cover", "front cover", "back cover", "title page", "half title", "copyright", "copyright page")
         fun labelParts(label: String): String {
-            fun key(p: String) = p.lowercase().replace(Regex("^\\s*(chapter|chap\\.?|section|part)\\b"), "")
-                .replace(Regex("[^a-z0-9]+"), " ").trim()
+            fun key(p: String) = p.lowercase().replace(PART_WORD, "").replace(NOT_PLAIN, " ").trim()
             val out = ArrayList<String>()
             for (p in label.split(" › ")) {
                 val k = key(p)

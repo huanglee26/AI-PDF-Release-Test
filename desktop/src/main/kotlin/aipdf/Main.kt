@@ -309,7 +309,8 @@ class AppState(private val scope: CoroutineScope) {
             val v = runCatching { enc.embed(batch.map { it.third }) }.getOrNull()
             // a batch that fails is stored empty so it isn't retried forever
             store.addVecs(batch.mapIndexed { i, (id, fid, _) -> Triple(id, fid, v?.getOrNull(i) ?: FloatArray(0)) })
-            left = store.countMissingVecs()
+            left = (left - batch.size).coerceAtLeast(0)
+            if (left == 0) left = store.countMissingVecs()
             status = "Preparing search by meaning: ${"%,d".format(left)} passages left"
             meaningInfo = "Preparing: ${"%,d".format(left)} passages left"
         }

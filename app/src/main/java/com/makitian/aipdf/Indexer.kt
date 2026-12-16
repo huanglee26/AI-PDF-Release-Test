@@ -91,10 +91,44 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
         return Scan(entries, closed)
     }
 
+    // ---- where the time goes ----
+    private val spent = LinkedHashMap<String, Long>()
+    private var pagesRead = 0
+    private inline fun <T> timed(what: String, f: () -> T): T {
+        val t = System.nanoTime()
+        try { return f() } finally { spent[what] = (spent[what] ?: 0L) + System.nanoTime() - t }
+    }
+    private fun keepTimes(start: Long) { if (pagesRead > 0) runCatching { Lib.timesFile(ctx).writeText(times(pagesRead, System.nanoTime() - start, spent)) } }
+
+    /**
+     * Books already read that are now found at another address keep their text, notes and highlights: a folder added again
+     * from one level higher, or a file moved to another of your folders, isn't read again.
+     */
+    private fun follow(all: Scan) {
+        val here = all.entries.associateBy { it.uri.toString() }
+        val states = db.fileStates()
+        val gone = db.books().filter { it.uri !in here && !all.keeps(it.uri) }
+        if (gone.isEmpty()) return
+        fun place(u: Uri) = u.authority + "/" + runCatching { DocumentsContract.getDocumentId(u) }.getOrDefault(u.toString())
+        val fresh = all.entries.filter { it.uri.toString() !in states }.toMutableList()
+        for (b in gone) {
+            val size = states[b.uri]?.second ?: continue
+            val old = place(Uri.parse(b.uri))
+            val e = fresh.firstOrNull { it.size == size && place(it.uri) == old }
+                ?: fresh.firstOrNull { it.size == size && size >= 100_000 && it.name.substringBeforeLast('.') == b.file } ?: continue
+            fresh -= e
+            db.moved(b.id, e.uri.toString(), e.modified)
+        }
+    }
+
+    /** Joins words cut at line ends in books read by an earlier version. Last of all: new books don't wait for it. */
+    private fun mendOld(progress: (String) -> Unit) {
+        val cut = db.needMending()
+        cut.forEachIndexed { i, id -> checkStop(); progress("Repairing words split by the PDF: book ${i + 1} of ${cut.size}"); db.mend(id) }
+    }
+
     /** Works out the subject of books that have been read but not sorted yet (from the text already kept; nothing is read again). */
     private fun sortNew(progress: ((String) -> Unit)? = null) {
-        val cut = db.needMending()
-        cut.forEachIndexed { i, id -> checkStop(); progress?.invoke("Repairing words split by the PDF: book ${i + 1} of ${cut.size}"); db.mend(id) }
         val todo = db.needSubject()
         todo.forEachIndexed { i, (id, name) ->
             checkStop(); progress?.invoke("Sorting your books by subject: ${i + 1} of ${todo.size}")
@@ -119,7 +153,13 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
     private val one = Mutex()
     private suspend fun read(places: List<Uri>, progress: (String) -> Unit): String = withContext(Lib.background) {
         stop = false
-        val all = scan(places, progress); val found = all.entries
+        val start = System.nanoTime(); spent.clear(); pagesRead = 0
+        try { readAll(places, progress) } finally { keepTimes(start); emb.rest() }
+    }
+    private fun readAll(places: List<Uri>, progress: (String) -> Unit): String {
+        val all = timed("looking for books") { scan(places, progress) }; val found = all.entries
+        db.findRows()
+        follow(all)
         val removed = db.removeMissing(found.map { it.uri.toString() }.toSet() + db.fileStates().keys.filter { all.keeps(it) })
         db.dedupe()
         // once: learn abbreviations and index entries from books read before (from the text already kept)
@@ -150,7 +190,7 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
                 progress("Couldn't read $name: $why"); db.markFailed(id, why)
             }
             CrashLog.clearAttempts(key); CrashLog.crumb(null)
-            sortNew()
+            timed("repairing words and sorting") { if (e.kind == "pdf") db.mend(id); sortNew() }
             // this book is searchable by meaning right away, not only after the whole library is read
             runCatching { embedMissing(progress) }
         }
@@ -165,27 +205,30 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
         }
         // meaning vectors for anything still missing one (also upgrades older libraries)
         embedMissing(progress)
+        mendOld(progress)
         // printed page numbers for books read by earlier versions
         db.needOffset().forEach { runCatching { db.computeOffset(it) } }
         // give back space after books were removed
         if (removed > 0) runCatching { progress("Tidying the search index…"); db.compact() }
         sortNew()
-        "Library up to date" + all.note
+        return "Library up to date" + all.note
     }
 
     /** Prepares search by meaning for passages that don't have it yet. */
-    private fun embedMissing(progress: (String) -> Unit) {
+    private fun embedMissing(progress: (String) -> Unit): Unit = timed<Unit>("search by meaning") {
         val total = db.countMissingVecs()
-        if (total == 0) return
-        var done = 0
+        if (total == 0) return@timed
+        var done = 0; var last = 0L
         val start = System.currentTimeMillis()
         progress("Preparing search by meaning: ${"%,d".format(total)} passages left")
         while (true) {
             checkStop()
-            val batch = db.missingVecs(256)
+            val batch = db.missingVecs(256, last)
             if (batch.isEmpty()) break
+            last = batch.last().first
             // failed ones are stored empty so they aren't retried forever
-            db.addVecs(batch.map { (id, fid, text) -> Triple(id, fid, emb.embed(text) ?: FloatArray(0)) })
+            val v = emb.embedAll(batch.map { it.third })
+            db.addVecs(batch.mapIndexed { i, (id, fid, _) -> Triple(id, fid, v[i] ?: FloatArray(0)) })
             done += batch.size
             // counts down, with a time estimate, and picks up where it stopped next time
             val left = (total - done).coerceAtLeast(0)
@@ -342,7 +385,7 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
                 CrashLog.startAttempt(if (useImage) viaImage else if (careful) single else spot)
                 CrashLog.crumb("reading \"$label\" pages $p–$end (${if (useImage) "page image" else src.engine + " engine"})")
                 val texts = try {
-                    if (useImage) listOf(ocr(uri, p - 1)) else src.text(p, end)
+                    if (useImage) timed("page images") { listOf(ocr(uri, p - 1)) } else timed("page text") { src.text(p, end) }
                 } catch (e: CancellationException) { throw e } catch (e: Throwable) {
                     // out of memory or a damaged page: free memory, then go page by page
                     CrashLog.clearAttempts(spot); CrashLog.clearAttempts(single)
@@ -355,21 +398,22 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
                 // no text, or text that comes out garbled: read the page image instead
                 for (k in 0..(end - p)) if (!careful && unreadable(pages.getOrElse(k) { "" })) {
                     progress("$label — reading page image ${p + k}/$n")
-                    val t = dropJunk(ocr(uri, p + k - 1))
+                    val t = dropJunk(timed("page images") { ocr(uri, p + k - 1) })
                     if (t.isNotBlank()) { if (k < pages.size) pages[k] = t else pages += t }
                 }
                 // tables written row by row ("Amoxicillin | 40 mg/kg/dose | 2 g per dose"), so a search lands on the exact row
-                if (src is PdfiumPages) for (k in pages.indices) {
+                if (src is PdfiumPages) timed("tables") { for (k in pages.indices) {
                     val t = pages[k]
                     if (!PdfTables.likely(t)) continue
                     runCatching {
                         val pc = src.doc.chars(p + k - 1)
                         PdfTables.rebuild(t, (0 until pc.size).filter { pc.has(it) }.map { i -> PdfTables.Glyph(pc.text[i], pc.left(i), pc.top(i), pc.right(i), pc.bottom(i)) })
                     }.getOrNull()?.let { pages[k] = it }
-                }
+                } }
+                timed("saving") {
                 w.beginTransaction()
                 try {
-                    for (k in 0..(end - p)) {
+                    db.adding(w, id) { for (k in 0..(end - p)) {
                         val page = p + k
                         // label: bookmarks first, else the running header (kept from the last page that had one)
                         headers.getOrNull(k)?.let { headerLabel = it }
@@ -383,10 +427,12 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
                         }
                         // abbreviations spelled out on the page, and the book's own index entries
                         runCatching { db.learn(w, id, pages.getOrElse(k) { "" }) }
-                    }
+                    } }
                     db.setProgress(w, id, end)
                     w.setTransactionSuccessful()
                 } finally { w.endTransaction() }
+                }
+                pagesRead += end - p + 1
                 CrashLog.clearAttempts(spot); CrashLog.clearAttempts(single); CrashLog.clearAttempts(viaImage)
                 progress("$label — page $end/$n")
                 p = end + 1
@@ -443,7 +489,8 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
             checkStop()
             w.beginTransaction()
             try {
-                group.forEachIndexed { k, text -> chunk(dropJunk(text)).forEach { db.addChunk(w, id, b * 20 + k + 1, it) } }
+                db.adding(w, id) { group.forEachIndexed { k, text -> chunk(dropJunk(text)).forEach { db.addChunk(w, id, b * 20 + k + 1, it) } } }
+                pagesRead += group.size
                 w.setTransactionSuccessful()
             } finally { w.endTransaction() }
             progress("$label — ${minOf(sections.size, (b + 1) * 20)}/${sections.size}")
@@ -458,9 +505,9 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
         if (s.length < 20) return true
         val odd = s.count { !(it.isLetterOrDigit() || it.isWhitespace() || it in ".,;:!?()[]{}'\"-–—/%+*=<>°±×·•…&#@’‘“”") }
         if (odd > s.length * 0.15) return true
-        val words = Regex("\\p{L}{3,}").findAll(s).map { it.value }.toList()
+        val words = LONG_WORD.findAll(s).map { it.value }.toList()
         if (words.size < 5) return s.length > 300
-        val real = words.count { w -> w.any { it.lowercaseChar() in "aeiouy" } && !Regex("(.)\\1\\1").containsMatchIn(w) }
+        val real = words.count { w -> w.any { it.lowercaseChar() in "aeiouy" } && (2 until w.length).none { i -> w[i] == w[i - 1] && w[i] == w[i - 2] } }
         return real < words.size * 0.6
     }
 
@@ -469,7 +516,7 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
      * Returns the cleaned pages and, per page, the running header that names its chapter (used as a label).
      */
     private fun stripRepeats(pages: List<String>): Pair<List<String>, List<String?>> {
-        fun key(l: String) = l.trim().lowercase().replace(Regex("\\d+"), "#")
+        fun key(l: String) = l.trim().lowercase().let { if (it.any(Char::isDigit)) it.replace(DIGITS, "#") else it }
         val counts = HashMap<String, Int>()
         pages.forEach { p -> p.lines().map(::key).filter { it.length in 2..120 }.toSet().forEach { counts[it] = (counts[it] ?: 0) + 1 } }
         val limit = maxOf(3, pages.size / 3)
@@ -484,9 +531,9 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
 
     /** The most informative running header: a chapter/section name, without page numbers or copyright lines. */
     private fun headerLabel(lines: List<String>): String? = lines.asSequence()
-        .map { it.replace(Regex("^\\s*\\d+\\s*|\\s*\\d+\\s*$"), "").replace(Regex("\\s+"), " ").trim() }
-        .filter { l -> l.count { it.isLetter() } >= 4 && !Db.junkLabel(l) && !Regex("(?i)©|copyright|all rights|downloaded|licen[sc]e|www\\.|https?://").containsMatchIn(l) }
-        .sortedWith(compareByDescending<String> { Regex("(?i)\\b(chapter|section|part)\\b").containsMatchIn(it) }.thenByDescending { it.length })
+        .map { it.replace(PAGE_NUMBER, "").replace(SPACES, " ").trim() }
+        .filter { l -> l.count { it.isLetter() } >= 4 && !Db.junkLabel(l) && !LEGAL.containsMatchIn(l) }
+        .sortedWith(compareByDescending<String> { PART.containsMatchIn(it) }.thenByDescending { it.length })
         .firstOrNull()?.take(100)
 
     /**
@@ -514,12 +561,12 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
         val l = raw.trim()
         if (l.length !in 4..70 || l.endsWith(".") || l.endsWith(",") || l.endsWith(":") || l.endsWith(";")) return 0
         if (BookText.isReference(l)) return 0
-        val words = l.split(Regex("\\s+"))
+        val words = l.split(SPACES)
         if (words.size > 9) return 0
         val letters = l.filter { it.isLetter() }
         if (letters.length < 4) return 0
-        if (Regex("^(?:[A-H]|[IVX]{1,4}|\\d{1,2})[.)]\\s+\\p{Lu}").containsMatchIn(l) && !Regex("\\d\\s*(mg|g|ml|%)", RegexOption.IGNORE_CASE).containsMatchIn(l)) return 2
-        if (words.size >= 2 && letters.count { it.isUpperCase() } >= letters.length * 0.85 && !Regex("\\d").containsMatchIn(l)) return 1
+        if (NUMBERED.containsMatchIn(l) && !AMOUNT.containsMatchIn(l)) return 2
+        if (words.size >= 2 && letters.count { it.isUpperCase() } >= letters.length * 0.85 && l.none { it in '0'..'9' }) return 1
         return 0
     }
 
@@ -530,15 +577,15 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
 
     /** Fixes text broken by PDF line ends: re-joins split words and sentences. */
     private fun clean(raw: String) = raw
-        .replace(Regex("(\\p{L})-\\n(\\p{Ll})"), "$1$2")
-        .replace(Regex("([^.!?:;|\\n])\\n(?=\\p{Ll})"), "$1 ")
+        .replace(CUT_WORD, "$1$2")
+        .replace(CUT_LINE, "$1 ")
 
     /**
      * Splits a page into ~1000-character passages, cut at sentence/line ends.
      * Each passage repeats the last sentence of the one before, so no sentence is lost at a cut.
      */
     private fun chunk(raw: String): List<String> {
-        val t = clean(raw).replace(Regex("[ \\t\\x0B\\f\\r]+"), " ").replace(Regex("\\n\\s*\\n+"), "\n").trim()
+        val t = clean(raw).replace(BLANKS, " ").replace(EMPTY_LINES, "\n").trim()
         val out = ArrayList<String>()
         var s = 0
         while (s < t.length) {
@@ -561,6 +608,25 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
         fun places(s: String): List<Uri> = s.lines().filter { it.isNotBlank() }.map(Uri::parse)
         /** "primary:Documents/Books" → "Documents/Books". */
         fun placeName(uri: String): String = Uri.decode(uri).substringAfterLast(':').trim('/').ifEmpty { "Phone storage" }
+        /** "1,240 pages in 12 min: search by meaning 6 min, page text 3 min…" (the longest first). */
+        fun times(pages: Int, total: Long, spent: Map<String, Long>): String {
+            fun say(ns: Long): String { val s = ns / 1_000_000_000; return if (s < 60) "$s s" else "${(s + 30) / 60} min" }
+            return "%,d".format(pages) + (if (pages == 1) " page in " else " pages in ") + say(total) +
+                spent.entries.filter { it.value >= 1_000_000_000 }.sortedByDescending { it.value }.joinToString(", ") { "${it.key} ${say(it.value)}" }.let { if (it.isEmpty()) "" else ": $it" }
+        }
+        // patterns used on every line of every page: made once (making one takes longer than using it)
+        private val LONG_WORD = Regex("\\p{L}{3,}")
+        private val DIGITS = Regex("\\d+")
+        private val SPACES = Regex("\\s+")
+        private val PAGE_NUMBER = Regex("^\\s*\\d+\\s*|\\s*\\d+\\s*$")
+        private val LEGAL = Regex("(?i)©|copyright|all rights|downloaded|licen[sc]e|www\\.|https?://")
+        private val PART = Regex("(?i)\\b(chapter|section|part)\\b")
+        private val NUMBERED = Regex("^(?:[A-H]|[IVX]{1,4}|\\d{1,2})[.)]\\s+\\p{Lu}")
+        private val AMOUNT = Regex("\\d\\s*(mg|g|ml|%)", RegexOption.IGNORE_CASE)
+        private val CUT_WORD = Regex("(\\p{L})-\\n(\\p{Ll})")
+        private val CUT_LINE = Regex("([^.!?:;|\\n])\\n(?=\\p{Ll})")
+        private val BLANKS = Regex("[ \\t\\x0B\\f\\r]+")
+        private val EMPTY_LINES = Regex("\\n\\s*\\n+")
         const val PAGE_MARK = "\n\u0000PG\u0000\n"
         private val JUNK = Regex("(?i)pdfcoffee|z-?library|\\bz-lib\\b|libgen|ebook3000|dokumen\\.pub|epdf\\.pub|vdoc\\.pub|ebooksclub|" +
             "downloaded from|on telegram|telegram\\b|this page intentionally left blank|www\\.[a-z0-9-]+\\.[a-z]{2,}|https?://")

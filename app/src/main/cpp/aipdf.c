@@ -140,18 +140,25 @@ JNIEXPORT jstring JNICALL Java_com_makitian_aipdf_Pdfium_nText(JNIEnv* env, jcla
             // Two columns only if a real empty gap runs down the page: no letters inside a narrow band
             // around the split line. Full-width lines and tables-in-prose always have letters there.
             double gutter = -1; int bestCross = n + 1;
-            if (n > 300 && w > 0) {
+            // each letter's left and right edge, asked for once (they're looked at for 21 possible split lines)
+            double* edge = n > 300 && w > 0 ? (double*)malloc((size_t)n * 2 * sizeof(double)) : NULL;
+            if (edge) {
+                for (int i = 0; i < n; i++) {
+                    double bo, t;
+                    if (!FPDFText_GetCharBox(tp, i, &edge[i * 2], &edge[i * 2 + 1], &bo, &t)) edge[i * 2] = edge[i * 2 + 1] = 0;
+                }
                 double band = w * 0.012 > 4 ? w * 0.012 : 4;
                 for (int k = 40; k <= 60; k += 1) {
                     double x = w * k / 100.0;
                     int cross = 0, left = 0, right = 0;
                     for (int i = 0; i < n; i++) {
-                        double l, r, bo, t;
-                        if (!FPDFText_GetCharBox(tp, i, &l, &r, &bo, &t) || r - l <= 0) continue;
+                        double l = edge[i * 2], r = edge[i * 2 + 1];
+                        if (r - l <= 0) continue;
                         if (l < x + band && r > x - band) cross++; else if (r <= x) left++; else right++;
                     }
                     if (cross < bestCross && left > n / 5 && right > n / 5) { bestCross = cross; gutter = x; }
                 }
+                free(edge);
             }
             if (gutter > 0 && bestCross <= n / 100) {
                 // generous vertical bounds: some PDFs place text slightly outside the page box

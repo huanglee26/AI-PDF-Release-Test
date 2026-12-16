@@ -36,16 +36,21 @@ object Lib {
     /** Export progress, written by the export process and shown in the app. */
     fun exportFile(ctx: Context) = java.io.File(ctx.filesDir, "export_status")
 
-    /** (busy, status) from the background reader; busy only if it reported in the last 15 s. */
+    /** Where the time of the last reading went (shown in Settings). */
+    fun timesFile(ctx: Context) = java.io.File(ctx.filesDir, "index_times")
+
     /**
      * Reading runs on low-priority threads, so opening the app and scrolling stay smooth while books are read.
+     * One step above Android's "background" level (10): threads at that level are kept on the slowest cores.
      */
+    const val READING = android.os.Process.THREAD_PRIORITY_BACKGROUND - 1
     val background: kotlinx.coroutines.CoroutineDispatcher by lazy {
         java.util.concurrent.Executors.newFixedThreadPool(2) { r ->
-            Thread({ android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND); r.run() }, "reader").apply { isDaemon = true }
+            Thread({ android.os.Process.setThreadPriority(READING); r.run() }, "reader").apply { isDaemon = true }
         }.asCoroutineDispatcher()
     }
 
+    /** (busy, status) from the background reader; busy only if it reported in the last 15 s. */
     fun readStatus(ctx: Context): Pair<Boolean, String>? = runCatching {
         val l = statusFile(ctx).readText().split("\n", limit = 3)
         val fresh = System.currentTimeMillis() - l[0].toLong() < 15_000

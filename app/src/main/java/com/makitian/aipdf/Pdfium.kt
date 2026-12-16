@@ -36,6 +36,7 @@ object Pdfium {
         fun left(i: Int) = boxes[i * 4]; fun top(i: Int) = boxes[i * 4 + 1]
         fun right(i: Int) = boxes[i * 4 + 2]; fun bottom(i: Int) = boxes[i * 4 + 3]
     }
+    private val CONTROL = Regex("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\uFFFE\\uFFFF]")
     /** A link on the page: to another page (from 0) or to a web address. */
     class Link(val rect: android.graphics.RectF, val page: Int?, val uri: String?)
 
@@ -55,7 +56,7 @@ object Pdfium {
         fun text(index: Int): String = (nText(h, index) ?: "")
             .replace("\r\n", "\n").replace('\r', '\n')
             .replace('\u0002', '-')
-            .replace(Regex("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\uFFFE\\uFFFF]"), "")
+            .replace(CONTROL, "")
             .let(BookText::dots)
 
         /** Bookmarks: (page from 1, title, depth from 0). */

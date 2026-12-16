@@ -287,6 +287,9 @@ fun SettingsScreen(vm: MainVM, onClose: () -> Unit) {
                 }
                 Switch(vm.preferNewest, { vm.togglePreferNewest() })
             }
+            // where the time went: says which part is slow on this phone
+            val took = remember(vm.busy) { runCatching { Lib.timesFile(vm.getApplication<android.app.Application>()).readText() }.getOrNull() }
+            if (!took.isNullOrBlank()) Text("Last reading: $took", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             var confirmAll by remember { mutableStateOf(false) }
             OutlinedButton({ confirmAll = true }, enabled = !vm.busy) { Text("Re-read whole library") }
             if (confirmAll) AlertDialog(onDismissRequest = { confirmAll = false },

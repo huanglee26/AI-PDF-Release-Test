@@ -255,26 +255,46 @@ object BookText {
      * For the search index: only the unreadable ones, and not as dots. (Rows of dots are how a contents page is recognised and
      * moved down the results; a chapter's first page, with a small contents list above its introduction, must not be.)
      */
-    fun dots(t: String) = t.replace(Regex("\\uFFFD{3,}"), " – ")
+    fun dots(t: String) = if ('\uFFFD' in t) t.replace(UNREADABLE, " – ") else t
+    private val UNREADABLE = Regex("\\uFFFD{3,}")
 
-    private val WORD = Regex("\\p{L}+(?:-\\p{L}+)*")
+    /** Every word with its hyphens ("long-term"), as start and end. A plain loop: every word of every book goes through here, and a pattern is many times slower on a phone. */
+    private inline fun eachWord(t: String, f: (Int, Int) -> Unit) {
+        var i = 0; val n = t.length
+        while (i < n) {
+            if (!t[i].isLetter()) { i++; continue }
+            var j = i + 1
+            while (j < n && (t[j].isLetter() || t[j] == '-' && j + 1 < n && t[j + 1].isLetter())) j++
+            f(i, j); i = j
+        }
+    }
 
     /** The words of one book, counted whole and with a hyphen, to tell "can-cer" (cut) from "long-term" (meant). */
     class Words {
         private val whole = HashMap<String, Int>()
         private val cut = HashMap<String, Int>()
-        fun add(text: String) = WORD.findAll(text).forEach { m ->
-            val w = m.value.lowercase()
+        fun add(text: String) = eachWord(text) { a, b ->
+            val w = text.substring(a, b).lowercase()
             when (w.count { it == '-' }) { 0 -> whole[w] = (whole[w] ?: 0) + 1; 1 -> cut[w] = (cut[w] ?: 0) + 1 }
         }
         /** Joins a cut word only when the book itself writes it as one word clearly more often. */
-        fun mend(text: String): String = WORD.replace(text) { m ->
-            val w = m.value; val p = w.lowercase().split('-')
-            if (p.size != 2 || p[0].length < 2 || p[1].length < 2 || w.substringAfter('-').any { it.isUpperCase() }) return@replace w
+        fun mend(text: String): String {
+            if ('-' !in text) return text
+            val sb = StringBuilder(text.length)
+            var done = 0
+            eachWord(text) { a, b ->
+                val h = text.indexOf('-', a)
+                if (h in a until b && isCut(text.substring(a, b))) { sb.append(text, done, h); done = h + 1 }
+            }
+            return if (done == 0) text else sb.append(text, done, text.length).toString()
+        }
+        private fun isCut(w: String): Boolean {
+            val p = w.lowercase().split('-')
+            if (p.size != 2 || p[0].length < 2 || p[1].length < 2 || w.substringAfter('-').any { it.isUpperCase() }) return false
             val one = whole[p[0] + p[1]] ?: 0; val two = cut[w.lowercase()] ?: 0
             // a half that is no word of its own ("liative") needs less proof than two real words ("non-cancer")
             val half = (whole[p[0]] ?: 0) <= 2 || (whole[p[1]] ?: 0) <= 2
-            if (if (half) one > two else one >= 4 && one >= 3 * two) w.replace("-", "") else w
+            return if (half) one > two else one >= 4 && one >= 3 * two
         }
     }
 
