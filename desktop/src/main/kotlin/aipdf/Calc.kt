@@ -827,23 +827,24 @@ object Calc {
 
     /** Calculators any course can use; the rest are medical (Settings → Medical tools). */
     val GENERAL = setOf("Percentage", "Unit converter", "Average and spread", "Weighted average (GWA)", "Proportion", "Days between dates", "Interest")
-    fun isMedical(c: Calculator) = c.name !in GENERAL
+    fun isMedical(c: Calculator) = c.name !in GENERAL && c.name !in ResearchCalc.NAMES
 
     /** The groups shown in the Calculators tab. */
     fun group(c: Calculator): String = when (c.name) {
         in GENERAL -> "General"
+        in ResearchCalc.NAMES -> "Research"
         "BMI", "Body surface area", "Ideal and adjusted body weight", "Dose by weight", "Steroid equivalents", "Pack-years" -> "Body and doses"
         "Maintenance fluids", "Burns fluid (Parkland)", "Fluid deficit", "Corrected sodium", "Corrected calcium", "Anion gap", "Delta ratio", "Winter's formula",
         "Serum osmolality", "Osmolal gap", "Free water deficit", "Sodium change per litre (Adrogué–Madias)", "Anion gap corrected for albumin" -> "Fluids and electrolytes"
-        "eGFR and creatinine clearance", "FENa", "FEUrea", "Child-Pugh", "MELD", "FIB-4", "APRI", "SAAG", "Glasgow-Blatchford", "BISAP", "Alvarado" -> "Kidney, liver and gut"
+        "eGFR and creatinine clearance", "FENa", "FEUrea", "Child-Pugh", "MELD", "FIB-4", "APRI", "SAAG", "eGFR in children (Schwartz)", "Glasgow-Blatchford", "BISAP", "Alvarado" -> "Kidney, liver and gut"
         "Mean arterial pressure", "QTc", "A–a gradient", "CHA₂DS₂-VASc", "HAS-BLED", "Wells (PE)", "Wells (DVT)", "PERC rule", "HEART score", "Absolute neutrophil count",
         "Reticulocyte index", "LDL cholesterol (Friedewald)", "Light's criteria", "CURB-65" -> "Heart, lungs and blood"
-        "Glasgow Coma Scale", "qSOFA", "NEWS2", "ABCD²", "Centor (McIsaac)" -> "Scores and triage"
+        "Glasgow Coma Scale", "qSOFA", "SOFA", "NEWS2", "ABCD²", "Centor (McIsaac)" -> "Scores and triage"
         "APGAR", "Bishop score", "Child by age", "Due date and age of gestation" -> "Women and children"
         "PHQ-9", "GAD-7" -> "Mental health"
         else -> "Other"
     }
-    val GROUPS = listOf("General", "Body and doses", "Fluids and electrolytes", "Kidney, liver and gut", "Heart, lungs and blood", "Scores and triage",
+    val GROUPS = listOf("General", "Research", "Body and doses", "Fluids and electrolytes", "Kidney, liver and gut", "Heart, lungs and blood", "Scores and triage",
         "Women and children", "Mental health", "Other")
 
     // ---------------- the calculator picker's list ----------------
@@ -899,7 +900,34 @@ object Calc {
         Triple("e", "Effacement", listOf("0–30%", "40–50%", "60–70%", "80% or more")), Triple("s", "Station", listOf("−3", "−2", "−1 or 0", "+1 or +2")),
         Triple("c", "Consistency", listOf("Firm", "Medium", "Soft")), Triple("p", "Position", listOf("Posterior", "Mid", "Anterior")))
 
+    private val SOFA = listOf(
+        Triple("r", "Lungs: PaO₂ ÷ FiO₂, mmHg", listOf("400 or more", "300–399", "200–299 (or lower without breathing support)", "100–199 with breathing support", "Under 100 with breathing support")),
+        Triple("p", "Blood: platelets, ×10³/µL", listOf("150 or more", "100–149", "50–99", "20–49", "Under 20")),
+        Triple("l", "Liver: bilirubin, mg/dL", listOf("Under 1.2", "1.2–1.9", "2.0–5.9", "6.0–11.9", "12 or more")),
+        Triple("h", "Heart: pressure and drugs (mcg/kg/min)", listOf("MAP 70 or more", "MAP under 70", "Dopamine up to 5, or any dobutamine", "Dopamine over 5, or (nor)epinephrine up to 0.1", "Dopamine over 15, or (nor)epinephrine over 0.1")),
+        Triple("g", "Brain: Glasgow Coma Scale", listOf("15", "13–14", "10–12", "6–9", "Under 6")),
+        Triple("k", "Kidneys: creatinine, mg/dL, or urine", listOf("Under 1.2", "1.2–1.9", "2.0–3.4", "3.5–4.9, or urine under 500 mL/day", "5.0 or more, or urine under 200 mL/day")))
+    /** The original SOFA score, worst values of the day. */
+    fun sofa(x: List<Int>): Line = x.sum().let { t ->
+        Line("SOFA", listOf("lungs", "blood", "liver", "heart", "brain", "kidneys").mapIndexed { i, o -> "${x[i]} $o" }.joinToString(" + "), "$t out of 24", 0,
+            note = "original 1996 score, the one in the Sepsis-3 definition; SOFA-2 (2025) uses other cut-offs",
+            means = "with an infection, a rise of 2 or more from the patient's usual score means sepsis (Sepsis-3; taken as 0 when no organ problem was known before)")
+    }
+    /** Bedside Schwartz (CKiD 2009): 0.413 × height ÷ creatinine in mg/dL. */
+    fun schwartz(cm: Double, cr: Double, umol: Boolean): Line {
+        val c = if (umol) cr / 88.4 else cr; val g = 0.413 * cm / c
+        return Line("eGFR (bedside Schwartz)", "0.413 × ${fmt(cm)} ÷ ${fmt(c)}", "${num(r1(g))} mL/min/1.73 m²", 0, note = "ages 1 to 16 with an enzymatic creatinine",
+            means = (when { g >= 90 -> "90 or more: normal"; g >= 60 -> "60–89: mildly decreased"; g >= 45 -> "45–59: mildly to moderately decreased"; g >= 30 -> "30–44: moderately to severely decreased"; g >= 15 -> "15–29: severely decreased"; else -> "under 15: kidney failure" }) + " (from age 2)")
+    }
+
     val CALCULATORS: List<Calculator> = listOf(
+        Calculator("SOFA", "Organ failure in the critically ill (original score): the worst values of the day", SOFA.map { (k, l, c) -> Field(k, l, choices = c) }) { v ->
+            val x = SOFA.map { (k, _, c) -> c.indexOf(v[k]) }; if (x.any { it < 0 }) emptyList() else listOf(sofa(x))
+        },
+        Calculator("eGFR in children (Schwartz)", "From height and creatinine (bedside Schwartz)",
+            listOf(Field("h", "Height", "cm"), Field("cr", "Creatinine"), Field("cu", "Creatinine unit", choices = listOf("mg/dL", "µmol/L")))) { v ->
+            val h = v.n("h"); val cr = v.n("cr"); val u = v["cu"]; if (h == null || cr == null || u == null || h <= 0 || cr <= 0) emptyList() else listOf(schwartz(h, cr, u == "µmol/L"))
+        },
         Calculator("BMI", "Body mass index, with the WHO and Asia-Pacific categories",
             listOf(Field("w", "Weight", "kg"), Field("h", "Height", "cm"))) { v -> val w = v.n("w"); val h = v.n("h"); if (w != null && h != null && w > 0 && h > 0) bmi(w, h) else emptyList() },
         Calculator("Body surface area", "Mosteller formula",
@@ -1161,7 +1189,7 @@ object Calc {
             listOf(Field("na", "Sodium", "mmol/L"), Field("g", "Glucose"), Field("gu", "Glucose unit", choices = listOf("mg/dL", "mmol/L")))) { v ->
             val na = v.n("na"); val g = v.n("g"); if (na != null && g != null && v["gu"] != null) listOf(correctedSodium(na, g, v["gu"] == "mmol/L")) else emptyList()
         },
-    )
+    ) + ResearchCalc.ALL
 
     /** The working and what it means, as the picker shows it (no "Calculated by the app" title). */
     fun shown(lines: List<Line>) = lines.joinToString("\n") { l ->
@@ -1202,4 +1230,243 @@ object Calc {
     fun forAi(lines: List<Line>): String = if (lines.isEmpty()) "" else
         "APP CALCULATION (already worked out exactly; use these results as they are, explain them, do not recalculate):\n" +
             lines.joinToString("\n") { l -> "- ${l.what}: ${l.working} = ${l.result}" + (if (l.note.isNotEmpty()) " (${l.note})" else "") + if (l.means.isNotEmpty()) "; this means: ${l.means}" else "" }
+}
+
+/**
+ * Formulas for a research paper or thesis: sample size, tests and measures of agreement. They belong to any course, so they stay when
+ * the medical tools are off. Checked against SciPy (CalcTest).
+ */
+object ResearchCalc {
+    private val CL = listOf("90%", "95%", "99%")
+    private val Z = mapOf("90%" to 1.6448536, "95%" to 1.9599640, "99%" to 2.5758293)
+    private val POWER = listOf("80%", "90%", "95%")
+    private val ZB = mapOf("80%" to 0.8416212, "90%" to 1.2815516, "95%" to 1.6448536)
+
+    private fun f(v: Double, dp: Int = 2): String {
+        val k = Math.pow(10.0, dp.toDouble()); val r = Math.round(v * k) / k
+        val s = String.format(java.util.Locale.US, "%,." + dp + "f", if (r == 0.0) 0.0 else r)
+        return if ('.' in s) s.trimEnd('0').trimEnd('.') else s
+    }
+    private fun pc(v: Double) = f(v * 100, 1) + "%"
+    private fun up(v: Double) = Math.ceil(v - 1e-9)
+    private fun pText(p: Double) = if (p < 0.001) "p < 0.001" else "p = " + f(p, if (p < 0.1) 4 else 3)
+    private fun verdict(p: Double, what: String) = if (p < 0.05) "p under 0.05: the $what is statistically significant" else "p is 0.05 or more: no statistically significant $what was shown (that isn't proof there is none)"
+
+    // ---- distributions ----
+    private fun lgamma(x: Double): Double {
+        val c = doubleArrayOf(76.18009172947146, -86.50532032941677, 24.01409824083091, -1.231739572450155, 0.1208650973866179e-2, -0.5395239384953e-5)
+        var y = x; val t = x + 5.5 - (x + 0.5) * Math.log(x + 5.5); var s = 1.000000000190015
+        for (a in c) { y += 1; s += a / y }
+        return -t + Math.log(2.5066282746310005 * s / x)
+    }
+    /** The incomplete beta function (continued fraction). */
+    private fun beta(a: Double, b: Double, x: Double): Double {
+        if (x <= 0) return 0.0; if (x >= 1) return 1.0
+        val front = Math.exp(lgamma(a + b) - lgamma(a) - lgamma(b) + a * Math.log(x) + b * Math.log(1 - x))
+        fun cf(a: Double, b: Double, x: Double): Double {
+            val tiny = 1e-300; var c = 1.0; var d = 1 - (a + b) * x / (a + 1); if (Math.abs(d) < tiny) d = tiny; d = 1 / d; var h = d
+            for (m in 1..20_000) {
+                val m2 = 2 * m
+                var aa = m * (b - m) * x / ((a - 1 + m2) * (a + m2))
+                d = 1 + aa * d; if (Math.abs(d) < tiny) d = tiny; c = 1 + aa / c; if (Math.abs(c) < tiny) c = tiny; d = 1 / d; h *= d * c
+                aa = -(a + m) * (a + b + m) * x / ((a + m2) * (a + 1 + m2))
+                d = 1 + aa * d; if (Math.abs(d) < tiny) d = tiny; c = 1 + aa / c; if (Math.abs(c) < tiny) c = tiny; d = 1 / d
+                val e = d * c; h *= e; if (Math.abs(e - 1) < 1e-12) break
+            }
+            return h
+        }
+        return if (x < (a + 1) / (a + b + 2)) front * cf(a, b, x) / a else 1 - front * cf(b, a, 1 - x) / b
+    }
+    /** Two-sided p of a t value. */
+    fun tP(t: Double, df: Double) = beta(df / 2, 0.5, df / (df + t * t))
+    /** The t value that leaves (1 − confidence) in the two tails together. */
+    fun tFor(cl: String, df: Double): Double {
+        val want = 1 - cl.removeSuffix("%").toDouble() / 100; var lo = 0.0; var hi = 1000.0
+        repeat(200) { val m = (lo + hi) / 2; if (tP(m, df) > want) lo = m else hi = m }
+        return (lo + hi) / 2
+    }
+    /** p of a chi-square value with 1 degree of freedom. */
+    fun chiP(x: Double): Double {
+        val z = Math.sqrt(x / 2); val t = 1 / (1 + 0.5 * z)
+        return t * Math.exp(-z * z - 1.26551223 + t * (1.00002368 + t * (0.37409196 + t * (0.09678418 + t * (-0.18628806 + t * (0.27886807 +
+            t * (-1.13520398 + t * (1.48851587 + t * (-0.82215223 + t * 0.17087277)))))))))
+    }
+    /** Fisher's exact test, two-sided. */
+    fun fisher(a: Int, b: Int, c: Int, d: Int): Double {
+        fun lf(n: Int) = lgamma(n + 1.0)
+        val r1 = a + b; val r2 = c + d; val c1 = a + c; val n = r1 + r2
+        fun lp(x: Int) = lf(r1) + lf(r2) + lf(c1) + lf(n - c1) - lf(n) - lf(x) - lf(r1 - x) - lf(c1 - x) - lf(r2 - c1 + x)
+        val seen = lp(a)
+        return (maxOf(0, c1 - r2)..minOf(r1, c1)).map { lp(it) }.filter { it <= seen + 1e-7 }.sumOf { Math.exp(it) }.coerceAtMost(1.0)
+    }
+    /** Wilson's interval for x of n. */
+    fun wilson(x: Double, n: Double, z: Double): Pair<Double, Double> {
+        val p = x / n; val d = 1 + z * z / n; val m = (p + z * z / 2 / n) / d; val h = z * Math.sqrt(p * (1 - p) / n + z * z / 4 / n / n) / d
+        return maxOf(0.0, m - h) to minOf(1.0, m + h)
+    }
+
+    // ---- sample size ----
+    /** A needed number, then corrected for a small population, the design and people who don't answer (those that were given). */
+    private fun needed(what: String, how: String, n0: Double, each: String, pop: Double?, deff: Double?, lost: Double?, note: String): List<Calc.Line> {
+        val out = arrayListOf(Calc.Line(what, how, f(up(n0)) + each, 0, note = note)); var n = n0
+        if (pop != null && pop > 0) { n = n0 / (1 + (n0 - 1) / pop); out += Calc.Line("For a population of ${f(pop)}", "${f(n0, 1)} ÷ (1 + (${f(n0, 1)} − 1) ÷ ${f(pop)})", f(up(n)) + each, 0) }
+        if (deff != null && deff > 0 && deff != 1.0) { out += Calc.Line("For the design (clusters)", "${f(n, 1)} × ${f(deff)}", f(up(n * deff)) + each, 0); n *= deff }
+        if (lost != null && lost > 0 && lost < 100) { val m = up(up(n) / (1 - lost / 100)); out += Calc.Line("With ${f(lost)}% not answering or lost", "${f(up(n))} ÷ (1 − ${f(lost / 100, 3)})", f(m) + each, 0) }
+        return out
+    }
+
+    private fun Map<String, String>.n(k: String) = Calc.typed(this[k])
+    private fun Map<String, String>.count(k: String) = n(k)?.takeIf { it >= 0 && it % 1.0 == 0.0 && it < 1e8 }
+    private val clField = Calc.Field("cl", "Confidence", choices = CL)
+    private val powerField = Calc.Field("pw", "Power", choices = POWER)
+    private val lostField = Calc.Field("nr", "Expected non-response or loss", "%", optional = true)
+
+    private fun twoByTwo(a0: Double, b0: Double, c0: Double, d0: Double): List<Calc.Line> {
+        val r1 = a0 + b0; val r2 = c0 + d0; val n = r1 + r2; val k1 = a0 + c0; val k2 = b0 + d0
+        if (r1 == 0.0 || r2 == 0.0 || k1 == 0.0 || k2 == 0.0) return emptyList()
+        val z = Z.getValue("95%"); val zero = listOf(a0, b0, c0, d0).any { it == 0.0 }; val h = if (zero) 0.5 else 0.0
+        val a = a0 + h; val b = b0 + h; val c = c0 + h; val d = d0 + h; val note = if (zero) "0.5 added to each box because one is 0" else ""
+        fun span(v: Double, se: Double) = "${f(v)} (95% CI ${f(Math.exp(Math.log(v) - z * se))}–${f(Math.exp(Math.log(v) + z * se))})"
+        fun says(v: Double, se: Double, what: String): String { val lo = Math.log(v) - z * se; val hi = Math.log(v) + z * se
+            return if (lo > 0) "above 1: higher $what with the exposure" else if (hi < 0) "below 1: lower $what with the exposure" else "the interval includes 1: no clear association" }
+        val or = a * d / (b * c); val so = Math.sqrt(1 / a + 1 / b + 1 / c + 1 / d)
+        val rr = a / (a + b) / (c / (c + d)); val sr = Math.sqrt(1 / a - 1 / (a + b) + 1 / c - 1 / (c + d))
+        val p1 = a0 / r1; val p2 = c0 / r2; val rd = p1 - p2; val sd = Math.sqrt(p1 * (1 - p1) / r1 + p2 * (1 - p2) / r2)
+        val chi = n * Math.pow(a0 * d0 - b0 * c0, 2.0) / (r1 * r2 * k1 * k2); val p = chiP(chi)
+        val few = minOf(r1, r2) * minOf(k1, k2) / n < 5
+        val out = arrayListOf(
+            Calc.Line("Odds ratio (case-control or cross-sectional)", "(${f(a)} × ${f(d)}) ÷ (${f(b)} × ${f(c)})", span(or, so), 0, note, says(or, so, "odds")),
+            Calc.Line("Relative risk (cohort or trial)", "(${f(a)} ÷ ${f(a + b)}) ÷ (${f(c)} ÷ ${f(c + d)})", span(rr, sr), 0, note, says(rr, sr, "risk")),
+            Calc.Line("Risk difference", "${pc(p1)} − ${pc(p2)}", "${f(rd * 100, 1)} points (95% CI ${f((rd - z * sd) * 100, 1)} to ${f((rd + z * sd) * 100, 1)})", 0,
+                means = if (rd == 0.0) "" else "one ${if (rd > 0) "more" else "fewer"} case for every ${f(up(1 / Math.abs(rd)))} people exposed"),
+            Calc.Line("Chi-square (no correction)", "${f(n)} × (${f(a0)} × ${f(d0)} − ${f(b0)} × ${f(c0)})² ÷ (${f(r1)} × ${f(r2)} × ${f(k1)} × ${f(k2)})", "${f(chi)}, ${pText(p)}", 0,
+                means = if (few) "an expected count is under 5: use Fisher's exact test below instead" else verdict(p, "association")))
+        if (few && n <= 100_000) fisher(a0.toInt(), b0.toInt(), c0.toInt(), d0.toInt()).let { out += Calc.Line("Fisher's exact test", "two-sided", pText(it), 0, means = verdict(it, "association")) }
+        return out
+    }
+
+    private fun accuracy(tp: Double, fp: Double, fn: Double, tn: Double, prev: Double?): List<Calc.Line> {
+        val ill = tp + fn; val well = fp + tn; if (ill == 0.0 || well == 0.0 || tp + fp == 0.0 || tn + fn == 0.0) return emptyList()
+        val z = Z.getValue("95%"); val se = tp / ill; val sp = tn / well
+        fun ci(x: Double, n: Double) = wilson(x, n, z).let { (a, b) -> "${pc(x / n)} (95% CI ${pc(a)}–${pc(b)})" }
+        val out = arrayListOf(Calc.Line("Sensitivity", "${f(tp)} ÷ (${f(tp)} + ${f(fn)})", ci(tp, ill), 0), Calc.Line("Specificity", "${f(tn)} ÷ (${f(tn)} + ${f(fp)})", ci(tn, well), 0),
+            Calc.Line("Positive predictive value", "${f(tp)} ÷ (${f(tp)} + ${f(fp)})", ci(tp, tp + fp), 0), Calc.Line("Negative predictive value", "${f(tn)} ÷ (${f(tn)} + ${f(fn)})", ci(tn, tn + fn), 0,
+                means = "predictive values hold only where the condition is as common as in this sample (${pc(ill / (ill + well))})"))
+        if (sp < 1) out += Calc.Line("Likelihood ratio +", "${f(se, 3)} ÷ (1 − ${f(sp, 3)})", f(se / (1 - sp)), 0, means = if (se / (1 - sp) >= 10) "10 or more: a positive result is strong evidence for the condition" else "")
+        if (sp > 0) out += Calc.Line("Likelihood ratio −", "(1 − ${f(se, 3)}) ÷ ${f(sp, 3)}", f((1 - se) / sp, 3), 0, means = if ((1 - se) / sp <= 0.1) "0.1 or less: a negative result is strong evidence against it" else "")
+        out += Calc.Line("Accuracy", "(${f(tp)} + ${f(tn)}) ÷ ${f(ill + well)}", pc((tp + tn) / (ill + well)), 0)
+        if (prev != null && prev > 0 && prev < 100) { val q = prev / 100
+            val ppv = se * q / (se * q + (1 - sp) * (1 - q)); val npv = sp * (1 - q) / (sp * (1 - q) + (1 - se) * q)
+            if (!ppv.isNaN() && !npv.isNaN()) out += Calc.Line("Where ${f(prev)}% have the condition", "from sensitivity, specificity and ${f(prev)}%", "PPV ${pc(ppv)}, NPV ${pc(npv)}", 0) }
+        return out
+    }
+
+    private fun twoMeans(m1: Double, s1: Double, n1: Double, m2: Double, s2: Double, n2: Double): List<Calc.Line> {
+        val v1 = s1 * s1 / n1; val v2 = s2 * s2 / n2; val se = Math.sqrt(v1 + v2); if (se == 0.0) return emptyList()
+        val df = (v1 + v2) * (v1 + v2) / (v1 * v1 / (n1 - 1) + v2 * v2 / (n2 - 1)); val diff = m1 - m2; val t = diff / se; val p = tP(t, df); val q = tFor("95%", df)
+        val sp = Math.sqrt(((n1 - 1) * s1 * s1 + (n2 - 1) * s2 * s2) / (n1 + n2 - 2)); val d = Math.abs(diff) / sp
+        return listOf(Calc.Line("Difference of the means", "${f(m1, 3)} − ${f(m2, 3)}", "${f(diff, 3)} (95% CI ${f(diff - q * se, 3)} to ${f(diff + q * se, 3)})", 0),
+            Calc.Line("Welch's t-test", "${f(diff, 3)} ÷ ${f(se, 3)}", "t = ${f(t)}, df = ${f(df, 1)}, ${pText(p)}", 0, note = "for two separate groups, not before and after in the same people", means = verdict(p, "difference")),
+            Calc.Line("Effect size (Cohen's d)", "${f(Math.abs(diff), 3)} ÷ ${f(sp, 3)}", f(d), 0, means = when { d < 0.2 -> "under 0.2: very small"; d < 0.5 -> "0.2–0.5: small"; d < 0.8 -> "0.5–0.8: medium"; else -> "0.8 or more: large" }))
+    }
+
+    private fun correlation(x: List<Double>, y: List<Double>): List<Calc.Line> {
+        if (x.size < 3 || y.size < 3) return emptyList()
+        if (x.size != y.size) return listOf(Calc.Line("Check the lists", "${x.size} values of X and ${y.size} of Y", "each X needs its Y", 0))
+        val n = x.size; val mx = x.average(); val my = y.average()
+        val sxy = x.indices.sumOf { (x[it] - mx) * (y[it] - my) }; val sxx = x.sumOf { (it - mx) * (it - mx) }; val syy = y.sumOf { (it - my) * (it - my) }
+        if (sxx == 0.0 || syy == 0.0) return emptyList()
+        val r = (sxy / Math.sqrt(sxx * syy)).coerceIn(-1.0, 1.0); val b = sxy / sxx; val a = my - b * mx; val df = n - 2.0
+        val p = if (1 - r * r < 1e-14) 0.0 else tP(r * Math.sqrt(df / (1 - r * r)), df); val s = Math.abs(r)
+        return listOf(Calc.Line("Pearson correlation", "$n pairs", "r = ${f(r, 3)}, ${pText(p)}", 0, means = (if (s < 0.1) "hardly any" else (if (s < 0.3) "weak" else if (s < 0.5) "moderate" else "strong") + (if (r > 0) " positive" else " negative")) +
+                " linear relation; " + verdict(p, "correlation") + ". It doesn't show that one causes the other"),
+            Calc.Line("Regression line", "least squares", "Y = ${f(a, 3)} ${if (b < 0) "−" else "+"} ${f(Math.abs(b), 3)} × X", 0), Calc.Line("R²", "${f(r, 3)}²", f(r * r, 3), 0, means = "X accounts for ${pc(r * r)} of the variation in Y"))
+    }
+
+    private val LIKERT = listOf("5" to "Strongly agree (5)", "4" to "Agree (4)", "3" to "Neutral (3)", "2" to "Disagree (2)", "1" to "Strongly disagree (1)")
+
+    val ALL: List<Calc.Calculator> = listOf(
+        Calc.Calculator("Sample size: one proportion", "Surveys and prevalence studies (Cochran), also for a small population or clusters",
+            listOf(clField, Calc.Field("p", "Expected proportion (50 if not known)", "%"), Calc.Field("d", "Margin of error", "%"), Calc.Field("N", "Population size", optional = true),
+                Calc.Field("de", "Design effect, for cluster samples", optional = true), lostField)) { v ->
+            val z = Z[v["cl"]]; val p = v.n("p"); val d = v.n("d")
+            if (z == null || p == null || d == null || p <= 0 || p >= 100 || d <= 0 || d >= 100) emptyList() else { val q = p / 100; val e = d / 100
+                needed("Sample size", "${f(z)}² × ${f(q, 4)} × ${f(1 - q, 4)} ÷ ${f(e, 4)}²", z * z * q * (1 - q) / (e * e), "", v.n("N"), v.n("de"), v.n("nr"), "rounded up") }
+        },
+        Calc.Calculator("Sample size: Slovin's formula", "n = N ÷ (1 + N × e²), from the population and the margin of error",
+            listOf(Calc.Field("N", "Population size"), Calc.Field("e", "Margin of error", "%"), lostField)) { v ->
+            val n = v.n("N"); val e = v.n("e")
+            if (n == null || e == null || n < 1 || e <= 0 || e >= 100) emptyList() else needed("Sample size (Slovin)", "${f(n)} ÷ (1 + ${f(n)} × ${f(e / 100, 4)}²)", n / (1 + n * e * e / 10000), "", null, null, v.n("nr"), "rounded up")
+                .let { l -> listOf(l[0].copy(means = "It assumes 95% confidence and a 50% proportion in a simple random sample. It doesn't fit comparing groups or means; a panel may ask for the one-proportion formula instead")) + l.drop(1) }
+        },
+        Calc.Calculator("Sample size: one mean", "To estimate an average within a margin of error",
+            listOf(clField, Calc.Field("s", "Standard deviation (from earlier studies)"), Calc.Field("d", "Margin of error (same unit)"), Calc.Field("N", "Population size", optional = true), lostField)) { v ->
+            val z = Z[v["cl"]]; val s = v.n("s"); val d = v.n("d")
+            if (z == null || s == null || d == null || s <= 0 || d <= 0) emptyList() else needed("Sample size", "(${f(z)} × ${f(s, 4)} ÷ ${f(d, 4)})²", (z * s / d) * (z * s / d), "", v.n("N"), null, v.n("nr"), "rounded up")
+        },
+        Calc.Calculator("Sample size: compare two proportions", "Two equal groups, two-sided",
+            listOf(clField, powerField, Calc.Field("p1", "Proportion in group 1", "%"), Calc.Field("p2", "Proportion in group 2", "%"), lostField)) { v ->
+            val z = Z[v["cl"]]; val zb = ZB[v["pw"]]; val a = v.n("p1")?.div(100); val b = v.n("p2")?.div(100)
+            if (z == null || zb == null || a == null || b == null || a <= 0 || a >= 1 || b <= 0 || b >= 1 || a == b) emptyList() else
+                needed("Sample size", "(${f(z)} + ${f(zb)})² × (${f(a, 4)} × ${f(1 - a, 4)} + ${f(b, 4)} × ${f(1 - b, 4)}) ÷ (${f(a, 4)} − ${f(b, 4)})²", (z + zb) * (z + zb) * (a * (1 - a) + b * (1 - b)) / ((a - b) * (a - b)), " in each group", null, null, v.n("nr"),
+                    "rounded up; programs that add a continuity correction give slightly more")
+        },
+        Calc.Calculator("Sample size: compare two means", "Two equal groups, two-sided",
+            listOf(clField, powerField, Calc.Field("s", "Standard deviation"), Calc.Field("d", "Smallest difference that matters (same unit)"), lostField)) { v ->
+            val z = Z[v["cl"]]; val zb = ZB[v["pw"]]; val s = v.n("s"); val d = v.n("d")
+            if (z == null || zb == null || s == null || d == null || s <= 0 || d <= 0) emptyList() else
+                needed("Sample size", "2 × (${f(z)} + ${f(zb)})² × ${f(s, 4)}² ÷ ${f(d, 4)}²", 2 * (z + zb) * (z + zb) * s * s / (d * d), " in each group", null, null, v.n("nr"), "rounded up; add 1 or 2 for very small groups")
+        },
+        Calc.Calculator("Odds ratio and relative risk (2×2 table)", "With 95% confidence intervals, chi-square and Fisher's exact test",
+            listOf(Calc.Field("a", "Exposed, with the outcome"), Calc.Field("b", "Exposed, without it"), Calc.Field("c", "Not exposed, with the outcome"), Calc.Field("d", "Not exposed, without it"))) { v ->
+            val a = v.count("a"); val b = v.count("b"); val c = v.count("c"); val d = v.count("d"); if (a == null || b == null || c == null || d == null) emptyList() else twoByTwo(a, b, c, d)
+        },
+        Calc.Calculator("Diagnostic test accuracy", "Sensitivity, specificity, predictive values and likelihood ratios",
+            listOf(Calc.Field("tp", "True positives"), Calc.Field("fp", "False positives"), Calc.Field("fn", "False negatives"), Calc.Field("tn", "True negatives"),
+                Calc.Field("pr", "How common it is where the test will be used", "%", optional = true))) { v ->
+            val a = v.count("tp"); val b = v.count("fp"); val c = v.count("fn"); val d = v.count("tn"); if (a == null || b == null || c == null || d == null) emptyList() else accuracy(a, b, c, d, v.n("pr"))
+        },
+        Calc.Calculator("Confidence interval: proportion", "Wilson's interval for a prevalence or percentage",
+            listOf(clField, Calc.Field("x", "How many had it"), Calc.Field("n", "Out of"))) { v ->
+            val z = Z[v["cl"]]; val x = v.count("x"); val n = v.count("n")
+            if (z == null || x == null || n == null || n < 1 || x > n) emptyList() else wilson(x, n, z).let { (a, b) -> listOf(Calc.Line("Proportion", "${f(x)} ÷ ${f(n)}", "${pc(x / n)} (${v["cl"]} CI ${pc(a)}–${pc(b)})", 0)) }
+        },
+        Calc.Calculator("Confidence interval: mean", "From the mean, standard deviation and sample size (t distribution)",
+            listOf(clField, Calc.Field("m", "Mean"), Calc.Field("s", "Standard deviation"), Calc.Field("n", "Sample size"))) { v ->
+            val cl = v["cl"]; val m = v.n("m"); val s = v.n("s"); val n = v.count("n")
+            if (cl == null || cl !in CL || m == null || s == null || n == null || n < 2 || s <= 0) emptyList() else { val t = tFor(cl, n - 1); val e = t * s / Math.sqrt(n)
+                listOf(Calc.Line("Mean", "${f(m, 3)} ± ${f(t, 3)} × ${f(s, 3)} ÷ √${f(n)}", "${f(m, 3)} ($cl CI ${f(m - e, 3)} to ${f(m + e, 3)})", 0)) }
+        },
+        Calc.Calculator("Compare two means (t-test)", "Welch's t-test from each group's mean, standard deviation and size, with Cohen's d",
+            listOf(Calc.Field("m1", "Mean of group 1"), Calc.Field("s1", "SD of group 1"), Calc.Field("n1", "Size of group 1"), Calc.Field("m2", "Mean of group 2"), Calc.Field("s2", "SD of group 2"), Calc.Field("n2", "Size of group 2"))) { v ->
+            val m1 = v.n("m1"); val s1 = v.n("s1"); val n1 = v.count("n1"); val m2 = v.n("m2"); val s2 = v.n("s2"); val n2 = v.count("n2")
+            if (m1 == null || s1 == null || n1 == null || m2 == null || s2 == null || n2 == null || s1 < 0 || s2 < 0 || n1 < 2 || n2 < 2) emptyList() else twoMeans(m1, s1, n1, m2, s2, n2)
+        },
+        Calc.Calculator("Correlation and regression", "Pearson's r, its p value and the line through the points",
+            listOf(Calc.Field("x", "X values (separated by commas or spaces)", text = true), Calc.Field("y", "Y values, in the same order", text = true))) { v -> correlation(Calc.numbers(v["x"] ?: ""), Calc.numbers(v["y"] ?: "")) },
+        Calc.Calculator("Cronbach's alpha", "Do the items of a questionnaire belong together?",
+            listOf(Calc.Field("k", "Number of items"), Calc.Field("si", "Sum of the items' variances"), Calc.Field("st", "Variance of the total scores"))) { v ->
+            val k = v.count("k"); val si = v.n("si"); val st = v.n("st")
+            if (k == null || si == null || st == null || k < 2 || si <= 0 || st <= 0) emptyList() else { val a = k / (k - 1) * (1 - si / st)
+                listOf(Calc.Line("Cronbach's alpha", "${f(k)} ÷ ${f(k - 1)} × (1 − ${f(si, 3)} ÷ ${f(st, 3)})", f(a, 3), 0, means = when { a > 1 -> "above 1 can't be right: check the variances"; a >= 0.9 -> "0.9 or more: excellent (above 0.95 some items may repeat each other)"
+                    a >= 0.8 -> "0.8–0.9: good"; a >= 0.7 -> "0.7–0.8: acceptable"; a >= 0.6 -> "0.6–0.7: questionable"; else -> "under 0.6: poor" })) }
+        },
+        Calc.Calculator("Cohen's kappa", "Agreement of two raters (yes or no), beyond chance",
+            listOf(Calc.Field("a", "Both said yes"), Calc.Field("b", "Only rater 1 said yes"), Calc.Field("c", "Only rater 2 said yes"), Calc.Field("d", "Both said no"))) { v ->
+            val a = v.count("a"); val b = v.count("b"); val c = v.count("c"); val d = v.count("d"); val n = (a ?: 0.0) + (b ?: 0.0) + (c ?: 0.0) + (d ?: 0.0)
+            if (a == null || b == null || c == null || d == null || n == 0.0) emptyList() else { val po = (a + d) / n; val pe = ((a + b) * (a + c) + (c + d) * (b + d)) / (n * n)
+                if (pe >= 1) emptyList() else { val k = (po - pe) / (1 - pe); listOf(Calc.Line("Cohen's kappa", "(${f(po, 3)} − ${f(pe, 3)}) ÷ (1 − ${f(pe, 3)})", f(k, 3), 0, note = "they agreed on ${pc(po)}; ${pc(pe)} is expected by chance",
+                    means = when { k <= 0 -> "no better than chance"; k <= 0.2 -> "slight agreement"; k <= 0.4 -> "fair agreement"; k <= 0.6 -> "moderate agreement"; k <= 0.8 -> "substantial agreement"; else -> "almost perfect agreement" } + " (Landis and Koch)")) } }
+        },
+        Calc.Calculator("Weighted mean (Likert scale)", "For a 5-point survey item, from how many chose each answer",
+            LIKERT.map { (k, l) -> Calc.Field(k, l) }) { v ->
+            val xs = LIKERT.map { (k, _) -> v.count(k)?.let { k.toDouble() to it } }; val n = xs.sumOf { it?.second ?: 0.0 }
+            if (xs.any { it == null } || n == 0.0) emptyList() else { val l = xs.filterNotNull(); val m = l.sumOf { it.first * it.second } / n
+                val out = arrayListOf(Calc.Line("Weighted mean", "(" + l.joinToString(" + ") { "${f(it.first)} × ${f(it.second)}" } + ") ÷ ${f(n)}", f(m), 0, means = when { m > 4.2 -> "4.21–5.00: strongly agree"; m > 3.4 -> "3.41–4.20: agree"; m > 2.6 -> "2.61–3.40: neutral"
+                    m > 1.8 -> "1.81–2.60: disagree"; else -> "1.00–1.80: strongly disagree" } + " (the usual cut-offs; use your own paper's if they differ)"))
+                if (n >= 2) out += Calc.Line("Standard deviation", "of the ${f(n)} answers", f(Math.sqrt(l.sumOf { it.second * (it.first - m) * (it.first - m) } / (n - 1))), 0)
+                out }
+        },
+    )
+    val NAMES: Set<String> by lazy { ALL.map { it.name }.toSet() }
 }

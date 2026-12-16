@@ -528,7 +528,7 @@ class AnswerFlowTest {
         has(run("Days between dates", mapOf("a" to "1/1/2026", "b" to "15/3/2026")), "**73 days**", "10 weeks 3 days")
         has(run("Interest", mapOf("p" to "10000", "r" to "5", "y" to "2", "k" to "Compounded yearly")), "**11,025**", "**1,025**")
         has(run("Interest", mapOf("p" to "10000", "r" to "5", "y" to "2", "k" to "Simple")), "**11,000**")
-        check("general set", Calc.CALCULATORS.count { !Calc.isMedical(it) } == 7)
+        check("general set", Calc.CALCULATORS.count { Calc.group(it) == "General" } == 7 && Calc.CALCULATORS.filter { !Calc.isMedical(it) }.map { Calc.group(it) }.toSet() == setOf("General", "Research"))
         check("every calculator has a group", Calc.CALCULATORS.none { Calc.group(it) == "Other" }, Calc.CALCULATORS.filter { Calc.group(it) == "Other" }.map { it.name }.toString())
         check("numbers keep 1,000 style", Calc.num(1000.0) == "1,000")
         check("every calculator waits for its values", Calc.CALCULATORS.all { c -> runCatching { c.run(emptyMap()) }.getOrNull()?.isEmpty() == true })
@@ -551,5 +551,67 @@ class AnswerFlowTest {
             .write(Ask("asthma exacerbation management", "asthma exacerbation management", null, null, "detailed", "strict", false, 900, 900, 5400, light = true), listOf(gina), emptyList(), v2)
         check("light: one pass, claim gone", prompts.size == 1 && !v2.text.contains("do not cover") && v2.followUps.isEmpty(), prompts.size.toString() + " / " + v2.text)
         check("a real gap stays", AnswerKit.falseGaps("The sources do not cover vancomycin dosing for MRSA.", listOf(gina.text)).isEmpty())
+    }
+
+    /** The answer from the phone (16 Dec) that said the same three things twice, and made a definition out of passing mentions. */
+    private val palsy = """**Cerebral palsy** is a condition characterized by slow, distal, writhing movements in some forms [1].
+- **Cerebral palsy** is listed among various neurological conditions, including **Guillain-Barré Syndrome** and **Huntington’s chorea** [3].
+- **Cerebral palsy** is also listed as a finding associated with **postnatal Zika infection** [2].
+- In some forms of **cerebral palsy**, **slow, distal, writhing movements** are prominent [1].
+
+- **Cerebral palsy** is a condition that can present with slow, distal, writhing movements in some forms [1].
+- It is listed among various neurological conditions, alongside other issues like **Guillain-Barré Syndrome** and **Huntington’s chorea** [3].
+- In the context of pediatric differential diagnoses for febrile convulsions, **cerebral palsy** is considered a possibility, particularly when an intercurrent infection is present [5]."""
+
+    @Test fun repeatedPointsAreSaidOnce() {
+        val t = AnswerKit.dropRepeats(palsy)
+        check("four points left", t.lines().filter { it.isNotBlank() }.size == 4, t)
+        check("writhing once", Regex("writhing").findAll(t).count() == 1, t)
+        check("Huntington once", Regex("Huntington").findAll(t).count() == 1, t)
+        check("the others stay", t.contains("Zika") && t.contains("febrile convulsions") && t.contains("[5]"), t)
+        // things that look alike but aren't the same: nothing may go
+        listOf(
+            "- Amoxicillin is given at 40 mg/kg twice daily [1].\n- Amoxicillin is given at 80 mg/kg twice daily [1].",
+            "- Amoxicillin is recommended for mild pneumonia in children [1].\n- Amoxicillin is not recommended for mild pneumonia in children [1].",
+            "- High fever, low platelets and a rash suggest dengue [1].\n- Low fever, high platelets and a rash suggest dengue [1].",
+            "**Children:**\n- Give paracetamol every 6 hours by mouth [1].\n**Adults:**\n- Give paracetamol every 6 hours by mouth for pain [1].",
+            "### Mild\n- Give oral fluids and review after 2 days [1].\n### Severe\n- Give oral fluids and review after 2 days at the hospital [1].",
+            "1. Check the vital signs every 15 minutes.\n2. Give a bolus of 20 mL/kg.\n3. Check the vital signs every 15 minutes.",
+            "- Dengue causes fever, headache and joint pain [1].\n- Malaria causes fever, headache and chills [2].",
+            "- Severe dengue needs admission and close monitoring [1].\n- Dengue needs admission and close monitoring in infants [2].",
+            "| Drug | Dose |\n| A | 5 mg |\n| A | 5 mg |",
+            "- Fluids:\n  - Give 5 mL/kg/hour for 2 hours [1].\n- Give 5 mL/kg/hour for 2 hours, then review [2].",
+        ).forEach { s -> check("kept whole", AnswerKit.dropRepeats(s) == s, AnswerKit.dropRepeats(s)) }
+        // the fuller of two bullets stays
+        check("fuller one stays", AnswerKit.dropRepeats("Dengue is a viral infection [1].\n- It causes high fever and headache [1].\n- It causes high fever and headache with joint pain [1].") ==
+            "Dengue is a viral infection [1].\n- It causes high fever and headache with joint pain [1].")
+        check("a sentence inside a paragraph", AnswerKit.dropRepeats("Dengue is spread by Aedes mosquitoes [1]. It causes fever [2]. Dengue is spread by Aedes mosquitoes [1]. Rest helps most people.") ==
+            "Dengue is spread by Aedes mosquitoes [1]. It causes fever [2]. Rest helps most people.",
+            AnswerKit.dropRepeats("Dengue is spread by Aedes mosquitoes [1]. It causes fever [2]. Dengue is spread by Aedes mosquitoes [1]. Rest helps most people."))
+    }
+
+    @Test fun whatIsQuestionsNeedADefinition() {
+        mapOf("what is cerebral palsy?" to "cerebral palsy", "What are antibodies" to "antibodies", "define photosynthesis" to "photosynthesis", "What's the meaning of estoppel?" to "estoppel", "what does osmosis mean?" to "osmosis",
+            "What is the Krebs cycle?" to "Krebs cycle", "what is the normal sodium level" to null, "what is the treatment of dengue" to null, "dengue" to null, "what is the dose for a 20 kg child" to null)
+            .forEach { (q, t) -> check(q, SearchKit.term(q) == t, SearchKit.term(q)) }
+        val cp = "cerebral palsy"
+        listOf("Cerebral palsy (CP) is a group of permanent disorders of movement and posture.", "Cerebral palsy refers to a nonprogressive motor disorder.", "CEREBRAL PALSY (CP)\nA nonprogressive disorder of movement.",
+            "[Neurology › Cerebral palsy]\nCerebral palsy, a disorder of movement, follows early brain injury.", "This motor disorder is known as cerebral palsy.", "Cerebral palsy is defined as …", "Cerebral palsy: a disorder of posture").forEach { check(it, SearchKit.defines(cp, it)) }
+        listOf("Athetosis (slow, distal, writhing movements) is prominent in some forms of cerebral palsy.", "Guillain-Barré syndrome, cerebral palsy, Huntington's chorea", "Cerebral palsy is common after kernicterus.", "Cerebral palsy\nPolio\nSpina bifida",
+            "In cerebral palsy the child may have seizures.").forEach { check(it, !SearchKit.defines(cp, it)) }
+        check("heading then A …", SearchKit.defines("Huntington's disease", "HUNTINGTON’S DISEASE (HD)\nA progressive, fatal, autosomal dominant disorder"))
+        // in the search, the page that says what it is comes first
+        val only = SearchKit.Cand(1, 1, 5, "Athetosis is prominent in some forms of cerebral palsy. ".repeat(3), "", 1.0); val says = SearchKit.Cand(2, 2, 9, "Cerebral palsy is a group of permanent disorders of movement and posture.", "", 0.9)
+        check("definition first", SearchKit.rank(listOf(only, says), "what is cerebral palsy?", listOf("cerebral", "palsy")).first().first.key == 2L)
+    }
+
+    @Test fun definitionIsLookedFor() = runBlocking {
+        val mention = listOf(Src("Manual", "p.", 1, "Athetosis (slow, distal, writhing movements) is prominent in some forms of cerebral palsy."), Src("Atlas", "p.", 2, "Postnatal Zika infection: cerebral palsy, microcephaly."))
+        val real = Src("Nelson", "p.", 3, "Cerebral palsy is a group of permanent disorders of movement and posture.")
+        suspend fun ask(more: List<Src>): Pair<V, List<String>> { val ps = ArrayList<String>(); val v = V()
+            AnswerFlow({ p, _, _, _, on -> ps += p; on(if (p.contains("follow-up")) "" else "Cerebral palsy affects movement [1]."); false }, null, { more }).write(Ask("what is cerebral palsy?", "what is cerebral palsy?", null, null, "quick", "strict", false, 900, 900, 5400), mention, emptyList(), v)
+            return v to ps }
+        val (found, p1) = ask(listOf(real)); check("the page that says it is used first", found.used.first() === real && !found.text.contains("clearly say") && !p1.first().contains("No source says what"), found.text)
+        val (none, p2) = ask(emptyList()); check("said plainly when no page does", none.text.startsWith("_The pages found mention cerebral palsy but don't clearly say what it is.") && p2.first().contains("No source says what cerebral palsy is"), none.text)
     }
 }

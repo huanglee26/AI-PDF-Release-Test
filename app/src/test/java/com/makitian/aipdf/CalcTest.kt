@@ -116,4 +116,44 @@ class CalcTest {
         assertEquals("impetigo, mupirocin, Staphylococcus aureus", SearchKit.keepKeywords("impetigo, household contacts, 2-5 years old, mupirocin, Staphylococcus aureus", "skin infection child"))
         assertEquals("MDR-TB, household contacts", SearchKit.keepKeywords("MDR-TB, household contacts", "household contacts of MDR-TB"))
     }
+
+    private fun calc(name: String, vararg v: Pair<String, String>) = Calc.shown(Calc.CALCULATORS.first { it.name == name }.run(mapOf(*v)))
+    private fun has(text: String, vararg want: String) = want.forEach { assertTrue("$it not in:\n$text", text.contains(it)) }
+
+    /** The research formulas give what SciPy gives. */
+    @Test fun researchFormulas() {
+        has(calc("Sample size: one proportion", "cl" to "95%", "p" to "50", "d" to "5"), "**385**")
+        has(calc("Sample size: one proportion", "cl" to "95%", "p" to "50", "d" to "5", "N" to "1,000", "de" to "1.5", "nr" to "10"), "**385**", "**278**", "**417**", "**464**")
+        has(calc("Sample size: Slovin's formula", "N" to "1000", "e" to "5"), "**286**")
+        has(calc("Sample size: one mean", "cl" to "95%", "s" to "15", "d" to "3"), "**97**")
+        has(calc("Sample size: compare two proportions", "cl" to "95%", "pw" to "80%", "p1" to "50", "p2" to "30"), "**91 in each group**")
+        has(calc("Sample size: compare two means", "cl" to "95%", "pw" to "80%", "s" to "10", "d" to "5"), "**63 in each group**")
+        has(calc("Sample size: compare two means", "cl" to "95%", "pw" to "90%", "s" to "10", "d" to "5"), "**85 in each group**")
+        val t = calc("Odds ratio and relative risk (2×2 table)", "a" to "20", "b" to "80", "c" to "10", "d" to "90")
+        has(t, "**2.25 (95% CI 0.99–5.09)**", "**2 (95% CI 0.99–4.05)**", "**10 points (95% CI 0.2 to 19.8)**", "every 10 people", "**3.92, p = 0.0477**", "includes 1"); assertFalse(t.contains("Fisher"))
+        has(calc("Odds ratio and relative risk (2×2 table)", "a" to "3", "b" to "7", "c" to "0", "d" to "10"), "**9.8 (95% CI 0.44–219.25)**", "0.5 added", "Fisher's exact test", "**p = 0.211**")
+        has(calc("Diagnostic test accuracy", "tp" to "90", "fp" to "30", "fn" to "10", "tn" to "170", "pr" to "5"), "**90% (95% CI 82.6%–94.5%)**", "**85% (95% CI 79.4%–89.3%)**", "**75% (", "**94.4% (",
+            "= **6**", "**0.118**", "**86.7%**", "**PPV 24%, NPV 99.4%**")
+        has(calc("Confidence interval: proportion", "cl" to "95%", "x" to "45", "n" to "150"), "**30% (95% CI 23.2%–37.8%)**")
+        has(calc("Confidence interval: mean", "cl" to "95%", "m" to "50", "s" to "10", "n" to "25"), "2.064", "**50 (95% CI 45.872 to 54.128)**")
+        has(calc("Compare two means (t-test)", "m1" to "52", "s1" to "10", "n1" to "30", "m2" to "46", "s2" to "12", "n2" to "35"), "**6 (95% CI 0.546 to 11.454)**", "**t = 2.2, df = 63, p = 0.0316**", "**0.54**")
+        has(calc("Correlation and regression", "x" to "1 2 3 4 5 6", "y" to "2, 4, 5, 4, 6, 8"), "**r = 0.917, p = 0.0102**", "**Y = 1.333 + 1 × X**", "**0.84**")
+        has(calc("Correlation and regression", "x" to "1 2 3 4", "y" to "2 4 5"), "each X needs its Y")
+        has(calc("Cronbach's alpha", "k" to "10", "si" to "8.5", "st" to "30.2"), "**0.798**", "acceptable")
+        has(calc("Cohen's kappa", "a" to "40", "b" to "9", "c" to "6", "d" to "45"), "**0.7**", "substantial")
+        has(calc("Weighted mean (Likert scale)", "5" to "12", "4" to "20", "3" to "8", "2" to "6", "1" to "4"), "**3.6**", "3.41–4.20: agree", "**1.21**")
+        listOf(Triple(2.0, 10.0, 0.073388035), Triple(0.5, 3.0, 0.651447965), Triple(12.0, 5.0, 7.08949e-5), Triple(1.96, 1e6, 0.0499961)).forEach { (x, df, p) -> assertEquals(p, ResearchCalc.tP(x, df), p * 1e-4) }
+        listOf(10.0 to 2.228139, 3.0 to 3.182446, 24.0 to 2.063899).forEach { (df, q) -> assertEquals(q, ResearchCalc.tFor("95%", df), 1e-5) }
+        listOf(3.841459 to 0.05, 10.0 to 0.0015654, 0.1 to 0.75183).forEach { (x, p) -> assertEquals(p, ResearchCalc.chiP(x), p * 1e-4) }
+        assertEquals(0.0734276, ResearchCalc.fisher(20, 80, 10, 90), 1e-5); assertEquals(0.2105263, ResearchCalc.fisher(3, 7, 0, 10), 1e-5)
+        // nonsense gives no result rather than a wrong one
+        assertEquals("", calc("Odds ratio and relative risk (2×2 table)", "a" to "2.5", "b" to "7", "c" to "1", "d" to "10")); assertEquals("", calc("Confidence interval: proportion", "cl" to "95%", "x" to "20", "n" to "10"))
+        assertEquals(14, ResearchCalc.ALL.size)
+    }
+
+    @Test fun sofaAndSchwartz() {
+        has(calc("SOFA", "r" to "100–199 with breathing support", "p" to "50–99", "l" to "Under 1.2", "h" to "MAP under 70", "g" to "13–14", "k" to "2.0–3.4"), "**9 out of 24**")
+        has(calc("eGFR in children (Schwartz)", "h" to "110", "cr" to "0.5", "cu" to "mg/dL"), "**90.9 mL/min/1.73 m²**")
+        has(calc("eGFR in children (Schwartz)", "h" to "110", "cr" to "44.2", "cu" to "µmol/L"), "**90.9 mL/min/1.73 m²**")
+    }
 }

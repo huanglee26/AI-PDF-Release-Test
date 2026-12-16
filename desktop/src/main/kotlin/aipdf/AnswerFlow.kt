@@ -131,6 +131,20 @@ class AnswerFlow(
 
         // 1. passages that don't help are swapped for the next best ones
         var swaps = if (a.compare) 0 else screen(q, srcs, reserve, keep)
+        // "what is …?" and no page says what it is: the next best pages or one more search may
+        val term = if (a.compare) null else SearchKit.term(q)
+        var undefined = term != null && srcs.none { SearchKit.defines(term, it.text) }
+        if (undefined && term != null) {
+            view.status = "Looking for what it is…"
+            val r = reserve.firstOrNull { SearchKit.defines(term, it.text) }
+                ?: runCatching { more?.invoke("definition of $term") }.onFailure { if (it is CancellationException) throw it }.getOrNull().orEmpty()
+                    .firstOrNull { f -> srcs.none { same(it, f) } && SearchKit.defines(term, f.text) }
+            if (r != null) {
+                reserve.remove(r)
+                if (srcs.size >= 4) srcs.indices.lastOrNull { srcs[it] !== keep }?.let { srcs.removeAt(it) }
+                srcs.add(0, r); undefined = false
+            }
+        }
         publish()
 
         // 2. Careful: pick the lines that answer the question; a passage with none is swapped (a few times at most)
@@ -176,7 +190,7 @@ class AnswerFlow(
         var image = if (figure >= 0) a.image else null
         fun prompt(): String = if (a.compare) AnswerKit.comparePrompt(q, srcs, a.max)
             else AnswerKit.prompt(q, factSrcs ?: srcs, a.prevQ, a.prevA, a.style, a.max, if (image != null) figure else -1, a.firstMax, a.freedom,
-                a.cap, Calc.forAi(calcLines), facts = factSrcs != null)
+                a.cap, Calc.forAi(calcLines), facts = factSrcs != null, undefined = term.takeIf { undefined })
         val live = AnswerKit.LiveFix(texts0, q, calcText)
         val plans = !a.compare && AnswerKit.plans(a.style)
         // the answer as the AI wrote it (the screen shows it with the numbers checked); every later step works on this clean copy,
@@ -282,6 +296,7 @@ class AnswerFlow(
             .takeIf { it.isNotEmpty() }?.let { text += "\n\n" + AnswerKit.scanNote(it.map { i -> i + 1 }) }
         // asked for a maximum and the answer leaves out the one the book gives: add it
         if (!notFound && !a.compare && a.medical) AnswerKit.maxNote(q, text, srcs.map { it.text })?.let { text += "\n\n$it" }
+        if (undefined && !notFound && term != null && calcText.isEmpty() && !SearchKit.defines(term, srcs.joinToString("\n") { it.text })) text = AnswerKit.undefinedNote(term) + "\n\n" + text
         if (calcText.isNotEmpty()) text = calcText + "\n\n" + text + (if (corrected) "\n\n" + AnswerKit.CORRECTED_NOTE else "") +
             if (Calc.disagrees(calcLines, text)) "\n\n" + Calc.DISAGREE else ""
         view.text = text

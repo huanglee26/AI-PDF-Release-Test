@@ -55,11 +55,13 @@ private val GUIDE = listOf(
         "Use the book's words (\"STEMI\" finds more than \"heart attack\"), and pick the books with Choose books.",
         "Tap 💡 Tips above the question box for more."),
     "Calculators and algorithms" to listOf(
-        "Tap 🧮 Calculators above the question box: BMI, eGFR, doses by weight, fluids, GCS, CURB-65 and more, with what the result means.",
+        "Open the Calculators tab: BMI, eGFR, doses by weight, fluids, GCS, CURB-65 and more, with what the result means.",
         "Questions with values (\"maintenance fluid for 37 kg\") get the app's own sum at the top of the answer.",
         "Also: Winter's formula, delta ratio, FENa, FEUrea, osmolal gap, ideal body weight, ANC, reticulocyte index, LDL, pack-years, steroid equivalents, " +
             "qSOFA, Wells (PE and DVT), HAS-BLED, Alvarado, Bishop, child weight and tube size by age, Light's criteria, PHQ-9 and GAD-7.",
         "New: NEWS2, PERC, BISAP, HEART, ABCD², Glasgow-Blatchford, SAAG, due date and age of gestation, albumin-corrected anion gap, FIB-4 and APRI.",
+        "For a research paper or thesis (group Research): sample size (one proportion, Slovin, one mean, two proportions, two means), odds ratio and relative risk, " +
+            "diagnostic test accuracy, confidence intervals, t-test, correlation, Cronbach's alpha, Cohen's kappa and weighted mean. Also new: SOFA, and eGFR in children.",
         "When an answer is an algorithm, tap Steps under it to follow it one question at a time, with Yes and No.",
         "All of them are in the Calculators tab: search, tap ☆ to make a favourite, and the ones you used last come first.",
         "General ones for any course too: percent, unit converter, average and spread, weighted average (GWA), proportion, days between dates, interest.",

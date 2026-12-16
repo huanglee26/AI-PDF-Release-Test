@@ -75,6 +75,27 @@ object SearchKit {
         return inLabel + inText
     }
 
+    // ---------------- does a page say what something is? ----------------
+
+    private val ASKS = Regex("(?i)^\\s*(?:what(?:'s|’s| is| are)(?: meant by| the (?:definition|meaning) of)?|what do(?:es)?(?: you mean by)?|define|(?:the )?(?:definition|meaning) of)\\s+(?:an?\\s+|the\\s+)?(.+?)(?:\\s+mean)?\\s*[?.!]*\\s*$")
+    private val NOT_A_NAME = Regex("(?i)\\b(?:of|for|in|to|and|or|with|from|on|by|if|is|are|normal|usual|average|best|next|first|most|value|values|range|level|levels|dose|difference|my|this|that|it)\\b|\\d{3,}")
+    /** The thing a "what is …?" question asks about ("cerebral palsy"); null for other questions ("what is the normal sodium"). */
+    fun term(question: String): String? {
+        val t = ASKS.find(question)?.groupValues?.get(1)?.trim()?.replace('’', '\'') ?: return null
+        return t.takeIf { it.length in 3..60 && it.split(Regex("\\s+")).size <= 4 && !NOT_A_NAME.containsMatchIn(it) }
+    }
+
+    /** The text says what [term] is ("… is a group of", "… refers to", "… , a disorder of", a heading followed by "A progressive …"), not only that it exists. */
+    fun defines(term: String, text: String): Boolean {
+        val t = text.replace('’', '\'')
+        // one ending more or less ("antibody", "antibodies") and a short form in brackets ("(CP)") are fine
+        val w = term.trim().split(Regex("\\s+")).joinToString("\\s+") { Regex.escape(it) } + "(?:s|es)?(?:\\s*\\([^)\\n]{1,40}\\))?"
+        val says = "(?:is|are|was)\\s+(?:best\\s+|usually\\s+|generally\\s+)?(?:defined|described as|characteri[sz]ed|an?\\s|the\\s|any\\s|one of|due to|caused by)|refers? to|means\\s|describes|denotes|comprises|encompasses|(?:can|may) be defined|represents?\\s+an?\\s"
+        return Regex("(?i)(?<![\\p{L}-])$w\\s*(?:\\*\\*)?\\s*(?:$says|,\\s+(?:an?|the|which is)\\s|[:–—]\\s*(?:an?|the)\\s)").containsMatchIn(t) ||
+            Regex("(?im)(?:^|\\]|■|•)\\s*(?:\\d[\\d.]*\\s+)?$w\\s*\\n\\s*(?:an?|the)\\s+\\p{L}").containsMatchIn(t) ||
+            Regex("(?i)\\b(?:called|known as|termed)\\s+(?:an?\\s+|the\\s+)?$w").containsMatchIn(t)
+    }
+
     // ---------------- section titles ----------------
 
     private fun stem(w: String) = w.lowercase().let { if (it.length > 5) it.take(it.length - 2) else it }
@@ -122,10 +143,12 @@ object SearchKit {
         val max = cands.maxOf { it.score }.takeIf { it > 0 } ?: 1.0
         val qt = qtype(question)
         val junkOf = HashMap<Long, Double>()
+        // "what is …?": a page that says what it is comes before pages that only mention it
+        val asked = if (o.type && qt == QType.DEFINE) term(question) else null
         val pre = cands.map { c ->
             val base = c.score / max
             val lb = if (o.labels) 0.12 * labelFit(core, c.label) else 0.0
-            val tb = if (o.type) 0.06 * typeFit(qt, c.text, c.label) else 0.0
+            val tb = (if (o.type) 0.06 * typeFit(qt, c.text, c.label) else 0.0) + if (asked != null && defines(asked, c.text)) 0.2 else 0.0
             val jk = if (o.junk) junk(c.text) else 0.0
             junkOf[c.key] = jk
             c to (base + lb + tb) * (1 - 0.75 * jk)

@@ -55,6 +55,10 @@ class ToolShots {
         // nothing of another kind is on the screen
         listOf("tbsp", "mL", "can't convert").forEach { t -> assertTrue(t, rule.onAllNodesWithText(t, substring = true, useUnmergedTree = true).fetchSemanticsNodes().isEmpty()) }
     }
+    @Test fun researchTable() = shot("calc-2x2", "Odds ratio", "2.25 (95% CI 0.99–5.09)", "Relative risk", "p = 0.0477",
+        content = panel("Odds ratio and relative risk (2×2 table)", mapOf("a" to "20", "b" to "80", "c" to "10", "d" to "90")))
+    @Test fun researchSample() = shot("calc-sample", "Expected proportion", "385", "464",
+        content = panel("Sample size: one proportion", mapOf("cl" to "95%", "p" to "50", "d" to "5", "N" to "1,000", "de" to "1.5", "nr" to "10")))
     @Test fun steroidMenu() = shot("calc-steroid", "Prednisone", "Dexamethasone", content = panel("Steroid equivalents", mapOf("d" to "Prednisone", "mg" to "20")))
     @Test fun readingBar() = shot("reading-bar", "Reading your books: 3 of 9 done", "page 400/4000", "6 books not read yet", "Reading stopped before it finished.", "Continue") {
         androidx.compose.material3.Surface(androidx.compose.ui.Modifier.fillMaxSize()) {

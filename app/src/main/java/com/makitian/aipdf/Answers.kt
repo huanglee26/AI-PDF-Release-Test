@@ -133,12 +133,14 @@ Rules:
     }
 
     fun prompt(q0: String, hits: List<Src>, prevQ: String?, prevA: String?, style: String, max: Int, figure: Int = -1, firstMax: Int = max,
-               freedom: String = "strict", cap: Int? = null, calc: String = "", facts: Boolean = false) = buildString {
+               freedom: String = "strict", cap: Int? = null, calc: String = "", facts: Boolean = false, undefined: String? = null) = buildString {
         // "36kg" → "36 kg": small models misread numbers stuck to units
         val q = Calc.spaced(q0)
         append(RULES).append("\n").append(freedomRule(freedom)).append("\n").append(styleRule(style)).append(" ").append(shape(q, style)).append("\n\n")
         if (facts) append("Each source below gives only its lines that answer the question (picked from the book page). Use the ones about exactly what " +
             "was asked; leave out facts about other diseases, drugs or topics.\n\n")
+        if (undefined != null) append("No source says what $undefined is: they only mention it. Do not make up a definition from those mentions. " +
+            "Give only what the sources really say about it, each point once, and leave out places that merely name it in a list.\n\n")
         if (figure >= 0) append("The attached image is the page of source [${figure + 1}]. Use it to follow flowcharts, boxes, arrows, tables and figures " +
             "(for a flowchart, give the steps in order with their Yes/No branches), and to read numbers and formulas (fractions, decimal points) " +
             "that the text of a scanned page may have misread. Numbers must still match the sources or the picture.\n\n")
@@ -173,7 +175,7 @@ Rules:
         append("keep the [n] citations pointing to the right source, keep all numbers exactly as in the sources, fix grammar, ")
         append("and keep the same Markdown format and length. ")
         append("Keep any ### Working section: check that each step uses the source's formula and the QUESTION's values exactly, and keep every step. ")
-        append("Output only the corrected answer.\n\n")
+        append("Say each point once: join points that say the same thing. Output only the corrected answer, one time, without the draft.\n\n")
         append(sources(q, hits, max, firstMax))
         append("QUESTION: $q\n\nDRAFT:\n$draft")
     }
@@ -208,9 +210,81 @@ Rules:
         Regex("(?<![\\w/])" + Regex.escape(k) + (if (k.endsWith("/")) "" else "(?![\\w/])"), RegexOption.IGNORE_CASE) to v
     }
 
-    /** Tidies an answer: repeated lines, the books' short forms written in full, doubled numbers, stuttered "& &". */
+    // ---------------- the same point said again in other words ----------------
+
+    private val TOKEN = Regex("[\\p{L}\\d](?:[\\p{L}\\d'’.,/%+-]*[\\p{L}\\d%])?")
+    private val LITTLE = setOf("a", "an", "the", "and", "or", "of", "in", "on", "at", "to", "for", "by", "with", "as", "is", "are", "was", "were", "be", "been", "being", "it", "its",
+        "they", "their", "this", "that", "these", "those", "which", "who", "there", "can", "may", "could", "also", "some", "such", "other", "like", "including", "include", "among",
+        // words that tell the reader nothing about the thing itself
+        "condition", "conditions", "listed", "considered", "present", "presents", "prominent", "characterized", "characterised", "seen", "found", "various", "alongside",
+        "issues", "form", "forms", "mentioned", "described", "known")
+    private val NEGATING = setOf("no", "not", "never", "without", "avoid", "except", "unless", "only", "neither", "nor", "cannot", "don't", "doesn't", "isn't", "aren't", "contraindicated")
+
+    /** One sentence of an answer by what it says: its telling words and numbers in order, whether something is denied, and its citations. */
+    private class Point(val line: Int, val start: Int, val end: Int, val words: List<String>, val not: Set<String>, val cites: Set<Int>, val alone: Boolean)
+
+    /** [a]'s words all come in [b], in the same order ("high fever, low platelets" isn't "low fever, high platelets"). */
+    private fun within(a: List<String>, b: List<String>): Boolean { var i = 0; for (w in b) if (i < a.size && a[i] == w) i++; return i == a.size }
+    /** [a] says nothing that [b] doesn't: same words in order, same numbers, same "not", and no page of its own. */
+    private fun covered(a: Point, b: Point) = a.words.size >= 3 && a.not == b.not && b.cites.containsAll(a.cites) && within(a.words, b.words)
+
+    /**
+     * Takes out a sentence that only says an earlier one again in other words (or the shorter of the two). Careful on purpose: steps,
+     * tables and working are never touched, and points under different headings ("Children", "Adults") aren't compared.
+     */
+    fun dropRepeats(answer: String): String {
+        val lines = answer.lines(); val gone = HashMap<Int, MutableList<IntRange>>()
+        val block = ArrayList<Point>()
+        fun remove(p: Point) { gone.getOrPut(p.line) { ArrayList() } += p.start until p.end }
+        lines.forEachIndexed { li, line ->
+            val t = line.trim()
+            if (t.isEmpty()) return@forEachIndexed
+            // a heading or a label ("**Children:**") starts something new
+            if (t.startsWith("#") || t.trimEnd('*', '_', ' ').endsWith(":")) { block.clear(); return@forEachIndexed }
+            if (t.startsWith("|") || t.startsWith("_") || t.startsWith(">") || t[0].isDigit() || '=' in t || '→' in t || "⚠" in t) return@forEachIndexed
+            val bullet = t.startsWith("- ") || t.startsWith("* ") || t.startsWith("• ")
+            // a bullet with points of its own under it stays
+            val indent = line.length - line.trimStart().length
+            val parent = lines.getOrNull(li + 1)?.let { n -> n.isNotBlank() && n.length - n.trimStart().length > indent } == true
+            val ends = ArrayList<Int>(); var i = 0
+            while (i < line.length) {
+                if (line[i] in ".!?") {
+                    // the citation after the full stop belongs to the sentence
+                    var e = i + 1; CITE.find(line, e)?.takeIf { line.substring(e, it.range.first).isBlank() }?.let { e = it.range.last + 1 }
+                    val next = line.substring(e).trimStart()
+                    if (e < line.length && line[e] == ' ' && next.isNotEmpty() && next.trimStart('*').firstOrNull()?.isUpperCase() == true) ends += e
+                    i = maxOf(e, i + 1)
+                } else i++
+            }
+            ends += line.length
+            var a = 0
+            for (e in ends) {
+                val piece = line.substring(a, e)
+                val cites = CITE.findAll(piece).flatMap { m -> m.groupValues[1].split(',').mapNotNull { it.trim().toIntOrNull() } }.toSet()
+                val all = TOKEN.findAll(piece.replace(CITE, " ").lowercase()).map { it.value.replace('’', '\'') }.toList()
+                val words = all.filter { it !in LITTLE && it !in NEGATING }.map { if (it.length > 4 && it.endsWith("s") && !it.endsWith("ss")) it.dropLast(1) else it }
+                val p = Point(li, a, e, words, all.filter { it in NEGATING }.toSet(), cites, bullet && ends.size == 1 && !parent)
+                val before = block.firstOrNull { covered(p, it) }
+                if (before != null && !parent) remove(p)
+                else {
+                    // the new one says more than an earlier bullet: that one goes
+                    block.filter { it.alone && it.line != li && covered(it, p) }.forEach { remove(it); block -= it }
+                    block += p
+                }
+                a = e
+            }
+        }
+        if (gone.isEmpty()) return answer
+        return lines.mapIndexedNotNull { li, line ->
+            val cut = gone[li] ?: return@mapIndexedNotNull line
+            val kept = StringBuilder(line); cut.sortedByDescending { it.first }.forEach { kept.delete(it.first, it.last + 1) }
+            kept.toString().trimEnd().takeIf { k -> k.any { it.isLetterOrDigit() } }?.let { k -> if (line.trimStart().first() in "-*•" && k.trimStart().firstOrNull() !in listOf('-', '*', '•')) "- " + k.trim() else k }
+        }.joinToString("\n").replace(Regex("\\n{3,}"), "\n\n").trim()
+    }
+
+    /** Tidies an answer: repeated lines and points, the books' short forms written in full, doubled numbers, stuttered "& &". */
     fun tidy(answer: String): String {
-        var t = unloop(answer)
+        var t = dropRepeats(unloop(answer))
         ABBREV_RE.forEach { (re, v) -> t = t.replace(re) { m -> if (m.value.first().isUpperCase()) v.replaceFirstChar { it.uppercase() } else v } }
         t = t.replace(Regex("(?<![\\d.])(\\d+(?:\\.\\d+)?)\\s+\\1(?![\\d.])"), "$1")
         t = t.replace(Regex("&\\s+&"), "&")
@@ -734,6 +808,9 @@ Rules:
         if (ss.isEmpty()) return 1.0
         return ss.count { s -> val src = s.cites.filter { it in 1..texts.size }.map { texts[it - 1] }.ifEmpty { texts }; src.any { backed(s.text, it, question) >= SUPPORTED } }.toDouble() / ss.size
     }
+
+    /** Above an answer to "what is …?" when no page found says what it is. */
+    fun undefinedNote(term: String) = "_The pages found mention $term but don't clearly say what it is. This is what they say about it._"
 
     const val SUPPORTED = 0.5
     const val UNBACKED_NOTE = "_⚠️ after a sentence: your books' pages don't clearly say this. Check it before using it._"

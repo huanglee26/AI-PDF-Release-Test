@@ -378,22 +378,22 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
                 val viaImage = "$key@$p#ocr"
                 if (CrashLog.attempts(viaImage) >= 1) { CrashLog.clearAttempts(viaImage); CrashLog.clearAttempts(single); skip(p); p++; continue }
                 val tries = CrashLog.attempts(spot)
-                if (tries >= 1 || CrashLog.attempts(single) >= 1) carefulUntil = maxOf(carefulUntil, p + 24)
+                if (tries >= 1 || CrashLog.attempts(single) >= 1) carefulUntil = maxOf(carefulUntil, p + BATCH - 1)
                 val careful = p <= carefulUntil
-                val end = if (careful) p else minOf(n, p + 24)
+                val end = if (careful) p else minOf(n, p + BATCH - 1)
                 val useImage = careful && CrashLog.attempts(single) >= 1
                 CrashLog.startAttempt(if (useImage) viaImage else if (careful) single else spot)
                 CrashLog.crumb("reading \"$label\" pages $p–$end (${if (useImage) "page image" else src.engine + " engine"})")
                 val texts = try {
-                    if (useImage) timed("page images") { listOf(ocr(uri, p - 1)) } else timed("page text") { src.text(p, end) }
+                    if (useImage) timed("page images") { listOf(ocr(uri, p - 1)) } else timed("page text") { (p..end).chunked(HEADERS).flatMap { g -> src.text(g.first(), g.last()).let { t -> List(g.size) { t.getOrElse(it) { "" } } }.also { if (g.last() < end) { checkStop(); progress("$label — page ${g.last()}/$n") } } } }
                 } catch (e: CancellationException) { throw e } catch (e: Throwable) {
                     // out of memory or a damaged page: free memory, then go page by page
                     CrashLog.clearAttempts(spot); CrashLog.clearAttempts(single)
                     runCatching { src.reset() }
-                    if (careful) { if (!useImage) CrashLog.startAttempt(single) else { skip(p); p++ } } else carefulUntil = p + 24
+                    if (careful) { if (!useImage) CrashLog.startAttempt(single) else { skip(p); p++ } } else carefulUntil = p + BATCH - 1
                     continue
                 }
-                val (pages0, headers) = stripRepeats(texts.map { dropJunk(it) })
+                val (pages0, headers) = texts.map { dropJunk(it) }.chunked(HEADERS).map { stripRepeats(it) }.let { g -> g.flatMap { it.first } to g.flatMap { it.second } }
                 val pages = pages0.toMutableList()
                 // no text, or text that comes out garbled: read the page image instead
                 for (k in 0..(end - p)) if (!careful && unreadable(pages.getOrElse(k) { "" })) {
@@ -627,6 +627,10 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
         private val CUT_LINE = Regex("([^.!?:;|\\n])\\n(?=\\p{Ll})")
         private val BLANKS = Regex("[ \\t\\x0B\\f\\r]+")
         private val EMPTY_LINES = Regex("\\n\\s*\\n+")
+        /** Pages read and saved at a time. */
+        const val BATCH = 50
+        /** Running headers are found by comparing this many pages (over more, one chapter's header would no longer stand out). */
+        const val HEADERS = 25
         const val PAGE_MARK = "\n\u0000PG\u0000\n"
         private val JUNK = Regex("(?i)pdfcoffee|z-?library|\\bz-lib\\b|libgen|ebook3000|dokumen\\.pub|epdf\\.pub|vdoc\\.pub|ebooksclub|" +
             "downloaded from|on telegram|telegram\\b|this page intentionally left blank|www\\.[a-z0-9-]+\\.[a-z]{2,}|https?://")

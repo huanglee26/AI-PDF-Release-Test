@@ -41,9 +41,14 @@ class Indexer(private val store: Store) {
                         var p = 1
                         while (p <= n) {
                             if (stop()) throw Stopped
-                            val end = minOf(n, p + 49)
-                            st.startPage = p; st.endPage = end
-                            val pages = TextUtil.stripRepeats(st.getText(doc).split(MARK)).toMutableList()
+                            val end = minOf(n, p + 99)
+                            // running headers are found by comparing 50 pages (over more, one chapter's header would no longer stand out)
+                            val pages = (p..end).chunked(50).flatMap { g ->
+                                st.startPage = g.first(); st.endPage = g.last()
+                                val t = st.getText(doc).split(MARK)
+                                if (g.last() < end) { if (stop()) throw Stopped; progress("$label — page ${g.last()}/$n") }
+                                TextUtil.stripRepeats(List(g.size) { t.getOrElse(it) { "" } })
+                            }.toMutableList()
                             // tables written row by row ("Amoxicillin | 40 mg/kg/dose | 2 g per dose"), so a search lands on the exact row
                             for (k in pages.indices) if (p + k <= end && PdfTables.likely(pages[k]))
                                 runCatching { PdfTables.rebuild(pages[k], Formats.glyphs(doc, p + k)) }.getOrNull()?.let { pages[k] = it }
