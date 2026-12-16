@@ -535,7 +535,7 @@ class AppState(private val scope: CoroutineScope) {
                     dlFraction = if (total > 0) got.toFloat() / total else 0f
                     dlText = "Downloading ${m.name}: ${got shr 20} / ${if (total > 0) total shr 20 else m.sizeMb} MB"
                 }) { dlCancel }
-                dlText = null; refreshDownloaded(); setOffloaded(offloaded - m.name); markUsed(m.name); use(f.path)
+                dlText = null; refreshDownloaded(); storeOffloaded(offloaded - m.name); markUsed(m.name); use(f.path)
             } catch (e: Throwable) {
                 dlText = null
                 if (!dlCancel) dlError = "${e.message ?: "Download failed"}. Check your internet and try again; it resumes where it stopped."
@@ -545,19 +545,19 @@ class AppState(private val scope: CoroutineScope) {
 
     fun cancelDownload() { dlCancel = true }
     fun use(path: String) { modelPath = path; prefs.put("model", path); loadModel(path) }
-    fun use(m: ModelInfo) { Models.local(m, modelDir)?.let { markUsed(m.name); if (m.name in offloaded) setOffloaded(offloaded - m.name); use(it.path) } }
+    fun use(m: ModelInfo) { Models.local(m, modelDir)?.let { markUsed(m.name); if (m.name in offloaded) storeOffloaded(offloaded - m.name); use(it.path) } }
 
     // ---------- offload: the file goes, the model stays in the list and comes back with one click ----------
     var offloaded by mutableStateOf(prefs.get("offloaded", "").split('\n').filter { it.isNotBlank() }.toSet()); private set
     var autoOffload by mutableStateOf(prefs.getBoolean("autoOffload", false)); private set
-    private fun setOffloaded(s: Set<String>) { offloaded = s; prefs.put("offloaded", s.joinToString("\n")) }
+    private fun storeOffloaded(s: Set<String>) { offloaded = s; prefs.put("offloaded", s.joinToString("\n")) }
     private fun markUsed(name: String) = prefs.putLong("used_$name", System.currentTimeMillis())
     fun changeAutoOffload(on: Boolean) { autoOffload = on; prefs.putBoolean("autoOffload", on); if (on) offloadUnused() }
     /** The file is deleted to free space; the model stays listed and downloads again when you bring it back. */
     fun offload(m: ModelInfo) {
         val f = Models.local(m, modelDir) ?: return
         if (modelPath == f.path) return
-        f.delete(); setOffloaded(offloaded + m.name); refreshDownloaded()
+        f.delete(); storeOffloaded(offloaded + m.name); refreshDownloaded()
     }
     private fun offloadUnused() = runCatching {
         val month = 30L * 24 * 3600 * 1000
@@ -569,7 +569,7 @@ class AppState(private val scope: CoroutineScope) {
     init { scope.launch(Dispatchers.IO) { delay(5000); if (autoOffload) offloadUnused() } }
 
     fun delete(m: ModelInfo) {
-        setOffloaded(offloaded - m.name)
+        storeOffloaded(offloaded - m.name)
         val f = Models.local(m, modelDir) ?: return
         if (modelPath == f.path) { ai?.close(); ai = null; modelPath = null; prefs.remove("model"); modelInfo = "None — search-only mode" }
         f.delete(); refreshDownloaded()
@@ -607,7 +607,9 @@ class AppState(private val scope: CoroutineScope) {
     }
 
     private fun logTiming(line: String) {
-        Models.LIST.firstOrNull { isActive(it) }?.let { markUsed(it.name) } timings = (listOf(line) + timings).take(10); prefs.put("timings", timings.joinToString("\n")) }
+        Models.LIST.firstOrNull { isActive(it) }?.let { markUsed(it.name) }
+        timings = (listOf(line) + timings).take(10); prefs.put("timings", timings.joinToString("\n"))
+    }
 
     /** "Ask next" questions for an answer, on request (Qwen light mode writes none by itself). */
     fun suggestNext(m: Msg) {

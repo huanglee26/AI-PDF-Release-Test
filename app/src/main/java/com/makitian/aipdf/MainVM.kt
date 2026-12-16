@@ -521,7 +521,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
 
     fun useModel(m: ModelInfo) {
         val path = modelFile(m).path
-        markUsed(m.file); if (m.file in offloaded) setOffloaded(offloaded - m.file)
+        markUsed(m.file); if (m.file in offloaded) storeOffloaded(offloaded - m.file)
         prefs.edit().putString("model", path).apply(); modelPath = path
         loadModel(path)
     }
@@ -529,14 +529,14 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
     // ---------- offload: the file goes, the model stays in the list and comes back with one tap ----------
     var offloaded by mutableStateOf(prefs.getStringSet("offloaded", emptySet())!!.toSet()); private set
     var autoOffload by mutableStateOf(prefs.getBoolean("autoOffload", false)); private set
-    private fun setOffloaded(s: Set<String>) { offloaded = s; prefs.edit().putStringSet("offloaded", s).apply() }
+    private fun storeOffloaded(s: Set<String>) { offloaded = s; prefs.edit().putStringSet("offloaded", s).apply() }
     private fun markUsed(file: String) = prefs.edit().putLong("used_$file", System.currentTimeMillis()).apply()
     fun changeAutoOffload(on: Boolean) { autoOffload = on; prefs.edit().putBoolean("autoOffload", on).apply(); if (on) offloadUnused() }
 
     /** The file is deleted to free space; the model stays listed and downloads again when you bring it back. */
     fun offloadModel(m: ModelInfo) {
         if (modelPath == modelFile(m).path) return
-        modelFile(m).delete(); setOffloaded(offloaded + m.file); refreshDownloaded()
+        modelFile(m).delete(); storeOffloaded(offloaded + m.file); refreshDownloaded()
     }
     // (after the fields above exist) models not used in 30 days are offloaded a little after the app opens
     init { viewModelScope.launch(Dispatchers.IO) { delay(5000); if (autoOffload) offloadUnused() } }
@@ -554,7 +554,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteModel(m: ModelInfo) {
-        setOffloaded(offloaded - m.file)
+        storeOffloaded(offloaded - m.file)
         val f = modelFile(m)
         if (modelPath == f.path) {
             llm.close(); modelInfo = "None — search-only mode"; modelPath = null
