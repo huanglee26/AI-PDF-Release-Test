@@ -17,16 +17,23 @@ import java.io.File
 
 /** Pictures of screens drawn off screen by the self-test, so the layout can be checked by eye. */
 object Shots {
+    /** On the window thread, where the app's own screens live: drawing from another one now and then met a screen that was just changing itself. */
+    private fun <T> onUi(f: () -> T): T {
+        if (java.awt.EventQueue.isDispatchThread()) return f()
+        var r: Result<T>? = null
+        java.awt.EventQueue.invokeAndWait { r = runCatching(f) }
+        return r!!.getOrThrow()
+    }
+
     @OptIn(ExperimentalComposeUiApi::class)
     fun take(file: File, w: Int, h: Int, content: @Composable () -> Unit): Boolean = runCatching {
         file.parentFile.mkdirs()
-        val scene = ImageComposeScene(w, h, Density(1.25f), content = content)
+        val scene = onUi { ImageComposeScene(w, h, Density(1.25f), content = content) }
         try {
             var t = 0L
-            repeat(6) { scene.render(t); t += 500_000_000L; Thread.sleep(400) }   // let pictures and pages load
-            val img = scene.render(t)
-            file.writeBytes(img.encodeToData(EncodedImageFormat.PNG)!!.bytes)
-        } finally { scene.close() }
+            repeat(6) { onUi { scene.render(t) }; t += 500_000_000L; Thread.sleep(400) }   // let pictures and pages load
+            file.writeBytes(onUi { scene.render(t).encodeToData(EncodedImageFormat.PNG)!!.bytes })
+        } finally { onUi { scene.close() } }
         true
     }.onFailure { println("SHOT FAILED ${file.name}: ${it.stackTraceToString().take(1500)}") }.getOrDefault(false)
 
