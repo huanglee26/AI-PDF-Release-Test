@@ -33,7 +33,7 @@ object Calc {
 
     fun num(x: Double): String {
         val r = (x * 100).roundToLong() / 100.0
-        return if (abs(r - r.roundToLong()) < 1e-9) "%,d".format(r.roundToLong()) else r.toString().trimEnd('0').trimEnd('.')
+        return if (abs(r - r.roundToLong()) < 1e-9) String.format(java.util.Locale.US, "%,d", r.roundToLong()) else r.toString().trimEnd('0').trimEnd('.')
     }
     private fun plain(x: Double) = num(x).replace(",", "")
     private fun r1(x: Double) = Math.round(x * 10) / 10.0

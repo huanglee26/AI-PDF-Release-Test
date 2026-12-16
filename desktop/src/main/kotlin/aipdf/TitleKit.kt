@@ -33,7 +33,7 @@ object TitleKit {
         if (!s.contains(' ')) s = s.replace('_', ' ').replace(Regex("(?<=[\\p{L}\\p{N}])-(?=[\\p{L}\\p{N}])"), " ")
         s = s.replace('_', ' ')
             .replace(Regex("^\\d{5,}\\s*[-_ ]\\s*"), "")                       // 549966496-Textbook…
-            .replace(Regex("\\[[^\\]]*]|\\{[^}]*}"), " ")                       // [Robbins Pathology]
+            .replace(Regex("\\[[^\\]]*\\]|\\{[^}]*\\}"), " ")                       // [Robbins Pathology]
             .replace(Regex("\\(([^()]*)\\)")) { m ->                             // (2020, Elsevier), (z-lib.org); keep (Vol. 1)
                 val inside = m.groupValues[1]
                 if (Regex("\\b(?:1[89]|20)\\d\\d\\b").containsMatchIn(inside) || JUNK.containsMatchIn(inside) || inside.isBlank()) " " else m.value
@@ -116,7 +116,7 @@ object AiText {
     /** "about 85,000 tokens" in words people can use. */
     fun size(tokens: Int) = when {
         tokens < 1000 -> "under 1,000 tokens"
-        else -> "about " + "%,d".format((tokens + 500) / 1000 * 1000) + " tokens"
+        else -> "about " + String.format(java.util.Locale.US, "%,d", (tokens + 500) / 1000 * 1000) + " tokens"
     }
 
     /** Splits a section label ("[Dengue › Treatment] text…") off the start of a page's text. */

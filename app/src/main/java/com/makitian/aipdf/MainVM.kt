@@ -295,7 +295,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                     llm.generate("Below are lines printed in large type in a book, as page|size|text. Keep only real chapter and main " +
                         "section titles (skip running headers, figure or table labels and repeated lines). Fix capitalization. " +
                         "Reply only with lines in the form page|title.\n\n" +
-                        batch.joinToString("\n") { "${it.first}|${"%.0f".format(it.third)}|${it.second}" }) { out = it }
+                        batch.joinToString("\n") { "${it.first}|${String.format(java.util.Locale.US, "%.0f", it.third)}|${it.second}" }) { out = it }
                 }
                 val picked = Regex("(?m)^\\s*(\\d+)\\s*\\|\\s*(.+)$").findAll(out).mapNotNull { m ->
                     m.groupValues[1].toIntOrNull()?.let { it to m.groupValues[2].trim() }

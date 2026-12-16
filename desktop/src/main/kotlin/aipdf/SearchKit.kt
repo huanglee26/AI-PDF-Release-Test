@@ -399,7 +399,7 @@ object Learn {
             when {
                 w.first() == caps[i] -> { i--; start = k
                     // "haemorrhagic" may give two letters of "DHF"? no: one word, one letter (hyphenated words may give more)
-                    w.split('-').drop(1).reversed().forEach { part -> if (i >= 0 && part.firstOrNull() == caps[i]) i-- } }
+                    w.split('-').drop(1).asReversed().forEach { part -> if (i >= 0 && part.firstOrNull() == caps[i]) i-- } }
                 w in SMALL && start >= 0 -> {}
                 else -> return@mapNotNull null
             }
