@@ -77,11 +77,11 @@ object SearchKit {
 
     // ---------------- does a page say what something is? ----------------
 
-    private val ASKS = Regex("(?i)^\\s*(?:what(?:'s|’s| is| are)(?: meant by| the (?:definition|meaning) of)?|what do(?:es)?(?: you mean by)?|define|(?:the )?(?:definition|meaning) of)\\s+(?:an?\\s+|the\\s+)?(.+?)(?:\\s+mean)?\\s*[?.!]*\\s*$")
+    private val WHAT_IS = Regex("(?i)^\\s*(?:what(?:'s|’s| is| are)(?: meant by| the (?:definition|meaning) of)?|what do(?:es)?(?: you mean by)?|define|(?:the )?(?:definition|meaning) of)\\s+(?:an?\\s+|the\\s+)?(.+?)(?:\\s+mean)?\\s*[?.!]*\\s*$")
     private val NOT_A_NAME = Regex("(?i)\\b(?:of|for|in|to|and|or|with|from|on|by|if|is|are|normal|usual|average|best|next|first|most|value|values|range|level|levels|dose|difference|my|this|that|it)\\b|\\d{3,}")
     /** The thing a "what is …?" question asks about ("cerebral palsy"); null for other questions ("what is the normal sodium"). */
     fun term(question: String): String? {
-        val t = ASKS.find(question)?.groupValues?.get(1)?.trim()?.replace('’', '\'') ?: return null
+        val t = WHAT_IS.find(question)?.groupValues?.get(1)?.trim()?.replace('’', '\'') ?: return null
         return t.takeIf { it.length in 3..60 && it.split(Regex("\\s+")).size <= 4 && !NOT_A_NAME.containsMatchIn(it) }
     }
 
