@@ -56,6 +56,7 @@ object Pdfium {
             .replace("\r\n", "\n").replace('\r', '\n')
             .replace('\u0002', '-')
             .replace(Regex("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\uFFFE\\uFFFF]"), "")
+            .let(BookText::dots)
 
         /** Bookmarks: (page from 1, title, depth from 0). */
         fun outline(): List<Triple<Int, String, Int>> = (nOutline(h) ?: "").lines().mapNotNull { l ->

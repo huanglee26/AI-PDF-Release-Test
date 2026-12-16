@@ -84,11 +84,15 @@ class IndexService : Service() {
         val action = intent?.action
         val tree = intent?.getStringExtra("tree")
         // never reset the text of a reading that's already running
-        if (runCatching { startFg(if (job?.isActive == true) text else "Getting ready…") }.isFailure) { stopSelf(); return START_NOT_STICKY }
+        if (runCatching { startFg(if (job?.isActive == true) text else "Getting ready…") }.isFailure) {
+            // Android refuses background reading now: tell the app, so it doesn't look as if reading goes on
+            if (job?.isActive != true) { text = PAUSED; running = false; writeStatus() }
+            stopSelf(); return START_NOT_STICKY
+        }
         val lib = Lib.get(this)
         if (action == ACTION_STOP) {
             // Stop button: finish the current page batch, then stop (progress is kept)
-            text = "Stopping…"; show(text)
+            text = "Stopping…"; why = "Reading stopped. Tap Continue or Sync to go on."; show(text)
             lib.indexer.stop = true
             if (job?.isActive != true) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
             return START_NOT_STICKY
@@ -104,26 +108,38 @@ class IndexService : Service() {
         return START_REDELIVER_INTENT
     }
 
+    /** Why reading ended early, for the app to show (null: Android ended it). */
+    @Volatile private var why: String? = null
+    private var beat: Job? = null
+
+    /** Android 15 and later: background reading may run 6 hours a day while the app isn't open; then it must end at once. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        why = "Paused: Android allows 6 hours of reading a day in the background. It goes on when you open the app."
+        Lib.get(this).indexer.stop = true
+        beat?.cancel(); text = why!!; running = false; writeStatus()
+        stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
+    }
+
     @Volatile private var restart = false
     @Volatile private var lastTree: String? = null
 
     private fun run(tree: String, lib: Lib.Holder) {
         val wake = (getSystemService(POWER_SERVICE) as PowerManager)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "aipdf:index").apply { acquire(6 * 60 * 60 * 1000L) }
-        running = true; writeStatus()
+        running = true; why = null; writeStatus()
         // heartbeat: keeps the app's status and the notification in step with the real progress
         val beat = scope.launch { while (true) { writeStatus(); show(text); kotlinx.coroutines.delay(3000) } }
+        this.beat = beat
         job = scope.launch {
             var last = 0L
             try {
-                lib.indexer.sync(Uri.parse(tree)) { s ->
+                text = lib.indexer.sync(Indexer.places(tree)) { s ->
                     text = s
                     val now = System.currentTimeMillis()
                     if (now - last > 1500) { last = now; show(s); writeStatus() }
                 }
-                text = "Library up to date"
             } catch (e: kotlinx.coroutines.CancellationException) {
-                text = "Reading stopped. Tap Sync to continue."
+                text = why ?: PAUSED
             } catch (e: Throwable) {
                 text = "Sync error: ${e.message}"
             } finally {
@@ -170,5 +186,8 @@ class IndexService : Service() {
 
     override fun onDestroy() { scope.coroutineContext[Job]?.cancel(); super.onDestroy() }
 
-    companion object { const val ACTION_STOP = "com.makitian.aipdf.STOP_READING" }
+    companion object {
+        const val ACTION_STOP = "com.makitian.aipdf.STOP_READING"
+        private const val PAUSED = "Paused by Android. It goes on when you open the app."
+    }
 }

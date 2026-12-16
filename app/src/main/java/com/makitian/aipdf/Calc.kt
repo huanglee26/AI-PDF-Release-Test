@@ -743,7 +743,11 @@ object Calc {
         return if (abs(r - r.roundToLong()) < 1e-9) String.format(java.util.Locale.US, "%,d", r.roundToLong()) else String.format(java.util.Locale.US, "%,." + dp + "f", r).trimEnd('0').trimEnd('.')
     }
     /** "90, 85; 88 92" → the numbers. */
-    fun numbers(t: String): List<Double> = Regex("-?\\d+(?:\\.\\d+)?").findAll(t.replace(Regex("(?<=\\d),(?=\\d{3}\\b)"), "")).map { it.value.toDouble() }.toList()
+    fun numbers(t: String): List<Double> {
+        // "90,100,85" is three numbers; "1,200 1,350" (something else between them) is two
+        val s = if (Regex("[\\s;]").containsMatchIn(t.trim())) t.replace(Regex("(?<=\\d),(?=\\d{3}\\b)"), "") else t
+        return Regex("-?\\d+(?:\\.\\d+)?").findAll(s).map { it.value.toDouble() }.toList()
+    }
 
     fun percent(mode: Int, x: Double, y: Double): Line? = when (mode) {
         0 -> Line("Percentage", "${fmt(x)}% of ${fmt(y)} = ${fmt(x)} ÷ 100 × ${fmt(y)}", fmt(x / 100 * y), 0)
@@ -756,12 +760,21 @@ object Calc {
     private val UNITS: List<Triple<String, String, Double>> = listOf(
         Triple("mm", "length", 0.001), Triple("cm", "length", 0.01), Triple("m", "length", 1.0), Triple("km", "length", 1000.0),
         Triple("in", "length", 0.0254), Triple("ft", "length", 0.3048), Triple("yd", "length", 0.9144), Triple("mi", "length", 1609.344),
-        Triple("mg", "mass", 0.001), Triple("g", "mass", 1.0), Triple("kg", "mass", 1000.0), Triple("oz", "mass", 28.349523125), Triple("lb", "mass", 453.59237),
+        Triple("mcg", "mass", 0.000001), Triple("mg", "mass", 0.001), Triple("g", "mass", 1.0), Triple("kg", "mass", 1000.0), Triple("oz", "mass", 28.349523125), Triple("lb", "mass", 453.59237),
         Triple("mL", "volume", 1.0), Triple("L", "volume", 1000.0), Triple("tsp", "volume", 4.92892159375), Triple("tbsp", "volume", 14.78676478125),
         Triple("fl oz", "volume", 29.5735295625), Triple("cup", "volume", 236.5882365), Triple("gal", "volume", 3785.411784),
         Triple("min", "time", 60.0), Triple("hour", "time", 3600.0), Triple("day", "time", 86400.0), Triple("week", "time", 604800.0),
         Triple("°C", "temperature", 0.0), Triple("°F", "temperature", 0.0), Triple("K", "temperature", 0.0))
     val UNIT_NAMES = UNITS.map { it.first }
+    /** The converter's kinds, each with the two units it starts on. Only units of the chosen kind are offered. */
+    val UNIT_START = linkedMapOf("Length" to ("cm" to "in"), "Weight" to ("mg" to "g"), "Volume" to ("tbsp" to "mL"), "Time" to ("hour" to "min"), "Temperature" to ("°C" to "°F"))
+    /** "mg" → "Weight" (null: not a unit). */
+    fun unitKind(u: String?): String? = UNITS.firstOrNull { it.first == u }?.let { if (it.second == "mass") "Weight" else it.second.replaceFirstChar { c -> c.uppercase() } }
+    fun unitsOf(kind: String): List<String> = UNIT_NAMES.filter { unitKind(it) == kind }
+
+    /** Like [fmt], but a small number keeps 6 figures instead of being rounded away (20 mg is 0.00002 kg, not 0). */
+    private fun fine(v: Double): String = if (v == 0.0 || abs(v) >= 1) fmt(v, 4) else
+        java.math.BigDecimal(v).round(java.math.MathContext(6)).stripTrailingZeros().toPlainString()
 
     fun convert(v: Double, from: String, to: String): Line? {
         val a = UNITS.firstOrNull { it.first == from } ?: return null; val b = UNITS.firstOrNull { it.first == to } ?: return null
@@ -771,7 +784,7 @@ object Calc {
             val r = when (to) { "°F" -> c * 9 / 5 + 32; "K" -> c + 273.15; else -> c }
             return Line("Unit converter", "${fmt(v)} $from", "${fmt(r)} $to", 0)
         }
-        return Line("Unit converter", "${fmt(v, 4)} $from × ${fmt(a.third / b.third, 6)}", "${fmt(v * a.third / b.third, 4)} $to", 0)
+        return Line("Unit converter", "${fine(v)} $from × ${fine(a.third / b.third)}", "${fine(v * a.third / b.third)} $to", 0)
     }
 
     fun stats(xs: List<Double>): List<Line> {
@@ -843,7 +856,16 @@ object Calc {
     /** A calculator: its name, what it's for, what to fill in, and the working for the values given (empty until they're all there). */
     class Calculator(val name: String, val about: String, val fields: List<Field>, val run: (Map<String, String>) -> List<Line>)
 
-    private fun Map<String, String>.n(k: String) = this[k]?.trim()?.replace(",", ".")?.toDoubleOrNull()
+    private val GROUPED = Regex("-?[1-9][0-9]{0,2}(?:,[0-9]{3})+(?:\\.[0-9]*)?")
+    private val DECIMAL_COMMA = Regex("-?(?:[0-9]+,[0-9]{1,2}|0,[0-9]+)")
+    /** A typed number: "10,000" is ten thousand, "1,5" is one and a half; anything unclear ("10,0000") is not a number. */
+    fun typed(s: String?): Double? {
+        val t = s?.trim() ?: return null
+        return when { ',' !in t -> t; GROUPED.matches(t) -> t.replace(",", ""); DECIMAL_COMMA.matches(t) -> t.replace(",", "."); else -> return null }.toDoubleOrNull()
+    }
+    /** Under a box with a comma in it: how the app read the number, so it's never silently wrong. */
+    fun commaHint(s: String?): String? = if (s == null || ',' !in s) null else typed(s)?.let { "Read as ${fine(it)}" } ?: "Check the comma in this number"
+    private fun Map<String, String>.n(k: String) = typed(this[k])
 
     private val PCT = listOf("X% of Y", "X is what % of Y", "% change from X to Y")
     private val INTEREST = listOf("Simple", "Compounded yearly", "Compounded quarterly", "Compounded monthly", "Compounded daily")

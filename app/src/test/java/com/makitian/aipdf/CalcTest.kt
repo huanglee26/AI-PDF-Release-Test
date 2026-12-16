@@ -36,6 +36,30 @@ class CalcTest {
         assertEquals("", result("amoxicillin dose for an 18 kg child"))   // not in this book: nothing made up
     }
 
+    /** "10,000" typed in a calculator was read as 10. */
+    @Test fun commas() {
+        listOf("10,000" to 10000.0, "1,234,567.5" to 1234567.5, "1,5" to 1.5, "0,125" to 0.125, "12.5" to 12.5, "-1,200" to -1200.0, "10,0000" to null, "10," to null, "" to null)
+            .forEach { (s, want) -> assertEquals(s, want, Calc.typed(s)) }
+        assertEquals("Read as 10,000", Calc.commaHint("10,000")); assertEquals(null, Calc.commaHint("10000"))
+        assertEquals(listOf(90.0, 100.0, 85.0), Calc.numbers("90,100,85")); assertEquals(listOf(1200.0, 1350.0), Calc.numbers("1,200 1,350"))
+        val anc = Calc.CALCULATORS.first { it.name == "Absolute neutrophil count" }
+        val plain = anc.run(mapOf("w" to "10000", "s" to "60")); val comma = anc.run(mapOf("w" to "10,000", "s" to "60"))
+        assertTrue(plain.isNotEmpty()); assertEquals(plain.map { it.result }, comma.map { it.result })
+    }
+
+    /** The converter offers only units of one kind, and small results aren't rounded to 0. */
+    @Test fun units() {
+        assertEquals("0.00002 kg", Calc.convert(20.0, "mg", "kg")!!.result)
+        assertEquals("0.02 g", Calc.convert(20.0, "mg", "g")!!.result)
+        assertEquals("500 mcg", Calc.convert(0.5, "mg", "mcg")!!.result)
+        assertEquals("29.5735 mL", Calc.convert(2.0, "tbsp", "mL")!!.result)
+        assertEquals("98.6 °F", Calc.convert(37.0, "°C", "°F")!!.result)
+        assertEquals(Calc.UNIT_NAMES.toSet(), Calc.UNIT_START.keys.flatMap { Calc.unitsOf(it) }.toSet())
+        Calc.UNIT_START.forEach { (kind, pair) -> Calc.unitsOf(kind).forEach { a -> Calc.unitsOf(kind).forEach { b ->
+            assertFalse("$a to $b", Calc.convert(1.0, a, b)!!.result.let { it.contains("can't") || it.startsWith("0 ") && kind != "Temperature" })
+        } }; assertEquals(kind, Calc.unitKind(pair.first)); assertEquals(kind, Calc.unitKind(pair.second)) }
+    }
+
     @Test fun spacing() {
         assertEquals("maintenance fluid for a 36 kg child", Calc.spaced("maintenance fluid for a 36kg child"))
         assertEquals(36.0, Calc.weight("36kg")!!, 0.0)

@@ -97,7 +97,11 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
     var status: String get() = Lib.status; set(v) { Lib.status = v }
     var busy: Boolean get() = Lib.busy; private set(v) { Lib.busy = v }
     var generating by mutableStateOf(false); private set
-    var category by mutableStateOf<String?>(null)
+    /** Folders ticked in the filter (empty: all books). A folder that is gone from the library no longer counts. */
+    private var tickedShelves by mutableStateOf<Set<String>>(emptySet())
+    val shelves: Set<String> get() = tickedShelves.filter { c -> books.any { it.category == c } }.toSet()
+    fun toggleShelf(c: String) { tickedShelves = SubjectKit.toggle(categories(), shelves, c); chosenBooks = emptySet() }
+    fun allBooks() { tickedShelves = emptySet(); chosenBooks = emptySet() }
     /** Books chosen in the filter (Choose books…); empty = the whole shelf. */
     var chosenBooks by mutableStateOf<Set<Long>>(emptySet())
     /** Saved groups of books ("Pedia books"), picked with one tap; and the books picked most recently, newest first. */
@@ -112,11 +116,20 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
     fun deleteSet(name: String) { bookSets = bookSets - name; storeSets() }
     /** Search only these books (empty: all), and remember them as recently picked. */
     fun chooseBooks(ids: Set<Long>) {
-        chosenBooks = ids; if (ids.isNotEmpty()) category = null
+        chosenBooks = ids; if (ids.isNotEmpty()) tickedShelves = emptySet()
         recentPicked = (ids.toList() + recentPicked).distinct().take(12)
         prefs.edit().putString("recentPicked", recentPicked.joinToString(",")).apply()
     }
-    var folder by mutableStateOf(prefs.getString("tree", null)); private set
+    /** Where your books are: folders and single files, as many as you like (one folder in earlier versions). */
+    var places by mutableStateOf((prefs.getString("places", null) ?: prefs.getString("tree", null) ?: "").lines().filter { it.isNotBlank() }); private set
+    private fun storePlaces(l: List<String>) { places = l; prefs.edit().putString("places", l.joinToString("\n")).apply() }
+    fun isFolder(place: String) = android.provider.DocumentsContract.isTreeUri(Uri.parse(place))
+    /** Settings → Sort books by subject: "off", "loose" or "all". Files are never moved. */
+    var sortMode by mutableStateOf(prefs.getString("sortBooks", "loose") ?: "loose"); private set
+    fun changeSortMode(m: String) {
+        sortMode = m; prefs.edit().putString("sortBooks", m).apply(); db.sortMode = m
+        viewModelScope.launch(Dispatchers.IO) { books = db.books() }
+    }
     var modelInfo by mutableStateOf("None — search-only mode"); private set
     var useGpu by mutableStateOf(prefs.getBoolean("gpu", true)); private set
     /** Qwen light mode (Settings): one AI pass per answer, less memory, fewer passages, a heat guard. */
@@ -143,6 +156,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
 
     init {
         PDFBoxResourceLoader.init(app)
+        db.sortMode = sortMode
         viewModelScope.launch(Dispatchers.IO) { books = db.books(); db.loadLearned() }
         // the AI model loads a moment after the app opens, so the first screen appears smoothly
         modelPath?.let { if (File(it).exists()) loadModel(it, delayMs = 1500) }
@@ -166,8 +180,31 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                 // also when the reader finished before the app looked (quick syncs): don't leave "Getting ready…" showing
                 if (b || wasBusy || (busy && !b)) { books = db.books(); if (!b) db.loadLearned(); status = s.ifBlank { "Library up to date" }.let { if (!b && it == "Getting ready…") "Library up to date" else it } }
                 busy = b; wasBusy = b
+                if (!b) resumeIfStopped(s)
             }
         }
+    }
+    /** How much of the unread books has been read, in books (for the progress bar). */
+    val readPart: Float get() = books.filter { !it.done && it.pages > 0 }.sumOf { it.progress.toDouble() / it.pages }.toFloat()
+    @Volatile private var appShown = true
+    @Volatile private var resumes = 0
+    // (not in the first half minute: opening the app already checks the library)
+    @Volatile private var resumedAt = System.currentTimeMillis()
+    private var resumeMark = 0 to 0
+    /**
+     * Reading that ended early (Android closed the reader, or its time in the background ran out) goes on by itself while the
+     * app is open. Not if you stopped it; and after 3 tries without a single new page it waits for you to tap Continue.
+     */
+    private suspend fun resumeIfStopped(last: String) {
+        if (!appShown || places.isEmpty() || last.startsWith("Reading stopped") || last.startsWith("Library up to date")) return
+        val left = books.filter { !it.done }
+        if (left.isEmpty()) return
+        val mark = left.size to left.sumOf { it.progress }
+        if (mark != resumeMark) { resumeMark = mark; resumes = 0 }
+        val now = System.currentTimeMillis()
+        if (resumes >= 3 || now - resumedAt < 30_000) return
+        resumes++; resumedAt = now
+        withContext(Dispatchers.Main) { sync() }
     }
     @Volatile private var localRun = false
     @Volatile private var startedAt = 0L
@@ -345,9 +382,9 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
         Toast.makeText(app, if (started) "Exporting in the background. Progress is in your notifications." else "Couldn't start the export", Toast.LENGTH_LONG).show()
     }
     /** A book's text as Markdown files for an online AI: one file [out], or parts of [per] pages into the folder [out]. Returns a short report. */
-    suspend fun exportText(b: Book, out: Uri, title: String, per: Int?): String = withContext(Dispatchers.IO) {
+    suspend fun exportText(b: Book, out: Uri, title: String, per: Int?, refs: Boolean = true): String = withContext(Dispatchers.IO) {
         runCatching {
-            val pages = db.bookPages(b.id)
+            val pages = AiText.ready(db.bookPages(b.id), b.poffset, refs)
             if (pages.isEmpty()) return@runCatching "Nothing to export: this book hasn't been read yet."
             val unit = Formats.unit(b.kind)
             val groups = if (per == null) listOf(pages) else pages.chunked(per)
@@ -366,15 +403,23 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
         }.getOrElse { "Couldn't save: ${it.message}" }
     }
 
-    /** How much text a book has, for the export dialog. */
-    suspend fun textSize(b: Book): Pair<Int, Int> = withContext(Dispatchers.IO) { db.bookPages(b.id).let { it.size to AiText.tokens(it) } }
+    /** How much text a book has, for the export dialog: pages, tokens, and tokens without the reference lists. */
+    suspend fun textSize(b: Book): Triple<Int, Int, Int> = withContext(Dispatchers.IO) {
+        val all = AiText.ready(db.bookPages(b.id), b.poffset)
+        Triple(all.size, AiText.tokens(all), AiText.tokens(BookText.withoutReferences(all).filter { it.text.isNotBlank() }))
+    }
 
     /** An AI model is loaded and ready. */
     val modelReady get() = llm.ready
 
     /** Your own name for a book (blank: the file's name again). */
-    fun renameBook(b: Book, title: String) {
-        viewModelScope.launch(Dispatchers.IO) { db.rename(b.id, title.takeIf { it.trim() != b.file.substringBeforeLast('.') }); books = db.books() }
+    fun renameBook(b: Book, title: String, folder: String = b.category) {
+        viewModelScope.launch(Dispatchers.IO) {
+            db.rename(b.id, title.takeIf { it.trim() != b.file.substringBeforeLast('.') })
+            // the folder only changes in the app; an empty box goes back to sorting it automatically
+            if (SubjectKit.tidy(folder) != b.category) db.setShelf(b.id, SubjectKit.tidy(folder))
+            books = db.books()
+        }
     }
 
     /** A short title for a book: the file's own stored title or its cleaned-up file name; with an AI model, the AI reads the first pages. */
@@ -563,10 +608,21 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
         f.delete(); refreshDownloaded()
     }
 
-    fun setFolder(uri: Uri) {
-        app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        prefs.edit().putString("tree", uri.toString()).apply()
-        folder = uri.toString(); sync()
+    /** Adds folders or single files to the library (the books already there stay). */
+    fun addPlaces(uris: List<Uri>) {
+        val ok = uris.filter { runCatching { app.contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) }.isSuccess }
+        if (ok.size < uris.size) android.widget.Toast.makeText(app, "${uris.size - ok.size} couldn't be added: that app doesn't let AI-PDF keep access.", android.widget.Toast.LENGTH_LONG).show()
+        if (ok.isEmpty()) return
+        storePlaces((places + ok.map { it.toString() }).distinct()); sync(fresh = true)
+    }
+
+    /** Takes places out of the library: their books leave the app; the files stay on the phone. */
+    fun removePlaces(l: List<String>) {
+        if (busy) { status = "Stop the current reading first (menu → Stop)"; return }
+        storePlaces(places - l.toSet())
+        l.forEach { runCatching { app.contentResolver.releasePersistableUriPermission(Uri.parse(it), Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
+        if (places.isNotEmpty()) sync()
+        else viewModelScope.launch(Dispatchers.IO) { db.removeMissing(emptySet()); books = db.books(); status = "" }
     }
 
     /**
@@ -575,21 +631,23 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
      */
     /** On opening: a quick look at the folder; the reader only starts if books were added, changed or removed. */
     private fun startupSync() {
-        val f = folder ?: return
+        if (places.isEmpty()) return
+        val f = places.joinToString("\n")
         viewModelScope.launch(Dispatchers.IO) {
             kotlinx.coroutines.delay(2500)
             if (busy) return@launch
             if (Lib.readStatus(app)?.first == true) return@launch   // already reading in the background
             // v1.5.1 reads tables in Word and EPUB books row by row: read those books again, once
             if (prefs.getInt("textv", 1) < 2) { db.rereadText(); prefs.edit().putInt("textv", 2).apply() }
-            if (lib.indexer.upToDate(Uri.parse(f))) { status = "Library up to date"; books = db.books() }
+            if (lib.indexer.upToDate(Indexer.places(f))) { status = "Library up to date"; books = db.books() }
             else kotlinx.coroutines.withContext(Dispatchers.Main) { sync() }
             prepareRerank()
         }
     }
 
     fun sync(fresh: Boolean = false) {
-        val f = folder ?: return
+        if (places.isEmpty()) return
+        val f = places.joinToString("\n")
         if (busy && !fresh) return
         if (busy && localRun) return
         busy = true; status = if (fresh) "Starting over with a fresh scan…" else "Getting ready…"; startedAt = System.currentTimeMillis()
@@ -598,7 +656,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
             .onFailure {
                 localRun = true
                 viewModelScope.launch {
-                    try { lib.indexer.sync(Uri.parse(f)) { status = it }; status = "Library up to date" }
+                    try { status = lib.indexer.sync(Indexer.places(f)) { status = it } }
                     catch (e: Throwable) { status = "Sync error: ${e.message}" }
                     books = db.books(); busy = false; localRun = false
                 }
@@ -654,6 +712,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
 
     /** App left: after 5 minutes in the background the model is released, so the phone stays quick. */
     fun onAppHidden() {
+        appShown = false
         idleJob?.cancel()
         idleJob = viewModelScope.launch(Dispatchers.IO) {
             kotlinx.coroutines.delay(5 * 60_000L)
@@ -662,6 +721,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
     }
     /** App back: load the model again in the background, so it's ready before the next question. */
     fun onAppShown() {
+        appShown = true; resumes = 0; resumedAt = 0
         idleJob?.cancel()
         if (asleep) { asleep = false; modelPath?.let { if (File(it).exists()) loadModel(it) } }
     }
@@ -863,7 +923,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                 if (!llm.ready) { studyStatus = "Load an AI model first: Settings → AI model."; onReply?.invoke(studyStatus!!); return@launch }
                 studyStatus = "Reading the pages…"
                 val pages: List<Triple<Long, Int, String>> = if (r.topic != null) {
-                    db.search(Db.expand(r.topic), emb.embed(r.topic), category, 12, core = Db.terms(r.topic), only = chosenBooks.ifEmpty { null },
+                    db.search(Db.expand(r.topic), emb.embed(r.topic), shelves, 12, core = Db.terms(r.topic), only = chosenBooks.ifEmpty { null },
                         question = r.topic, rerank = rerankFor(r.topic))
                         .map { Triple(it.fileId, it.page, it.text) }
                 } else (r.from..r.to).map { p -> Triple(r.fileId, p, db.pageText(r.fileId, p)) }
@@ -964,6 +1024,13 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
         if (sources.isNotEmpty()) append("\n\nSources: " + sources.mapIndexed { i, h -> "[${i + 1}] ${h.book}, ${Formats.unit(h.kind)} ${h.page}" }.joinToString("; "))
     }
 
+    /** The whole chat as text: every question with its answer and sources. */
+    fun chatAsText(): String {
+        val l = msgs.toList()
+        return l.mapIndexedNotNull { i, m -> if (m.user || m.text.isBlank()) null else asText(l.getOrNull(i - 1)?.takeIf { it.user }?.text ?: "", m.text, m.sources) }
+            .joinToString("\n\n----------\n\n")
+    }
+
     fun exportSaved(uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             val md = "# AI-PDF notes\n\n" + saved.joinToString("\n\n---\n\n") { s ->
@@ -1043,6 +1110,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                 // Settings → Passages per answer; the total text stays about the same, so more passages are shorter
                 val n = if (safe || hot != null) 3 else if (lite) minOf(passages, 4) else passages
                 val picked = chosenBooks.ifEmpty { null }
+                val inShelves = shelves
                 val max = if (compare) 800 else if (lite) 700 else (5400 / n).coerceIn(450, 900)
                 // two-part questions ("treatment ... and its dose") are searched part by part, then merged
                 val parts = question.split(Regex("(?i)\\s+(?:and|&|as well as|plus)\\s+(?:its |their |the |what |how )?"), limit = 2)
@@ -1051,16 +1119,16 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                 // the passages for the AI, and the next best ones in reserve (used when one of them doesn't help)
                 val spare = if (compare) 0 else 4
                 val found = try {
-                    if (compare) db.search(sq, qv, category, 40, only = picked, question = rq, opts = SearchKit.Opts(focus = false)).distinctBy { it.fileId }.take(4)
+                    if (compare) db.search(sq, qv, inShelves, 40, only = picked, question = rq, opts = SearchKit.Opts(focus = false)).distinctBy { it.fileId }.take(4)
                     else if (split) {
                         val q2 = parts[1] + " " + parts[0]
-                        val a = db.search(Db.expand(parts[0]) + " " + aiWords, qv, category, n + spare / 2, core = Db.terms(parts[0]), only = picked,
+                        val a = db.search(Db.expand(parts[0]) + " " + aiWords, qv, inShelves, n + spare / 2, core = Db.terms(parts[0]), only = picked,
                             question = parts[0], rerank = rerankFor(parts[0]))
-                        val b = db.search(Db.expand(q2) + " " + aiWords, emb.embed(q2), category, n + spare / 2, core = Db.terms(q2), only = picked,
+                        val b = db.search(Db.expand(q2) + " " + aiWords, emb.embed(q2), inShelves, n + spare / 2, core = Db.terms(q2), only = picked,
                             question = parts[1], rerank = rerankFor(parts[1]))
                         (0 until n + spare).flatMap { listOfNotNull(a.getOrNull(it), b.getOrNull(it)) }.distinctBy { it.fileId to it.page }.take(n + spare)
                     }
-                    else db.search(sq, qv, category, n + spare, core = Db.terms(SearchKit.ageless(question)), only = picked, question = rq, rerank = rerankFor(rq))
+                    else db.search(sq, qv, inShelves, n + spare, core = Db.terms(SearchKit.ageless(question)), only = picked, question = rq, rerank = rerankFor(rq))
                 } catch (e: Exception) { reply.text = "Search error: ${e.message}"; return@launch }
                 var hits = found.take(n)
                 var reserve = found.drop(n)
@@ -1071,7 +1139,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                 // no AI model: the results are the answer, so look wider (up to 30 passages across books; filters narrow them later)
                 if (!llm.ready && !compare && hits.isNotEmpty()) {
                     reply.status = "Reading the pages…"
-                    val wide = runCatching { db.search(sq, qv, category, 30, core = Db.terms(SearchKit.ageless(question)), only = picked, question = rq,
+                    val wide = runCatching { db.search(sq, qv, inShelves, 30, core = Db.terms(SearchKit.ageless(question)), only = picked, question = rq,
                         rerank = rerankFor(rq), opts = SearchKit.Opts(focus = false)) }.getOrDefault(hits)
                     hits = withTables(wide.take(8)) + wide.drop(8)
                 }
@@ -1121,7 +1189,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                         val flow = AnswerFlow(
                             gen = { p, img, t, mx, on -> llm.generate(p, img, t, mx, on) },
                             score = rerankFor(rq)?.let { r -> { _: String, ps: List<String> -> r(ps) } },
-                            more = { s -> db.search(Db.expand(s), emb.embed(s), category, 3, core = Db.terms(s), only = picked, question = s).let(::withTables).map(::src) },
+                            more = { s -> db.search(Db.expand(s), emb.embed(s), inShelves, 3, core = Db.terms(s), only = picked, question = s).let(::withTables).map(::src) },
                         )
                         val used = flow.write(Ask(AnswerKit.followUp(question, prevCase), AnswerKit.followUp(typed, prevCase), prevQ, prevA,
                             if (hot != null && st != "careful") "quick" else st, freedom, compare, max, if (discuss && !safe && !lite) max * 2 else max, cap,
@@ -1134,10 +1202,10 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                 if (editionNote.isNotEmpty() && hits.isNotEmpty()) reply.text += "\n\n" + editionNote
                 // books that can't be searched yet: say so, so a thin answer isn't mistaken for "not in my books"
                 runCatching {
-                    val shelf = db.books().filter { if (picked != null) it.id in picked else category == null || it.category == category }
+                    val shelf = db.books().filter { if (picked != null) it.id in picked else inShelves.isEmpty() || it.category in inShelves }
                     val waiting = shelf.count { !it.done }; val failed = shelf.count { it.done && it.pages == -1 }
                     if (waiting + failed > 0) reply.text += "\n\n_⚠️ " + listOfNotNull(
-                        if (waiting > 0) "$waiting book${if (waiting > 1) "s are" else " is"} still being read" else null,
+                        if (waiting > 0) "$waiting book${if (waiting > 1) "s are" else " is"} " + (if (busy) "still being read (progress is at the top)" else "not read yet (tap Continue at the top)") else null,
                         if (failed > 0) "$failed couldn't be read" else null).joinToString(" and ") +
                         ", so this answer may be incomplete._"
                 }
@@ -1198,7 +1266,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                     l.forEach { h ->
                         done[h.fileId to h.page] = runCatching {
                             val pc = d.chars(h.page - 1)
-                            PdfTables.rebuild(h.text, (0 until pc.size).filter { pc.has(it) }.map { i -> PdfTables.Glyph(pc.text[i], pc.left(i), pc.top(i), pc.right(i), pc.bottom(i)) })
+                            PdfTables.forPassage(h.text, d.text(h.page - 1), (0 until pc.size).filter { pc.has(it) }.map { i -> PdfTables.Glyph(pc.text[i], pc.left(i), pc.top(i), pc.right(i), pc.bottom(i)) })
                         }.getOrNull()
                     }
                 }

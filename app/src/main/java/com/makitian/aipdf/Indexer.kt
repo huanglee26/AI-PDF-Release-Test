@@ -13,6 +13,8 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** Scans the library folder (and subfolders) and indexes new/changed books. */
@@ -25,7 +27,7 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
     class Entry(val uri: Uri, val name: String, val cat: String, val kind: String, val size: Long, val modified: Long)
 
     /** Fast folder scan: one query per folder (DocumentFile asks again for every file's size and date). */
-    fun scan(tree: Uri, progress: (String) -> Unit): List<Entry> {
+    private fun scanFolder(tree: Uri, progress: (String) -> Unit): List<Entry> {
         val found = ArrayList<Entry>()
         val cr = ctx.contentResolver
         val cols = arrayOf(
@@ -62,24 +64,68 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
         return found
     }
 
+    /** One book added on its own (Add files): loose, unless you or its subject put it in a folder. */
+    private fun scanFile(uri: Uri): List<Entry> {
+        val f = DocumentFile.fromSingleUri(ctx, uri) ?: return emptyList()
+        val name = f.name ?: return emptyList()
+        return Formats.kindOf(name)?.let { k -> listOf(Entry(uri, name, SubjectKit.LOOSE, k, f.length(), f.lastModified())) } ?: emptyList()
+    }
+
+    /** [entries]: the books in all your places, each once. [closed]: places that can't be opened now (card taken out, access removed). */
+    class Scan(val entries: List<Entry>, val closed: List<Uri>) {
+        /** A book from a place that can't be opened is kept: it isn't gone. */
+        fun keeps(uri: String) = closed.any { uri == it.toString() || uri.startsWith("$it/document/") }
+        val note get() = if (closed.isEmpty()) "" else ". Couldn't open " + closed.joinToString(", ") { placeName(it.toString()) } + " (its books are kept)"
+    }
+
+    /** The books in every place: folders with their subfolders, and single files. A book in two overlapping folders counts once. */
+    fun scan(places: List<Uri>, progress: (String) -> Unit): Scan {
+        val seen = HashSet<String>(); val closed = ArrayList<Uri>()
+        val entries = places.flatMap { p ->
+            val folder = DocumentsContract.isTreeUri(p)
+            val open = runCatching { (if (folder) DocumentFile.fromTreeUri(ctx, p) else DocumentFile.fromSingleUri(ctx, p))?.exists() == true }.getOrDefault(false)
+            val list = if (open) runCatching { if (folder) scanFolder(p, progress) else scanFile(p) }.getOrNull() else null
+            if (list == null) closed += p
+            list.orEmpty().filter { e -> seen.add(e.uri.authority + "/" + runCatching { DocumentsContract.getDocumentId(e.uri) }.getOrDefault(e.uri.toString())) }
+        }
+        return Scan(entries, closed)
+    }
+
+    /** Works out the subject of books that have been read but not sorted yet (from the text already kept; nothing is read again). */
+    private fun sortNew(progress: ((String) -> Unit)? = null) {
+        val cut = db.needMending()
+        cut.forEachIndexed { i, id -> checkStop(); progress?.invoke("Repairing words split by the PDF: book ${i + 1} of ${cut.size}"); db.mend(id) }
+        val todo = db.needSubject()
+        todo.forEachIndexed { i, (id, name) ->
+            checkStop(); progress?.invoke("Sorting your books by subject: ${i + 1} of ${todo.size}")
+            db.setSubject(id, runCatching { SubjectKit.guess(name, db.sample(id)) }.getOrDefault(""))
+        }
+    }
+
     /**
      * True when nothing needs reading: the folder holds exactly the books already read, unchanged, and every passage
      * can already be searched by meaning. Checked when the app opens, so it doesn't start the reader for nothing.
      */
-    fun upToDate(tree: Uri): Boolean = runCatching {
-        val found = scan(tree) {}
-        val known = db.fileStates()
+    fun upToDate(places: List<Uri>): Boolean = runCatching {
+        val all = scan(places) {}; val found = all.entries
+        val known = db.fileStates().filterKeys { !all.keeps(it) }
         found.size == known.size && found.all { e -> known[e.uri.toString()]?.let { (mod, size, done) -> done && mod == e.modified && size == e.size } == true } &&
-            db.countMissingVecs() == 0 && db.needLabels().isEmpty() && db.needOffset().isEmpty()
+            db.countMissingVecs() == 0 && db.needLabels().isEmpty() && db.needOffset().isEmpty() && db.needSubject().isEmpty() && db.needMending().isEmpty()
     }.getOrDefault(false)
 
-    suspend fun sync(tree: Uri, progress: (String) -> Unit) = withContext(Lib.background) {
+    /** Reads new and changed books from all your [places]. Returns what to show at the end. */
+    suspend fun sync(places: List<Uri>, progress: (String) -> Unit): String = one.withLock { read(places, progress) }
+    /** One reading at a time: a new one waits until the one that was told to stop has finished its pages. */
+    private val one = Mutex()
+    private suspend fun read(places: List<Uri>, progress: (String) -> Unit): String = withContext(Lib.background) {
         stop = false
-        val found = scan(tree, progress)
-        val removed = db.removeMissing(found.map { it.uri.toString() }.toSet())
+        val all = scan(places, progress); val found = all.entries
+        val removed = db.removeMissing(found.map { it.uri.toString() }.toSet() + db.fileStates().keys.filter { all.keeps(it) })
         db.dedupe()
         // once: learn abbreviations and index entries from books read before (from the text already kept)
         runCatching { progress("Learning abbreviations from your books…"); db.learnAll { stop } }
+        // books read by an earlier version get their subject now
+        sortNew(progress)
         // small books first, so new books are ready quickly instead of waiting behind a 4,000-page textbook
         val queue = found.sortedBy { it.size }
         queue.forEachIndexed { i, e ->
@@ -104,6 +150,7 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
                 progress("Couldn't read $name: $why"); db.markFailed(id, why)
             }
             CrashLog.clearAttempts(key); CrashLog.crumb(null)
+            sortNew()
             // this book is searchable by meaning right away, not only after the whole library is read
             runCatching { embedMissing(progress) }
         }
@@ -122,6 +169,8 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
         db.needOffset().forEach { runCatching { db.computeOffset(it) } }
         // give back space after books were removed
         if (removed > 0) runCatching { progress("Tidying the search index…"); db.compact() }
+        sortNew()
+        "Library up to date" + all.note
     }
 
     /** Prepares search by meaning for passages that don't have it yet. */
@@ -464,6 +513,7 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
     private fun headingKind(raw: String): Int {
         val l = raw.trim()
         if (l.length !in 4..70 || l.endsWith(".") || l.endsWith(",") || l.endsWith(":") || l.endsWith(";")) return 0
+        if (BookText.isReference(l)) return 0
         val words = l.split(Regex("\\s+"))
         if (words.size > 9) return 0
         val letters = l.filter { it.isLetter() }
@@ -481,7 +531,7 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
     /** Fixes text broken by PDF line ends: re-joins split words and sentences. */
     private fun clean(raw: String) = raw
         .replace(Regex("(\\p{L})-\\n(\\p{Ll})"), "$1$2")
-        .replace(Regex("([^.!?:;\\n])\\n(?=\\p{Ll})"), "$1 ")
+        .replace(Regex("([^.!?:;|\\n])\\n(?=\\p{Ll})"), "$1 ")
 
     /**
      * Splits a page into ~1000-character passages, cut at sentence/line ends.
@@ -494,6 +544,8 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
         while (s < t.length) {
             var e = minOf(t.length, s + 1000)
             if (e < t.length) { val cut = t.lastIndexOfAny(charArrayOf('.', '\n'), e); if (cut > s + 500) e = cut + 1 }
+            // a table row stays whole: cut before it
+            if (e < t.length) { val row = t.lastIndexOf('\n', e - 1) + 1; if (row > s + 200 && t.startsWith("| ", row) && t[e - 1] != '\n') e = row }
             val piece = t.substring(s, e).trim()
             if (piece.length >= 30) out += piece
             if (e >= t.length) break
@@ -505,6 +557,10 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
     }
 
     companion object {
+        /** The saved list of places (one per line) as addresses. */
+        fun places(s: String): List<Uri> = s.lines().filter { it.isNotBlank() }.map(Uri::parse)
+        /** "primary:Documents/Books" → "Documents/Books". */
+        fun placeName(uri: String): String = Uri.decode(uri).substringAfterLast(':').trim('/').ifEmpty { "Phone storage" }
         const val PAGE_MARK = "\n\u0000PG\u0000\n"
         private val JUNK = Regex("(?i)pdfcoffee|z-?library|\\bz-lib\\b|libgen|ebook3000|dokumen\\.pub|epdf\\.pub|vdoc\\.pub|ebooksclub|" +
             "downloaded from|on telegram|telegram\\b|this page intentionally left blank|www\\.[a-z0-9-]+\\.[a-z]{2,}|https?://")

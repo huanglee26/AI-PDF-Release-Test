@@ -11,9 +11,9 @@ import org.json.JSONObject
 import kotlin.math.ln
 import kotlin.math.roundToInt
 
-/** [name]: the title shown (your own name for the book if you renamed it); [file]: the file's own name. */
+/** [name]: the title shown (your own name for the book if you renamed it); [file]: the file's own name; [category]: the folder shown; [shelf]: the folder you chose for it. */
 data class Book(val id: Long, val uri: String, val name: String, val category: String, val pages: Int, val done: Boolean, val kind: String, val progress: Int = 0, val error: String? = null, val poffset: Int = 0,
-                val file: String = name)
+                val file: String = name, val shelf: String? = null)
 data class Hit(val fileId: Long, val book: String, val uri: String, val page: Int, val text: String, val kind: String, val printed: Int = 0)
 data class ChatInfo(val id: Long, val title: String, val updated: Long)
 data class StoredMsg(val user: Boolean, val text: String, val sources: List<Hit>, val terms: List<String>, val compare: Boolean, val figure: Int = -1)
@@ -23,13 +23,13 @@ data class Chapter(val id: Long, val fileId: Long, val page: Int, val title: Str
 data class SavedItem(val id: Long, val question: String, val answer: String, val sources: List<Hit>, val created: Long, val figure: Int = -1)
 
 /** Library index: one row per PDF, a full-text (FTS4) table of page chunks, and meaning vectors per chunk. */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 15), NoteStore {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 16), NoteStore {
     // the background reader writes from its own process while the app reads
     init { setWriteAheadLoggingEnabled(true) }
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE files(id INTEGER PRIMARY KEY, uri TEXT UNIQUE, name TEXT, category TEXT, modified INTEGER, size INTEGER, pages INTEGER DEFAULT 0, done INTEGER DEFAULT 0)")
         db.execSQL("CREATE VIRTUAL TABLE chunks USING fts4(text, file_id, page, notindexed=file_id, notindexed=page, tokenize=porter)")
-        onUpgrade(db, 1, 15)
+        onUpgrade(db, 1, 16)
     }
     override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) {
         if (o < 2) db.execSQL("CREATE TABLE IF NOT EXISTS vecs(id INTEGER PRIMARY KEY, file_id INTEGER, v BLOB)")
@@ -97,6 +97,13 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 15), NoteStor
             db.execSQL("CREATE TABLE IF NOT EXISTS bookindex(file_id INTEGER, term TEXT, pages TEXT)")
             db.execSQL("CREATE INDEX IF NOT EXISTS bookindex_term ON bookindex(term)")
         }
+        if (o < 16) {
+            // the subject worked out from the text (NULL: not looked at yet, '': not clear), and the folder you chose yourself
+            db.execSQL("ALTER TABLE files ADD COLUMN subject TEXT")
+            db.execSQL("ALTER TABLE files ADD COLUMN shelf TEXT")
+            // 1 = words cut at line ends have been joined
+            db.execSQL("ALTER TABLE files ADD COLUMN mended INTEGER DEFAULT 0")
+        }
     }
 
     // ---------- Notebooks ----------
@@ -157,9 +164,46 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 15), NoteStor
     }
     fun deleteItem(id: Long) = writableDatabase.delete("study", "id=?", arrayOf(id.toString()))
 
+    /** Settings → Sort books by subject: "off", "loose" (only books not in a subfolder) or "all". */
+    @Volatile var sortMode = "loose"
+    /** The folder you chose for a book; null goes back to its own folder or subject. */
+    fun setShelf(id: Long, folder: String?) = writableDatabase.execSQL("UPDATE files SET shelf=? WHERE id=?", arrayOf<Any?>(folder, id))
+    fun needMending(): List<Long> = readableDatabase.rawQuery("SELECT id FROM files WHERE done=1 AND pages>0 AND kind='pdf' AND mended=0", null).use { c ->
+        buildList { while (c.moveToNext()) add(c.getLong(0)) }
+    }
+    /** Joins words cut at line ends ("can-cer") and removes unreadable dotted lines in a book already read, so a search finds them. Nothing is read again. */
+    fun mend(id: Long) {
+        fun each(f: (Long, String) -> Unit) = readableDatabase.rawQuery("SELECT rowid, text FROM chunks WHERE file_id=CAST(? AS INTEGER)", arrayOf(id.toString())).use { c ->
+            while (c.moveToNext()) f(c.getLong(0), c.getString(1) ?: "")
+        }
+        val w = writableDatabase
+        runCatching {
+            val words = BookText.Words(); each { _, t -> words.add(t) }
+            val fixed = ArrayList<Pair<Long, String>>()
+            each { row, t -> val n = words.mend(BookText.dots(t)); if (n != t) fixed += row to n }
+            fixed.chunked(200).forEach { part ->
+                w.beginTransaction()
+                try { part.forEach { (row, t) -> w.execSQL("UPDATE chunks SET text=? WHERE rowid=?", arrayOf<Any>(t, row)) }; w.setTransactionSuccessful() } finally { w.endTransaction() }
+            }
+        }
+        w.execSQL("UPDATE files SET mended=1 WHERE id=?", arrayOf<Any>(id))
+        forgetSearches()
+    }
+    fun needSubject(): List<Pair<Long, String>> = readableDatabase.rawQuery("SELECT id, name FROM files WHERE done=1 AND subject IS NULL", null).use { c ->
+        buildList { while (c.moveToNext()) add(c.getLong(0) to (c.getString(1) ?: "")) }
+    }
+    fun setSubject(id: Long, subject: String) = writableDatabase.execSQL("UPDATE files SET subject=? WHERE id=?", arrayOf<Any>(subject, id))
+    /** About 150 passages from all through a book, with their section titles (for working out its subject). */
+    fun sample(id: Long): List<String> {
+        val step = ((chunkCount(id) + 149) / 150).coerceAtLeast(1)
+        return readableDatabase.rawQuery("SELECT text FROM chunks WHERE file_id=CAST(? AS INTEGER) AND rowid % $step = 0 LIMIT 160", arrayOf(id.toString())).use { c ->
+            buildList { while (c.moveToNext()) add(c.getString(0) ?: "") }
+        }
+    }
+
     fun books(): List<Book> =
-        readableDatabase.rawQuery("SELECT id,uri,COALESCE(NULLIF(title,''),name) AS shown,category,pages,done,kind,progress,error,poffset,name FROM files ORDER BY shown COLLATE NOCASE", null).use { c ->
-            buildList { while (c.moveToNext()) add(Book(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getInt(4), c.getInt(5) == 1, c.getString(6) ?: "pdf", c.getInt(7), c.getString(8), c.getInt(9), c.getString(10) ?: "")) }
+        readableDatabase.rawQuery("SELECT id,uri,COALESCE(NULLIF(title,''),name) AS shown,category,pages,done,kind,progress,error,poffset,name,subject,shelf FROM files ORDER BY shown COLLATE NOCASE", null).use { c ->
+            buildList { while (c.moveToNext()) add(Book(c.getLong(0), c.getString(1), c.getString(2), SubjectKit.shownIn(c.getString(3) ?: SubjectKit.LOOSE, c.getString(11), c.getString(12), sortMode), c.getInt(4), c.getInt(5) == 1, c.getString(6) ?: "pdf", c.getInt(7), c.getString(8), c.getInt(9), c.getString(10) ?: "", c.getString(12))) }
         }
 
     /** Your own name for a book; blank goes back to the file's name. */
@@ -185,7 +229,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 15), NoteStor
                 if (same && c.getInt(3) == 1) return null
                 if (same && kind == "pdf" && c.getInt(4) > 0) return id to c.getInt(4) + 1
                 clearChunks(id)
-                db.execSQL("UPDATE files SET modified=?,size=?,done=0,pages=0,progress=0 WHERE id=?", arrayOf<Any>(modified, size, id))
+                db.execSQL("UPDATE files SET modified=?,size=?,done=0,pages=0,progress=0,subject=NULL,mended=0 WHERE id=?", arrayOf<Any>(modified, size, id))
                 return id to 1
             }
         }
@@ -536,12 +580,11 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 15), NoteStor
     private fun vecRank(qv: FloatArray, allowed: Set<Long>?, k: Int): List<Long> = vecs()?.top(qv, k, allowed) ?: emptyList()
 
     // ---------- keyword ranking (BM25 from FTS4 matchinfo) ----------
-    private fun bm25Rank(terms: List<String>, category: String?, k: Int, only: Set<Long>? = null): List<Long> {
+    private fun bm25Rank(terms: List<String>, k: Int, only: Set<Long>? = null): List<Long> {
         if (terms.isEmpty()) return emptyList()
         val sql = "SELECT rowid, matchinfo(chunks,'pcnalx') FROM chunks WHERE chunks MATCH ?" +
-            (if (only != null) " AND file_id IN (${only.joinToString(",")})"
-             else if (category != null) " AND file_id IN (SELECT id FROM files WHERE category=?)" else "")
-        val args = listOfNotNull(terms.joinToString(" OR "), if (only != null) null else category).toTypedArray()
+            (if (only != null) " AND file_id IN (${only.joinToString(",").ifEmpty { "-1" }})" else "")
+        val args = arrayOf(terms.joinToString(" OR "))
         val out = ArrayList<Pair<Long, Double>>()
         readableDatabase.rawQuery(sql, args).use { c ->
             while (c.moveToNext()) {
@@ -575,16 +618,16 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 15), NoteStor
      * The passages that best answer a question: word search and search by meaning find candidates, then [SearchKit]
      * weighs section titles, the kind of question and index-like pages, and [rerank] (if given) takes a sharper look.
      */
-    fun search(q: String, qv: FloatArray?, category: String?, limit: Int = 5, core: List<String> = emptyList(), only: Set<Long>? = null,
+    fun search(q: String, qv: FloatArray?, shelves: Set<String>?, limit: Int = 5, core: List<String> = emptyList(), only: Set<Long>? = null,
                question: String = "", rerank: ((List<String>) -> FloatArray?)? = null, opts: SearchKit.Opts = SearchKit.Opts()): List<Hit> {
-        val key = listOf(q, qv?.size, category, limit, core, only?.sorted(), question, rerank != null, opts).toString()
-        synchronized(recent) { recent[key] }?.let { return it }
         val books = books().associateBy { it.id }
-        // chosen books (filter → Choose books) win over the shelf
-        val allowed = only ?: category?.let { c -> books.values.filter { it.category == c }.map { it.id }.toSet() }
+        // chosen books (filter → Choose books) win over the ticked folders
+        val allowed = only ?: shelves?.ifEmpty { null }?.let { f -> books.values.filter { it.category in f }.map { it.id }.toSet() }
+        val key = listOf(q, qv?.size, allowed?.sorted(), limit, core, question, rerank != null, opts).toString()
+        synchronized(recent) { recent[key] }?.let { return it }
         val score = HashMap<Long, Double>()
         val kw = HashMap<Long, Double>()
-        bm25Rank(terms(q), category, 80, only).forEachIndexed { r, id -> (1.0 / (60 + r)).let { score[id] = (score[id] ?: 0.0) + it; kw[id] = it } }
+        bm25Rank(terms(q), 80, allowed).forEachIndexed { r, id -> (1.0 / (60 + r)).let { score[id] = (score[id] ?: 0.0) + it; kw[id] = it } }
         if (qv != null) vecRank(qv, allowed, 60).forEachIndexed { r, id -> score[id] = (score[id] ?: 0.0) + 1.0 / (60 + r) }
         // the pages a book's own index lists for these words
         val indexed = indexPages(core.ifEmpty { terms(q) }, allowed)
@@ -903,6 +946,9 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 15), NoteStor
             val b = b0.replace(LABEL, "").trim()
             if (b.isEmpty()) return a.trim()
             for (k in minOf(320, b.length, a.length) downTo 15) if (a.endsWith(b.substring(0, k))) return (a + b.substring(k)).trim()
+            // a very short shared line ("Introduction") counts only when it is a whole line or sentence
+            for (k in minOf(14, b.length, a.length) downTo 4) if (a.endsWith(b.substring(0, k)) && (k == b.length || b[k].isWhitespace()) &&
+                a.substring(0, a.length - k).trimEnd(' ').lastOrNull().let { it == null || it == '\n' || it == '.' }) return (a + b.substring(k)).trim()
             return (a.trimEnd() + " " + b).trim()
         }
 
@@ -920,13 +966,14 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 15), NoteStor
         }
 
         /** Drops a label part that only repeats the one before it ("Chapter 765 – Bites › 765 - Bites" → "Chapter 765 – Bites"). */
+        private val NO_NAME = setOf("cover", "front cover", "back cover", "title page", "half title", "copyright", "copyright page")
         fun labelParts(label: String): String {
             fun key(p: String) = p.lowercase().replace(Regex("^\\s*(chapter|chap\\.?|section|part)\\b"), "")
                 .replace(Regex("[^a-z0-9]+"), " ").trim()
             val out = ArrayList<String>()
             for (p in label.split(" › ")) {
                 val k = key(p)
-                if (k.isEmpty() || out.any { key(it) == k }) continue
+                if (k.isEmpty() || k in NO_NAME || out.any { key(it) == k }) continue
                 out += p.trim()
             }
             return out.joinToString(" › ")

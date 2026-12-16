@@ -108,6 +108,30 @@ fun selfTest(args: List<String>) {
         check("words alone don't find it", st.search("heart attack", null, 3).none { it.text.contains("Myocardial infarction") })
     }
     check("subfolder becomes a category", lib.any { it.category == "Science" }, lib.map { it.category }.distinct())
+    // the filter: one folder, or several (with the books' own folders first)
+    run {
+        s.changeSortMode("off")
+        val st = Store(File(APP_DIR, "library.db")).also { it.sortMode = "off" }
+        fun inFolders(vararg f: String) = st.search("chlorophyll lava", f.toSet(), 10, opts = SearchKit.Opts(focus = false)).map { h -> s.books.first { it.id == h.fileId }.category }.toSet()
+        check("search in one folder", inFolders("Science") == setOf("Science"), inFolders("Science"))
+        check("search in two folders", inFolders("Science", "General") == setOf("Science", "General"), inFolders("Science", "General"))
+        s.toggleShelf("Science"); s.toggleShelf("General"); check("two folders ticked", s.shelves == setOf("Science", "General"), s.shelves)
+        s.toggleShelf("General"); check("one folder unticked", s.shelves == setOf("Science"), s.shelves)
+        s.allBooks(); check("all books again", s.shelves.isEmpty())
+        // sorted by subject
+        s.changeSortMode("all")
+        val bio = { s.books.first { it.kind == "pdf" } }
+        check("book sorted by subject", bio().category == "Science/Biology", bio().category)
+        s.renameBook(bio(), bio().name, "My shelf/Plants"); check("my own folder for a book", bio().category == "My shelf/Plants", bio().category)
+        s.renameBook(bio(), bio().name, ""); check("back to automatic", bio().category == "Science/Biology", bio().category)
+        s.changeSortMode("loose"); check("a book in a subfolder keeps it", bio().category == "Science", bio().category)
+        // a second place for books, then taken out again
+        val more = File(work, "more").apply { mkdirs() }
+        File(more, "Contracts.txt").writeText("Law of contracts\n\nA contract is a meeting of minds between two persons. The court may award damages to the plaintiff when the defendant breaches it.\n")
+        s.addFolder(more.path); check("second folder read", waitFor("second folder", 120) { !s.busy && s.books.size == lib.size + 1 && s.books.all { it.done } }, s.books.map { it.name })
+        s.removeFolder(s.folders.last()); check("second folder removed, the rest kept", waitFor("remove folder", 120) { !s.busy && s.books.map { it.id }.toSet() == lib.map { it.id }.toSet() }, s.books.map { it.name })
+        check("its files are still there", File(more, "Contracts.txt").exists())
+    }
     val pdf = lib.firstOrNull { it.kind == "pdf" }
     check("PDF has 2 pages", pdf?.pages == 2, pdf?.pages)
     pdf?.let { b ->

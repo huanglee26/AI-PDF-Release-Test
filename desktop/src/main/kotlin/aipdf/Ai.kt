@@ -188,7 +188,7 @@ fun withTables(hs: List<Hit>): List<Hit> {
     val done = HashMap<Pair<Long, Int>, String?>()
     hs.filter { it.kind == "pdf" }.groupBy { it.fileId }.forEach { (_, l) ->
         runCatching {
-            Formats.openPdf(File(l[0].path)).use { doc -> l.forEach { h -> done[h.fileId to h.page] = runCatching { PdfTables.rebuild(h.text, Formats.glyphs(doc, h.page)) }.getOrNull() } }
+            Formats.openPdf(File(l[0].path)).use { doc -> l.forEach { h -> done[h.fileId to h.page] = runCatching { PdfTables.forPassage(h.text, Formats.plainPage(doc, h.page), Formats.glyphs(doc, h.page)) }.getOrNull() } }
         }
     }
     return hs.map { h -> done[h.fileId to h.page]?.let { h.copy(text = it) } ?: h }

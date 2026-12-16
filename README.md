@@ -1,6 +1,6 @@
 # AI-PDF
 
-**An offline AI reader for your own books and documents.** Put your books in one folder (textbooks, guidelines, manuals, notes), then ask questions in plain English. Answers come only from your own files and show the page they came from. Everything runs on your own phone or PC, so no internet is needed after setup.
+**An offline AI reader for your own books and documents.** Add your books from any folders (textbooks, guidelines, manuals, notes), then ask questions in plain English. Answers come only from your own files and show the page they came from. Everything runs on your own phone or PC, so no internet is needed after setup.
 
 **Reads:** PDF (including scanned PDFs), EPUB, Word (.docx) and TXT
 **Runs on:** Android phones and tablets, Windows PCs (including office laptops without a graphics card)
@@ -60,14 +60,15 @@ The app always works for **searching** your books. The **AI answers** need a mod
 2. Open the downloaded file. If your phone asks to *allow apps from this source*, tap **Settings**, turn it on, then go back and tap **Install**.
 3. Tap **Open**.
 
-**2. Put your books in one folder**
-- Use your phone's **Files** app to make a folder, for example `Books`, and move your PDF, EPUB, Word or TXT files into it.
-- Folders inside it become shelves, for example `Books/Medicine` and `Books/Law`.
+**2. Know where your books are**
+- Your PDF, EPUB, Word or TXT files can stay where they are, in one folder or several.
 
-**3. Show the app your folder**
+**3. Add them to the app**
 1. In AI-PDF, tap the **☰ menu** (three lines, top left).
-2. Tap **Choose folder**, open your `Books` folder, and tap **Use this folder**, then **Allow**.
-3. The app starts reading your books. Big books can take a while. You can keep using your phone, and the progress shows in your notifications.
+2. Tap **Add folder**, open a folder with books, and tap **Use this folder**, then **Allow**. Repeat for each place.
+3. For single books, or books in **Download** (Android doesn't let apps open that whole folder), tap **Add files** and pick them.
+4. The app sorts books by subject, for example *Medicine › Pediatrics*. Your files are never moved. To change a book's folder, press and hold it in the **Library**. **Settings → Sort books by subject** changes how this works.
+5. The app starts reading your books. Big books can take a while. You can keep using your phone, and the progress shows in your notifications.
 
 **4. Download the AI (once)**
 1. In the **☰ menu**, tap **Settings** (at the bottom).
@@ -83,7 +84,7 @@ The app always works for **searching** your books. The **AI answers** need a mod
 
 **Helpful options**
 - **Answer style** (button above the question box): *Quick*, *Detailed*, *Study notes* or *Explain simply*.
-- **Which books** (button at the top of the Ask screen): *All books*, one shelf, or **Choose books…** to search only the books you pick.
+- **Which books** (button at the top of the Ask screen): *All books*, the folders you tick (one or more), or **Choose books…** to search only the books you pick.
 - **Saved** tab: tap the bookmark under an answer to keep it.
 
 ### Reading a book
@@ -143,9 +144,9 @@ Open a book from the **Library** tab. At the top there's a **Read | Edit** switc
    If Windows shows *"Windows protected your PC"*, click **More info**, then **Run anyway**. This appears because the app is new and not from the Microsoft Store.
 4. Tip: right-click **AI-PDF.exe** and choose **Send to → Desktop (create shortcut)** so it's easy to find next time.
 
-**2. Choose your book folder**
+**2. Add your book folders**
 1. Click **Settings** (the gear on the left).
-2. Click **Choose folder** and pick the folder with your books. You can also paste the folder's location into the box and click **Use**.
+2. Click **Add folder** and pick a folder with your books. You can also paste the folder's location into the box and click **Add**. Repeat for each place.
 3. Wait while it reads your books. **Stop** pauses reading, and **Sync** continues later.
 
 **3. Download the AI (once)**

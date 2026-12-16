@@ -60,13 +60,14 @@ object Covers {
 fun LibraryScreen(vm: MainVM, modifier: Modifier, open: (Book) -> Unit) {
     var q by remember { mutableStateOf("") }
     var renaming by remember { mutableStateOf<Book?>(null) }
-    val list = vm.books.filter { (vm.category == null || it.category == vm.category) && (it.name.contains(q, true) || it.file.contains(q, true)) }
+    val shelves = vm.shelves
+    val list = vm.books.filter { (shelves.isEmpty() || it.category in shelves) && (it.name.contains(q, true) || it.file.contains(q, true)) }
     Column(modifier.fillMaxSize()) {
         OutlinedTextField(q, { q = it }, Modifier.fillMaxWidth().padding(12.dp, 8.dp), placeholder = { Text("Find a book") },
             leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true, shape = RoundedCornerShape(24.dp))
         ExportCard(vm)
         if (vm.books.isEmpty())
-            Text("No books yet. Open the menu ☰ and choose your book folder.", Modifier.padding(24.dp),
+            Text("No books yet. Open the menu ☰ and tap Add folder or Add files.", Modifier.padding(24.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         LazyVerticalGrid(GridCells.Adaptive(108.dp), contentPadding = PaddingValues(12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -80,9 +81,10 @@ fun LibraryScreen(vm: MainVM, modifier: Modifier, open: (Book) -> Unit) {
 @Composable
 fun RenameBookDialog(vm: MainVM, b: Book, onDismiss: () -> Unit) {
     var name by remember { mutableStateOf(b.name) }
+    var folder by remember { mutableStateOf(b.category) }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    AlertDialog(onDismissRequest = onDismiss, title = { Text("Rename book") },
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("Name and folder") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Name in AI-PDF") }, maxLines = 3)
@@ -91,9 +93,11 @@ fun RenameBookDialog(vm: MainVM, b: Book, onDismiss: () -> Unit) {
                 Text("File: ${b.file}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 Text("Only the name shown in the app changes; the file isn't renamed. Clear the box to use the file name again.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedTextField(folder, { folder = it }, Modifier.fillMaxWidth(), label = { Text("Folder in AI-PDF") }, singleLine = true,
+                    supportingText = { Text("Use / for a subfolder, like Medicine/Pediatrics. The file isn't moved. Clear the box to sort it automatically.") })
             }
         },
-        confirmButton = { TextButton({ vm.renameBook(b, name); onDismiss() }) { Text("Save") } },
+        confirmButton = { TextButton({ vm.renameBook(b, name, folder); onDismiss() }) { Text("Save") } },
         dismissButton = { TextButton(onDismiss) { Text("Cancel") } })
 }
 

@@ -16,13 +16,16 @@ import androidx.compose.ui.unit.dp
 
 /** Step-by-step guide in plain words, for people who don't use apps much. */
 private val GUIDE = listOf(
-    "Put your books in one folder" to listOf(
-        "Open your phone's Files app and make a folder, for example \"Books\".",
-        "Move your PDF, EPUB, Word or TXT files into it. Folders inside it become shelves, like \"Books/Medicine\"."),
-    "Show the app your folder" to listOf(
-        "Tap the ☰ menu (three lines, top left).",
-        "Tap Choose folder, open your Books folder, tap Use this folder, then Allow.",
-        "The app reads your books. Big books take a while; you can keep using your phone."),
+    "Add your books" to listOf(
+        "Your PDF, EPUB, Word or TXT files can stay where they are, in one place or several.",
+        "Tap the ☰ menu (three lines, top left), then Add folder. Open a folder with books, tap Use this folder, then Allow. Repeat for each place.",
+        "For single books, or books in Download (Android doesn't let apps open that whole folder), tap Add files and pick them.",
+        "The app reads your books. Big books take a while; you can keep using your phone.",
+        "A bar at the top of Ask and Library shows the progress, or why reading is paused. If it stopped, tap Continue."),
+    "Books sorted by subject" to listOf(
+        "After reading a book, the app works out its subject and shows it in a folder, like Medicine/Pediatrics. Files are never moved.",
+        "Books already in a subfolder keep that folder. Settings → Sort books by subject can sort all books, or turn it off.",
+        "Wrong folder, or \"General\" because the subject wasn't clear? Press and hold the book in the Library and type the folder you want."),
     "Download the AI (once)" to listOf(
         "In the ☰ menu, tap Settings at the bottom.",
         "Under AI model, tap Download next to Gemma 4 E2B (or E4B on a newer phone). Use Wi-Fi.",
@@ -33,7 +36,7 @@ private val GUIDE = listOf(
         "Numbers like [1] are sources. Tap Sources under the answer, then a source, to open that exact page."),
     "Choose how it answers" to listOf(
         "The button above the question box picks the style: Quick, Detailed, Study notes or Explain simply.",
-        "The button at the top picks which books to search: all, one shelf, or Choose books…"),
+        "The button at the top picks which books to search: all, the folders you tick (one or more), or Choose books…"),
     "Read a book" to listOf(
         "Open a book from the Library tab. The Read | Edit switch is at the top.",
         "Read: press and hold a word to select it, drag the round handles, then Copy, Highlight, Note, Ask AI or Find.",

@@ -6,7 +6,7 @@ import java.sql.DriverManager
 
 /** [name]: the title shown (your own name for the book if you renamed it); [file]: the file's own name. */
 data class Book(val id: Long, val path: String, val name: String, val category: String, val pages: Int, val done: Boolean, val kind: String, val poffset: Int = 0,
-                val file: String = name)
+                val file: String = name, val shelf: String? = null)
 data class Hit(val fileId: Long, val book: String, val path: String, val page: Int, val text: String, val kind: String, val printed: Int = 0)
 
 /** Library index in SQLite: one row per book + a full-text (FTS5, BM25-ranked) table of page chunks. */
@@ -20,6 +20,11 @@ class Store(dbFile: File) : NoteStore {
             runCatching { s.executeUpdate("ALTER TABLE files ADD COLUMN poffset INTEGER") }
             // your own name for a book (the file keeps its name)
             runCatching { s.executeUpdate("ALTER TABLE files ADD COLUMN title TEXT") }
+            // the subject worked out from the text (NULL: not looked at yet, '': not clear), and the folder you chose yourself
+            runCatching { s.executeUpdate("ALTER TABLE files ADD COLUMN subject TEXT") }
+            runCatching { s.executeUpdate("ALTER TABLE files ADD COLUMN shelf TEXT") }
+            // 1 = words cut at line ends have been joined
+            runCatching { s.executeUpdate("ALTER TABLE files ADD COLUMN mended INTEGER DEFAULT 0") }
             // learned while reading: abbreviations spelled out in the books, and the books' own index entries
             s.executeUpdate("CREATE TABLE IF NOT EXISTS abbrevs(abbr TEXT, full TEXT, n INTEGER DEFAULT 0, PRIMARY KEY(abbr, full))")
             s.executeUpdate("CREATE TABLE IF NOT EXISTS bookindex(file_id INTEGER, term TEXT, pages TEXT)")
@@ -36,9 +41,43 @@ class Store(dbFile: File) : NoteStore {
         }
     }
 
+    /** Settings → Sort books by subject: "off", "loose" (only books not in a subfolder) or "all". */
+    @Volatile var sortMode = "loose"
+    /** The folder you chose for a book; null goes back to its own folder or subject. */
+    @Synchronized fun setShelf(id: Long, folder: String?) = c.prepareStatement("UPDATE files SET shelf=? WHERE id=?").use { p -> p.setString(1, folder); p.setLong(2, id); p.executeUpdate() }
+    @Synchronized fun needMending(): List<Long> = c.prepareStatement("SELECT id FROM files WHERE done=1 AND pages>0 AND kind='pdf' AND mended=0").use { p ->
+        p.executeQuery().use { r -> buildList { while (r.next()) add(r.getLong(1)) } }
+    }
+    /** Joins words cut at line ends ("can-cer") and removes unreadable dotted lines in a book already read, so a search finds them. Nothing is read again. */
+    @Synchronized fun mend(id: Long) {
+        fun each(f: (Long, String) -> Unit) = c.prepareStatement("SELECT rowid, text FROM chunks WHERE file_id=?").use { p ->
+            p.setLong(1, id); p.executeQuery().use { r -> while (r.next()) f(r.getLong(1), r.getString(2) ?: "") }
+        }
+        runCatching {
+            val words = BookText.Words(); each { _, t -> words.add(t) }
+            val fixed = ArrayList<Pair<Long, String>>()
+            each { row, t -> val n = words.mend(BookText.dots(t)); if (n != t) fixed += row to n }
+            c.autoCommit = false
+            try { fixed.forEach { (row, t) -> exec("UPDATE chunks SET text=? WHERE rowid=?", t, row) }; c.commit() } catch (e: Exception) { c.rollback(); throw e } finally { c.autoCommit = true }
+        }
+        exec("UPDATE files SET mended=1 WHERE id=?", id); recent.clear()
+    }
+    @Synchronized fun needSubject(): List<Pair<Long, String>> = c.prepareStatement("SELECT id, name FROM files WHERE done=1 AND subject IS NULL").use { p ->
+        p.executeQuery().use { r -> buildList { while (r.next()) add(r.getLong(1) to (r.getString(2) ?: "")) } }
+    }
+    @Synchronized fun setSubject(id: Long, subject: String) = exec("UPDATE files SET subject=? WHERE id=?", subject, id)
+    /** About 150 passages from all through a book (for working out its subject). */
+    @Synchronized fun sample(id: Long): List<String> {
+        val n = c.prepareStatement("SELECT count(*) FROM chunks WHERE file_id=?").use { p -> p.setLong(1, id); p.executeQuery().use { it.next(); it.getInt(1) } }
+        val step = ((n + 149) / 150).coerceAtLeast(1)
+        return c.prepareStatement("SELECT text FROM chunks WHERE file_id=? AND rowid % $step = 0 LIMIT 160").use { p ->
+            p.setLong(1, id); p.executeQuery().use { r -> buildList { while (r.next()) add(r.getString(1) ?: "") } }
+        }
+    }
+
     @Synchronized fun books(): List<Book> = c.prepareStatement(
-        "SELECT id,path,COALESCE(NULLIF(title,''),name) AS shown,category,pages,done,kind,poffset,name FROM files ORDER BY shown COLLATE NOCASE").use { p ->
-        p.executeQuery().use { r -> buildList { while (r.next()) add(Book(r.getLong(1), r.getString(2), r.getString(3), r.getString(4), r.getInt(5), r.getInt(6) == 1, r.getString(7) ?: "pdf", r.getInt(8), r.getString(9) ?: "")) } }
+        "SELECT id,path,COALESCE(NULLIF(title,''),name) AS shown,category,pages,done,kind,poffset,name,subject,shelf FROM files ORDER BY shown COLLATE NOCASE").use { p ->
+        p.executeQuery().use { r -> buildList { while (r.next()) add(Book(r.getLong(1), r.getString(2), r.getString(3), SubjectKit.shownIn(r.getString(4) ?: SubjectKit.LOOSE, r.getString(10), r.getString(11), sortMode), r.getInt(5), r.getInt(6) == 1, r.getString(7) ?: "pdf", r.getInt(8), r.getString(9) ?: "", r.getString(11))) } }
     }
 
     /** Your own name for a book; blank goes back to the file's name. */
@@ -63,7 +102,7 @@ class Store(dbFile: File) : NoteStore {
                         exec("UPDATE files SET name=?, category=? WHERE id=?", name, cat, id); return null
                     }
                     clear(id)
-                    exec("UPDATE files SET name=?,category=?,modified=?,size=?,done=0,pages=0,kind=?,poffset=NULL WHERE id=?", name, cat, modified, size, kind, id)
+                    exec("UPDATE files SET name=?,category=?,modified=?,size=?,done=0,pages=0,kind=?,poffset=NULL,subject=NULL,mended=0 WHERE id=?", name, cat, modified, size, kind, id)
                     return id
                 }
             }
@@ -321,26 +360,26 @@ class Store(dbFile: File) : NoteStore {
     /** Empties the cache of recent searches (to free memory). */
     @Synchronized fun forgetSearches() = recent.clear()
 
-    @Synchronized fun search(q: String, category: String?, limit: Int = 5, core: List<String> = emptyList(), only: Set<Long>? = null,
+    @Synchronized fun search(q: String, shelves: Set<String>?, limit: Int = 5, core: List<String> = emptyList(), only: Set<Long>? = null,
                              qv: FloatArray? = null, question: String = "", rerank: ((List<String>) -> FloatArray?)? = null,
                              opts: SearchKit.Opts = SearchKit.Opts()): List<Hit> {
         val t = TextUtil.terms(q); if (t.isEmpty() && qv == null) return emptyList()
-        val key = listOf(q, category, limit, core, only?.sorted(), qv?.size, question, rerank != null, opts).toString()
-        recent[key]?.let { return it }
         val books = books().associateBy { it.id }
+        // chosen books win over the ticked folders
+        val allowed = only ?: shelves?.ifEmpty { null }?.let { f -> books.values.filter { it.category in f }.map { it.id }.toSet() }
+        val key = listOf(q, allowed?.sorted(), limit, core, qv?.size, question, rerank != null, opts).toString()
+        recent[key]?.let { return it }
         val sql = "SELECT file_id, page, text, rowid FROM chunks WHERE chunks MATCH ?" +
-            (if (category != null && only == null) " AND file_id IN (SELECT id FROM files WHERE category=?)" else "") +
-            (if (only != null) " AND file_id IN (" + only.joinToString(",") { it.toString() }.ifEmpty { "-1" } + ")" else "") +
+            (if (allowed != null) " AND file_id IN (" + allowed.joinToString(",") { it.toString() }.ifEmpty { "-1" } + ")" else "") +
             " ORDER BY bm25(chunks) LIMIT " + (if (limit > 20) 200 else 80)
         class Row(val fid: Long, val page: Int, val text: String)
         val rows = HashMap<Long, Row>()
         val kw = if (t.isEmpty()) emptyList() else c.prepareStatement(sql).use { p ->
-            p.setString(1, t.joinToString(" OR ")); if (category != null && only == null) p.setString(2, category)
+            p.setString(1, t.joinToString(" OR "))
             p.executeQuery().use { r -> buildList { while (r.next()) { val id = r.getLong(4); if (books[r.getLong(1)] != null) { rows[id] = Row(r.getLong(1), r.getInt(2), r.getString(3)); add(id) } } } }
         }
         // search by meaning: the passages closest to the question
         val vc = if (qv != null) vecs()?.takeIf { it.dim == qv.size } else null
-        val allowed = only ?: category?.let { cat -> books.values.filter { it.category == cat }.map { it.id }.toSet() }
         val byMeaning = if (vc == null) emptyList() else {
             val ids = vc.top(qv!!, 60, allowed)
             val missing = ids.filter { it !in rows }
@@ -533,7 +572,7 @@ object TextUtil {
     /** Fixes text broken by PDF line ends: re-joins split words and sentences. */
     fun clean(raw: String) = raw
         .replace(Regex("(\\p{L})-\\n(\\p{Ll})"), "$1$2")
-        .replace(Regex("([^.!?:;\\n])\\n(?=\\p{Ll})"), "$1 ")
+        .replace(Regex("([^.!?:;|\\n])\\n(?=\\p{Ll})"), "$1 ")
 
     /** Removes lines that repeat on many pages of a batch (running headers, footers). */
     fun stripRepeats(pages: List<String>): List<String> {
@@ -550,6 +589,8 @@ object TextUtil {
         while (s < t.length) {
             var e = minOf(t.length, s + 1000)
             if (e < t.length) { val cut = t.lastIndexOfAny(charArrayOf('.', '\n'), e); if (cut > s + 500) e = cut + 1 }
+            // a table row stays whole: cut before it
+            if (e < t.length) { val row = t.lastIndexOf('\n', e - 1) + 1; if (row > s + 200 && t.startsWith("| ", row) && t[e - 1] != '\n') e = row }
             val piece = t.substring(s, e).trim(); if (piece.length >= 30) out += piece
             s = e
         }

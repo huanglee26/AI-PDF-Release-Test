@@ -214,12 +214,17 @@ fun App(vm: MainVM) {
                         },
                         bottomBar = { if (!WindowInsets.isImeVisible) BottomBar(tab, vm.calcOn) { tab = it } }
                     ) { pad ->
+                        val bar: @Composable () -> Unit = {
+                            if (!WindowInsets.isImeVisible) ReadingBar(vm.busy, vm.status, vm.books.count { it.done }, vm.books.size, vm.readPart,
+                                onOpen = { scope.launch { drawer.open() } }) { vm.sync() }
+                        }
                         when (tab) {
                             0 -> Column(Modifier.padding(pad).consumeWindowInsets(pad)) {
+                                bar()
                                 Messages(vm, Modifier.weight(1f), open)
                                 Composer(vm)
                             }
-                            1 -> LibraryScreen(vm, Modifier.padding(pad)) { reading = ReadReq(it, null, emptyList(), null) }
+                            1 -> Column(Modifier.padding(pad)) { bar(); LibraryScreen(vm, Modifier.weight(1f)) { reading = ReadReq(it, null, emptyList(), null) } }
                             3 -> if (vm.calcOn) CalculatorsScreen(vm.medical, vm.calcFavs, vm.calcRecent, vm::toggleCalcFav, vm::usedCalc, Modifier.padding(pad)) else LaunchedEffect(Unit) { tab = 0 }
                             else -> SavedScreen(vm, Modifier.padding(pad), open)
                         }
@@ -272,15 +277,20 @@ fun FilterPill(vm: MainVM) {
                 Text(when {
                     chosen.size == 1 -> vm.books.firstOrNull { it.id in chosen }?.name ?: "1 book"
                     chosen.size > 1 -> "${chosen.size} books"
-                    else -> vm.category ?: "All books"
+                    else -> SubjectKit.label(vm.categories(), vm.shelves) ?: "All books"
                 }, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.widthIn(max = 120.dp))
                 Icon(Icons.Default.ArrowDropDown, null, Modifier.size(20.dp))
             }
         }
         DropdownMenu(open, { open = false }) {
-            DropdownMenuItem({ Text("All books") }, { vm.category = null; vm.chosenBooks = emptySet(); open = false })
-            vm.categories().forEach { c -> DropdownMenuItem({ Text(c) }, { vm.category = c; vm.chosenBooks = emptySet(); open = false }) }
+            DropdownMenuItem({ Text("All books") }, { vm.allBooks(); open = false })
+            // tick one or more folders (a folder ticks everything in it): the menu stays open until you tap outside it
+            val cats = vm.categories()
+            SubjectKit.tree(cats).forEach { c ->
+                DropdownMenuItem({ Text(c.substringAfterLast('/'), Modifier.padding(start = (16 * c.count { it == '/' }).dp)) }, { vm.toggleShelf(c) },
+                    leadingIcon = { Checkbox(vm.shelves.isNotEmpty() && vm.shelves.containsAll(SubjectKit.under(cats, c)), null) })
+            }
             HorizontalDivider()
             vm.bookSets.forEach { (name, ids) -> DropdownMenuItem({ Text("📚 $name (${ids.size})") }, { vm.chooseBooks(ids); open = false }) }
             DropdownMenuItem({ Text("Choose books…") }, { open = false; choose = true },
@@ -291,7 +301,9 @@ fun FilterPill(vm: MainVM) {
 
 @Composable
 fun DrawerContent(vm: MainVM, onChat: () -> Unit, onSettings: () -> Unit, onHelp: () -> Unit = {}) {
-    val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(vm::setFolder) }
+    val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { if (it != null) vm.addPlaces(listOf(it)) }
+    val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { if (it.isNotEmpty()) vm.addPlaces(it) }
+    var removing by remember { mutableStateOf<List<String>?>(null) }
     var editing by remember { mutableStateOf(false) }
     Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -321,11 +333,29 @@ fun DrawerContent(vm: MainVM, onChat: () -> Unit, onSettings: () -> Unit, onHelp
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Text("Library", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(vm.folder?.let { Uri.decode(it).substringAfterLast(':') } ?: "No folder chosen", style = MaterialTheme.typography.bodyMedium)
+        // every place your books come from: folders, and single files as one line
+        val (dirs, files) = vm.places.partition { vm.isFolder(it) }
+        if (vm.places.isEmpty()) Text("No books added yet", style = MaterialTheme.typography.bodyMedium)
+        (dirs.map { Indexer.placeName(it) to listOf(it) } + listOfNotNull(if (files.isEmpty()) null else Pair("${files.size} single file${if (files.size > 1) "s" else ""}", files))).forEach { (label, group) ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                IconButton({ removing = group }, Modifier.size(32.dp), enabled = !vm.busy) { Icon(Icons.Default.Close, "Remove $label", Modifier.size(18.dp)) }
+            }
+        }
+        removing?.let { group ->
+            AlertDialog(onDismissRequest = { removing = null }, title = { Text("Remove from the library?") },
+                text = { Text("The books in ${if (vm.isFolder(group[0])) "\"${Indexer.placeName(group[0])}\"" else "your ${group.size} single file${if (group.size > 1) "s" else ""}"} leave the app. " +
+                    "The files stay on your phone, but highlights and notes you made in these books won't come back if you add them again.") },
+                confirmButton = { TextButton({ vm.removePlaces(group); removing = null }) { Text("Remove") } },
+                dismissButton = { TextButton({ removing = null }) { Text("Cancel") } })
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button({ pickFolder.launch(null) }, enabled = !vm.busy) { Text("Choose folder") }
+            Button({ pickFolder.launch(null) }) { Text("Add folder") }
+            OutlinedButton({ pickFiles.launch(arrayOf("application/pdf", "application/epub+zip", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "text/plain")) }) { Text("Add files") }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             // while reading: Sync starts over with a fresh folder scan; Stop pauses (progress is kept)
-            OutlinedButton({ vm.sync(fresh = true) }, enabled = vm.folder != null) { Text("Sync") }
+            OutlinedButton({ vm.sync(fresh = true) }, enabled = vm.places.isNotEmpty()) { Text("Sync") }
             if (vm.busy) OutlinedButton({ vm.stopReading() }) { Text("Stop") }
         }
         if (vm.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -467,7 +497,7 @@ fun Messages(vm: MainVM, modifier: Modifier, onSource: (Hit, List<String>) -> Un
             Text("Ask your books anything", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(8.dp))
             Text("Textbooks, readings, manuals or notes. Answers come only from your own files, with the page they came from.\n\n" +
-                "First time? Open the menu ☰ to choose your book folder, then download an AI model in Settings.",
+                "First time? Open the menu ☰ to add your books, then download an AI model in Settings.",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
         }
         return
@@ -565,9 +595,8 @@ fun Messages(vm: MainVM, modifier: Modifier, onSource: (Hit, List<String>) -> Un
                     val q = vm.msgs.getOrNull(vm.msgs.indexOf(m) - 1)?.text ?: ""
                     val fig = m.sources.getOrNull(m.figure)
                     ActionButton(if (m.savedId != null) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder, if (m.savedId != null) "Saved" else "Save") { vm.toggleSave(m) }
-                    ActionButton(Icons.Outlined.Share, "Share") {
-                        Figures.share(ctx, vm.asText(q, m.text, m.sources), fig?.let { Figures.file(ctx, it) })
-                    }
+                    ShareButton(vm.asText(q, m.text, m.sources), chat = if (vm.msgs.count { it.user } > 1) ({ vm.chatAsText() }) else null,
+                        figure = if (fig != null) ({ Figures.file(ctx, fig) }) else null)
                     // an algorithm in the answer: follow it one step at a time
                     val steps = remember(m.text) { FlowKit.parse(m.text).takeIf { FlowKit.isAlgorithm(it) } }
                     if (steps != null) {
@@ -790,9 +819,8 @@ private fun SavedAnswers(vm: MainVM, modifier: Modifier, onSource: (Hit, List<St
                             }
                         }
                         Row {
-                            ActionButton(Icons.Outlined.Share, "Share") {
-                                Figures.share(ctx, vm.asText(s.question, s.answer, s.sources), s.sources.getOrNull(s.figure)?.let { Figures.file(ctx, it) })
-                            }
+                            val fig = s.sources.getOrNull(s.figure)
+                            ShareButton(vm.asText(s.question, s.answer, s.sources), figure = if (fig != null) ({ Figures.file(ctx, fig) }) else null)
                             ActionButton(Icons.Outlined.Delete, "Delete") { vm.deleteSaved(s.id) }
                         }
                     }
@@ -815,6 +843,21 @@ fun EmptyState(icon: ImageVector, title: String, body: String) {
 }
 
 fun shareText(ctx: Context, text: String) = Figures.share(ctx, text, null)
+
+/** Share: the answer as text, the whole conversation, or the answer with its page picture. With one choice it shares straight away. */
+@Composable
+fun ShareButton(answer: String, chat: (() -> String)? = null, figure: (() -> File?)? = null) {
+    val ctx = LocalContext.current
+    var open by remember { mutableStateOf(false) }
+    Box {
+        ActionButton(Icons.Outlined.Share, "Share") { if (chat == null && figure == null) shareText(ctx, answer) else open = true }
+        DropdownMenu(open, { open = false }) {
+            DropdownMenuItem({ Text("This answer (text)") }, { open = false; shareText(ctx, answer) })
+            if (chat != null) DropdownMenuItem({ Text("Whole conversation (text)") }, { open = false; shareText(ctx, chat()) })
+            if (figure != null) DropdownMenuItem({ Text("Answer with page picture") }, { open = false; Figures.share(ctx, answer, figure(), copy = true) })
+        }
+    }
+}
 
 fun highlightPage(ctx: Context, uri: Uri, page: Int, terms: List<String>, src: Bitmap): Bitmap? = runCatching {
     val rects = ArrayList<android.graphics.RectF>()

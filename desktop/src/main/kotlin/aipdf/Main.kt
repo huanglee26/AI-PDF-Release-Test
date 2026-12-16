@@ -85,7 +85,7 @@ data class ReadReq(val book: Book, val page: Int?, val terms: List<String>, val 
 /** All app data and actions. */
 class AppState(private val scope: CoroutineScope) {
     private val prefs = Preferences.userRoot().node("ai-pdf")
-    private val store = Store(File(APP_DIR, "library.db")).also { it.ensureTables(); it.loadLearned() }
+    private val store = Store(File(APP_DIR, "library.db")).also { it.ensureTables(); it.loadLearned(); it.sortMode = prefs.get("sortBooks", "loose") }
     private val indexer = Indexer(store)
     private val modelDir = File(APP_DIR, "models")
     @Volatile private var ai: Ai? = null
@@ -95,8 +95,17 @@ class AppState(private val scope: CoroutineScope) {
     var status by mutableStateOf("")
     var busy by mutableStateOf(false); private set
     var generating by mutableStateOf(false); private set
-    var category by mutableStateOf<String?>(null)
-    var folder by mutableStateOf(prefs.get("folder", null)); private set
+    /** Folders ticked in the filter (empty: all books). A folder that is gone from the library no longer counts. */
+    private var tickedShelves by mutableStateOf<Set<String>>(emptySet())
+    val shelves: Set<String> get() = tickedShelves.filter { c -> books.any { it.category == c } }.toSet()
+    fun toggleShelf(c: String) { tickedShelves = SubjectKit.toggle(categories(), shelves, c); chosenBooks = emptySet() }
+    fun allBooks() { tickedShelves = emptySet(); chosenBooks = emptySet() }
+    /** Your book folders, as many as you like (one in earlier versions). */
+    var folders by mutableStateOf((prefs.get("folders", null) ?: prefs.get("folder", null) ?: "").lines().filter { it.isNotBlank() }); private set
+    private fun storeFolders(l: List<String>) { folders = l.distinct(); prefs.put("folders", folders.joinToString("\n")) }
+    /** Settings → Sort books by subject: "off", "loose" or "all". Files are never moved. */
+    var sortMode by mutableStateOf(prefs.get("sortBooks", "loose")); private set
+    fun changeSortMode(m: String) { sortMode = m; prefs.put("sortBooks", m); store.sortMode = m; runCatching { books = store.books() } }
     var modelInfo by mutableStateOf("None — search-only mode"); private set
     var modelPath by mutableStateOf(prefs.get("model", null)); private set
     var useGpu by mutableStateOf(prefs.getBoolean("gpu", true)); private set
@@ -232,7 +241,7 @@ class AppState(private val scope: CoroutineScope) {
         scope.launch(Dispatchers.IO) {
             val win = System.getProperty("os.name").startsWith("Windows", true)
             val picked: String? = if (win) runCatching {
-                val ps = pickerScript(folder ?: "")
+                val ps = pickerScript(folders.lastOrNull() ?: "")
                 val p = ProcessBuilder("powershell", "-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", ps).redirectErrorStream(false).start()
                 picker = p
                 val out = p.inputStream.bufferedReader(Charsets.UTF_8).readText().trim()
@@ -241,26 +250,34 @@ class AppState(private val scope: CoroutineScope) {
             }.getOrNull() else null
             val chosen = when {
                 picked == null -> withContext(Dispatchers.Main) {   // not Windows, or PowerShell missing: Java's picker
-                    val fc = JFileChooser(folder).apply { fileSelectionMode = JFileChooser.DIRECTORIES_ONLY; dialogTitle = "Choose your book folder" }
+                    val fc = JFileChooser(folders.lastOrNull()).apply { fileSelectionMode = JFileChooser.DIRECTORIES_ONLY; dialogTitle = "Choose your book folder" }
                     if (fc.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) fc.selectedFile.path else null
                 }
                 picked == "" -> null
                 else -> picked
             }
             picker = null; picking = false
-            if (chosen != null) useFolder(chosen)
+            if (chosen != null) addFolder(chosen)
         }
     }
 
-    /** Also used by the folder box, so a path can be pasted. */
-    fun useFolder(path: String) {
-        val f = File(path.trim().trim('"'))
+    /** Adds a folder to the library (the books already there stay). Also used by the folder box, so a path can be pasted. */
+    fun addFolder(path: String) = setFolders(path) { folders + it }
+    /** Only this folder (used by the self-test). */
+    fun useFolder(path: String) = setFolders(path) { listOf(it) }
+    private fun setFolders(path: String, change: (String) -> List<String>) {
+        val f = File(path.trim().trim('"')).absoluteFile
         if (!f.isDirectory) { status = "Folder not found: ${f.path}"; return }
-        folder = f.path; prefs.put("folder", folder)
+        storeFolders(change(f.path))
         scope.launch { stopSync(); sync() }
     }
+    /** Takes a folder out of the library: its books leave the app; the files stay on the PC. */
+    fun removeFolder(path: String) {
+        storeFolders(folders - path)
+        scope.launch { stopSync(); if (folders.isNotEmpty()) sync() else withContext(Dispatchers.IO) { store.removeMissing(emptySet()); books = store.books(); status = "" } }
+    }
 
-    fun stopReading() { scope.launch { stopSync(); busy = false; status = "Stopped. Tap Sync to continue." } }
+    fun stopReading() { scope.launch { stopSync(); busy = false; status = "Reading stopped. Click Continue or Sync to go on." } }
 
     private suspend fun stopSync() {
         syncJob?.let { syncStop = true; it.join() }
@@ -349,8 +366,13 @@ class AppState(private val scope: CoroutineScope) {
 
     /** Saves a notebook as a PDF: its paper, typing (links as their labels) and drawing. */
     /** Your own name for a book (blank or the file's name: the file's name again). */
-    fun renameBook(b: Book, title: String) {
-        runCatching { store.rename(b.id, title.takeIf { it.trim() != b.file.substringBeforeLast('.') }); books = store.books() }
+    fun renameBook(b: Book, title: String, folder: String = b.category) {
+        runCatching {
+            store.rename(b.id, title.takeIf { it.trim() != b.file.substringBeforeLast('.') })
+            // the folder only changes in the app; an empty box goes back to sorting it automatically
+            if (SubjectKit.tidy(folder) != b.category) store.setShelf(b.id, SubjectKit.tidy(folder))
+            books = store.books()
+        }
     }
 
     /** A short title for a book: the file's own stored title or its cleaned-up file name; with an AI model, the AI reads the first pages. */
@@ -394,8 +416,8 @@ class AppState(private val scope: CoroutineScope) {
     }
 
     /** A book's text as Markdown for an online AI: one file [to], or parts of [per] pages into the folder [to]. Returns a short report. */
-    fun exportText(b: Book, to: File, title: String, per: Int?): String = runCatching {
-        val pages = store.bookPages(b.id)
+    fun exportText(b: Book, to: File, title: String, per: Int?, refs: Boolean = true): String = runCatching {
+        val pages = AiText.ready(store.bookPages(b.id), b.poffset, refs)
         if (pages.isEmpty()) return@runCatching "Nothing to export: this book hasn't been read yet."
         val unit = Formats.unit(b.kind)
         if (per == null) { to.writeText(AiText.file(title, unit, pages)); "Saved ${to.name}: ${AiText.size(AiText.tokens(pages))}." }
@@ -405,7 +427,11 @@ class AppState(private val scope: CoroutineScope) {
             "Saved ${groups.size} files in ${to.name}, ${AiText.size(groups.maxOf { AiText.tokens(it) })} or less each."
         }
     }.getOrElse { "Couldn't save: ${it.message}" }
-    fun textSize(b: Book): Pair<Int, Int> = runCatching { store.bookPages(b.id).let { it.size to AiText.tokens(it) } }.getOrDefault(0 to 0)
+    /** Pages, tokens, and tokens without the reference lists. */
+    fun textSize(b: Book): Triple<Int, Int, Int> = runCatching {
+        val all = AiText.ready(store.bookPages(b.id), b.poffset)
+        Triple(all.size, AiText.tokens(all), AiText.tokens(BookText.withoutReferences(all).filter { it.text.isNotBlank() }))
+    }.getOrDefault(Triple(0, 0, 0))
 
     // ---------- pictures ----------
     /** Settings → Pictures: the cache's size limit (MB, 0: none), and whether "Save to Pictures folder" is offered. */
@@ -504,17 +530,17 @@ class AppState(private val scope: CoroutineScope) {
         if (!meaningOn) null else runCatching { Meaning.encoder()?.embed(listOf(text), 64)?.firstOrNull() }.getOrNull()
 
     fun sync() {
-        val f = folder ?: return
+        val f = folders.map { File(it) }.ifEmpty { return }
         if (busy) return
         busy = true; syncStop = false
         syncJob = scope.launch(background) {
             try {
                 // v1.5.1 reads tables in Word and EPUB books row by row: read those books again, once
                 if (prefs.getInt("textv", 1) < 2) { store.rereadText(); prefs.putInt("textv", 2) }
-                indexer.sync(File(f), { syncStop }) { status = it; books = store.books() }
+                val closed = indexer.sync(f, { syncStop }) { status = it; books = store.books() }
                 prepareMeaning { syncStop }
                 if (!syncStop) prepareRerank()
-                if (!syncStop) status = "Library up to date"
+                if (!syncStop) status = "Library up to date" + if (closed.isEmpty()) "" else ". Couldn't find ${closed.joinToString(", ") { it.path }} (its books are kept)"
             }
             catch (e: Indexer.Stopped) { status = "Stopped" }
             catch (e: Throwable) { status = "Sync error: ${e.message}" }
@@ -665,7 +691,7 @@ class AppState(private val scope: CoroutineScope) {
     fun deleteSet(name: String) { bookSets = bookSets - name; storeSets() }
     /** Search only these books (empty: all), and remember them as recently picked. */
     fun chooseBooks(ids: Set<Long>) {
-        chosenBooks = ids; if (ids.isNotEmpty()) category = null
+        chosenBooks = ids; if (ids.isNotEmpty()) tickedShelves = emptySet()
         recentPicked = (ids.toList() + recentPicked).distinct().take(12); prefs.put("recentPicked", recentPicked.joinToString(","))
     }
     val aiReady get() = ai != null
@@ -771,6 +797,7 @@ class AppState(private val scope: CoroutineScope) {
                 reply.status = "Searching your library…"
                 reply.terms = TextUtil.terms(srq + " " + aiWords)
                 val picked = chosenBooks.ifEmpty { null }
+                val inShelves = shelves
                 val qv = meaningOf(rq)
                 val n = if (lite) minOf(passages, 4) else passages
                 val max = if (compare) 800 else if (lite) 700 else (5400 / n).coerceIn(450, 1600)
@@ -782,16 +809,16 @@ class AppState(private val scope: CoroutineScope) {
                 // the passages for the AI, and the next best ones in reserve (used when one of them doesn't help)
                 val spare = if (compare) 0 else 4
                 val found = when {
-                    compare -> store.search(sq, category, 40, TextUtil.terms(SearchKit.ageless(question)), picked, qv, question = rq, opts = SearchKit.Opts(focus = false)).distinctBy { it.fileId }.take(4)
+                    compare -> store.search(sq, inShelves, 40, TextUtil.terms(SearchKit.ageless(question)), picked, qv, question = rq, opts = SearchKit.Opts(focus = false)).distinctBy { it.fileId }.take(4)
                     split -> {
                         val q2 = parts[1] + " " + parts[0]
-                        val a = store.search(TextUtil.expand(parts[0]) + " " + aiWords, category, n + spare / 2, TextUtil.terms(parts[0]), picked, meaningOf(parts[0]),
+                        val a = store.search(TextUtil.expand(parts[0]) + " " + aiWords, inShelves, n + spare / 2, TextUtil.terms(parts[0]), picked, meaningOf(parts[0]),
                             question = parts[0], rerank = rerankFor(parts[0]))
-                        val b = store.search(TextUtil.expand(q2) + " " + aiWords, category, n + spare / 2, TextUtil.terms(q2), picked, meaningOf(q2),
+                        val b = store.search(TextUtil.expand(q2) + " " + aiWords, inShelves, n + spare / 2, TextUtil.terms(q2), picked, meaningOf(q2),
                             question = parts[1], rerank = rerankFor(parts[1]))
                         (0 until n + spare).flatMap { listOfNotNull(a.getOrNull(it), b.getOrNull(it)) }.distinctBy { it.fileId to it.page }.take(n + spare)
                     }
-                    else -> store.search(sq, category, n + spare, TextUtil.terms(SearchKit.ageless(question)), picked, qv, question = rq, rerank = rerankFor(rq))
+                    else -> store.search(sq, inShelves, n + spare, TextUtil.terms(SearchKit.ageless(question)), picked, qv, question = rq, rerank = rerankFor(rq))
                 }
                 var hits = found.take(n)
                 var reserve = found.drop(n)
@@ -802,7 +829,7 @@ class AppState(private val scope: CoroutineScope) {
                 // no AI model: the results are the answer, so look wider (up to 30 passages across books; filters narrow them later)
                 if (model == null && !compare && hits.isNotEmpty()) {
                     reply.status = "Reading the pages…"
-                    val wide = runCatching { store.search(sq, category, 30, TextUtil.terms(SearchKit.ageless(question)), picked, qv, question = rq, rerank = rerankFor(rq),
+                    val wide = runCatching { store.search(sq, inShelves, 30, TextUtil.terms(SearchKit.ageless(question)), picked, qv, question = rq, rerank = rerankFor(rq),
                         opts = SearchKit.Opts(focus = false)) }.getOrDefault(hits)
                     hits = withTables(wide.take(8)) + wide.drop(8)
                 }
@@ -852,7 +879,7 @@ class AppState(private val scope: CoroutineScope) {
                         val flow = AnswerFlow(
                             gen = { p, img, t, mx, on -> model.generate(p, img, t, mx, on) },
                             score = rerankFor(rq)?.let { r -> { _: String, ps: List<String> -> r(ps) } },
-                            more = { s -> withTables(store.search(TextUtil.expand(s), category, 3, TextUtil.terms(s), picked, meaningOf(s), question = s)).let(::srcs) },
+                            more = { s -> withTables(store.search(TextUtil.expand(s), inShelves, 3, TextUtil.terms(s), picked, meaningOf(s), question = s)).let(::srcs) },
                         )
                         val used = flow.write(Ask(AnswerKit.followUp(question, prevCase), AnswerKit.followUp(typed, prevCase), prevQ, prevA, st, freedom, compare, max,
                             if (discuss && !lite) max * 2 else max, if (lite) 3200 else if (image != null) 3800 else 5400, image, calcOn && medical, light = lite, medical = medical), srcs(hits), srcs(reserve), reply)
@@ -861,10 +888,10 @@ class AppState(private val scope: CoroutineScope) {
                 }
                 if (compare && hits.map { it.fileId }.distinct().size == 1) reply.text += "\n\n_(Only one book in your library covers this.)_"
                 if (editionNote.isNotEmpty() && hits.isNotEmpty()) reply.text += "\n\n" + editionNote
-                val shelf = all.filter { if (picked != null) it.id in picked else category == null || it.category == category }
+                val shelf = all.filter { if (picked != null) it.id in picked else inShelves.isEmpty() || it.category in inShelves }
                 val waiting = shelf.count { !it.done }; val failed = shelf.count { it.done && it.pages < 0 }
                 if (waiting + failed > 0) reply.text += "\n\n_⚠️ " + listOfNotNull(
-                    if (waiting > 0) "$waiting book${if (waiting > 1) "s are" else " is"} still being read" else null,
+                    if (waiting > 0) "$waiting book${if (waiting > 1) "s are" else " is"} " + (if (busy) "still being read (progress is at the top)" else "not read yet (click Continue at the top)") else null,
                     if (failed > 0) "$failed couldn't be read" else null).joinToString(" and ") + ", so this answer may be incomplete._"
                 if (fixes.isNotEmpty()) reply.text = "_Showing results for “${fixes.values.joinToString("”, “")}”._\n\n" + reply.text
             } catch (e: CancellationException) {
@@ -941,7 +968,7 @@ class AppState(private val scope: CoroutineScope) {
                 if (model == null) { studyStatus = "Load an AI model first: Settings → AI model."; onReply?.invoke(studyStatus!!); return@launch }
                 studyStatus = "Reading the pages…"
                 val pages: List<Triple<Long, Int, String>> = if (r.topic != null) {
-                    store.search(TextUtil.expand(r.topic), category, 12, TextUtil.terms(r.topic), chosenBooks.ifEmpty { null }, meaningOf(r.topic),
+                    store.search(TextUtil.expand(r.topic), shelves, 12, TextUtil.terms(r.topic), chosenBooks.ifEmpty { null }, meaningOf(r.topic),
                         question = r.topic, rerank = rerankFor(r.topic))
                         .map { Triple(it.fileId, it.page, it.text) }
                 } else (r.from..r.to).map { p -> Triple(r.fileId, p, store.pageText(r.fileId, p)) }
@@ -1001,6 +1028,12 @@ class AppState(private val scope: CoroutineScope) {
         if (q.isNotBlank()) append("Q: $q\n\n")
         append(Markdown.plain(m.text).trim())
         if (m.sources.isNotEmpty()) append("\n\nSources: " + m.sources.mapIndexed { i, h -> "[${i + 1}] ${h.book}, ${Formats.unit(h.kind)} ${h.page}" }.joinToString("; "))
+    }
+
+    /** The whole chat as text: every question with its answer and sources. */
+    fun chatAsText(): String {
+        val l = msgs.toList()
+        return l.mapIndexedNotNull { i, m -> if (m.user || m.text.isBlank()) null else asText(l.getOrNull(i - 1)?.takeIf { it.user }?.text ?: "", m) }.joinToString("\n\n----------\n\n")
     }
 
     fun close() { runCatching { ai?.close() } }
@@ -1261,14 +1294,19 @@ fun FilterMenu(s: AppState) {
                 Text(when {
                     s.chosenBooks.size == 1 -> s.books.firstOrNull { it.id in s.chosenBooks }?.name?.take(30) ?: "1 book"
                     s.chosenBooks.size > 1 -> "${s.chosenBooks.size} books"
-                    else -> s.category ?: "All books"
+                    else -> SubjectKit.label(s.categories(), s.shelves) ?: "All books"
                 }, style = MaterialTheme.typography.labelLarge, maxLines = 1)
                 Icon(Icons.Default.ArrowDropDown, null, Modifier.size(20.dp))
             }
         }
         DropdownMenu(open, { open = false }) {
-            DropdownMenuItem({ Text("All books") }, { s.category = null; s.chosenBooks = emptySet(); open = false })
-            s.categories().forEach { c -> DropdownMenuItem({ Text(c) }, { s.category = c; s.chosenBooks = emptySet(); open = false }) }
+            DropdownMenuItem({ Text("All books") }, { s.allBooks(); open = false })
+            // tick one or more folders (a folder ticks everything in it): the menu stays open until you click outside it
+            val cats = s.categories()
+            SubjectKit.tree(cats).forEach { c ->
+                DropdownMenuItem({ Text(c.substringAfterLast('/'), Modifier.padding(start = (16 * c.count { it == '/' }).dp)) }, { s.toggleShelf(c) },
+                    leadingIcon = { Checkbox(s.shelves.isNotEmpty() && s.shelves.containsAll(SubjectKit.under(cats, c)), null) })
+            }
             HorizontalDivider()
             s.bookSets.forEach { (name, ids) -> DropdownMenuItem({ Text("📚 $name (${ids.size})") }, { s.chooseBooks(ids); open = false }) }
             DropdownMenuItem({ Text("Choose books…") }, { open = false; choose = true }, leadingIcon = { Icon(Icons.Outlined.Checklist, null) })
@@ -1329,6 +1367,7 @@ fun AskScreen(s: AppState, open: (Hit, List<String>) -> Unit) {
             Spacer(Modifier.width(8.dp))
             OutlinedButton({ s.newChat() }) { Icon(Icons.Outlined.AddComment, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("New chat") }
         }
+        ReadingBar(s.busy, s.status, s.books.count { it.done }, s.books.size) { s.sync() }
         Row(Modifier.weight(1f).fillMaxWidth()) {
         if (history) ChatsPanel(s) { history = false }
         Box(Modifier.weight(1f).fillMaxHeight()) {
@@ -1337,7 +1376,7 @@ fun AskScreen(s: AppState, open: (Hit, List<String>) -> Unit) {
                 Spacer(Modifier.height(16.dp))
                 Text("Ask your books anything", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(8.dp))
-                Text("Answers come only from your own files, with the page they came from.\nFirst time? Open Settings to choose your book folder and download an AI model.",
+                Text("Answers come only from your own files, with the page they came from.\nFirst time? Open Settings to add your book folders and download an AI model.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
             } else LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(28.dp, 16.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
                 items(s.msgs) { m ->
@@ -1410,6 +1449,7 @@ fun AskScreen(s: AppState, open: (Hit, List<String>) -> Unit) {
                                 ActionButton(Icons.Outlined.ContentCopy, "Copy") {
                                     clipboard.setText(AnnotatedString(s.asText(s.msgs.getOrNull(s.msgs.indexOf(m) - 1)?.text ?: "", m)))
                                 }
+                                if (s.msgs.count { it.user } > 1) ActionButton(Icons.Outlined.ContentCopy, "Copy conversation") { clipboard.setText(AnnotatedString(s.chatAsText())) }
                                 if (!notFound) ActionButton(if (m.savedId != null) Icons.Outlined.Bookmark else Icons.Outlined.BookmarkBorder,
                                     if (m.savedId != null) "Saved" else "Save") { s.toggleSave(m) }
                                 // an algorithm in the answer: follow it one step at a time
@@ -1521,7 +1561,8 @@ object Covers {
 @Composable
 fun LibraryScreen(s: AppState, open: (Book) -> Unit) {
     var q by remember { mutableStateOf("") }
-    val list = s.books.filter { (s.category == null || it.category == s.category) && (it.name.contains(q, true) || it.file.contains(q, true)) }
+    val shelves = s.shelves
+    val list = s.books.filter { (shelves.isEmpty() || it.category in shelves) && (it.name.contains(q, true) || it.file.contains(q, true)) }
     var renaming by remember { mutableStateOf<Book?>(null) }
     renaming?.let { b -> RenameBookDialog(s, b) { renaming = null } }
     Column(Modifier.fillMaxSize()) {
@@ -1531,8 +1572,8 @@ fun LibraryScreen(s: AppState, open: (Book) -> Unit) {
                 leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true, shape = RoundedCornerShape(24.dp))
             Spacer(Modifier.width(8.dp)); FilterMenu(s)
         }
-        if (s.busy) Text(s.status, Modifier.padding(20.dp, 0.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (s.books.isEmpty()) Text("No books yet. Go to Settings and choose your book folder.", Modifier.padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        ReadingBar(s.busy, s.status, s.books.count { it.done }, s.books.size) { s.sync() }
+        if (s.books.isEmpty()) Text("No books yet. Go to Settings and add your book folders.", Modifier.padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         LazyVerticalGrid(GridCells.Adaptive(150.dp), contentPadding = PaddingValues(20.dp),
             horizontalArrangement = Arrangement.spacedBy(18.dp), verticalArrangement = Arrangement.spacedBy(22.dp)) {
             items(list, key = { it.id }) { b ->
@@ -1564,7 +1605,7 @@ fun SettingsScreen(s: AppState) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(28.dp).widthIn(max = 820.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Settings", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
         // plain step-by-step guide, open until the first book folder is chosen
-        var guide by remember { mutableStateOf(s.folder == null) }
+        var guide by remember { mutableStateOf(s.folders.isEmpty()) }
         OutlinedCard(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1572,8 +1613,8 @@ fun SettingsScreen(s: AppState) {
                     TextButton({ guide = !guide }) { Text(if (guide) "Hide" else "Show") }
                 }
                 if (guide) listOf(
-                    "Put your books (PDF, EPUB, Word, TXT) in one folder. Folders inside it become shelves.",
-                    "Below, click Choose folder and pick that folder (or paste its location and click Use). Wait while it reads your books.",
+                    "Your books (PDF, EPUB, Word, TXT) can be in one folder or several. The app shows them in folders by subject.",
+                    "Below, click Add folder and pick a folder (or paste its location and click Add). Repeat for each place. Wait while it reads your books.",
                     "Under AI model, click Download on a model marked \"Fits this PC\". Gemma 4 E2B suits office laptops.",
                     "Click Ask on the left, type your question and press Enter. Click a source to open its page.",
                     "Always check important facts and numbers on the source page. ⚠️ means a number wasn't found on that page.",
@@ -1583,17 +1624,30 @@ fun SettingsScreen(s: AppState) {
         }
 
         Text("Your books", style = MaterialTheme.typography.titleLarge)
-        Text(s.folder ?: "No folder chosen yet. Pick the folder with your PDF, EPUB, Word and TXT files; subfolders become categories.",
+        if (s.folders.isEmpty()) Text("No folder added yet. Add the folders with your PDF, EPUB, Word and TXT files.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button({ s.chooseFolder() }) { Text(if (s.picking) "Choosing… (tap to cancel)" else "Choose folder") }
-            if (s.busy) OutlinedButton({ s.stopReading() }) { Text("Stop") }
-            else OutlinedButton({ s.sync() }, enabled = s.folder != null) { Text("Sync") }
+        var removing by remember { mutableStateOf<String?>(null) }
+        s.folders.forEach { f ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(f, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                TextButton({ removing = f }) { Text("Remove") }
+            }
         }
-        var typed by remember(s.folder) { mutableStateOf(s.folder ?: "") }
+        removing?.let { f ->
+            AlertDialog(onDismissRequest = { removing = null }, title = { Text("Remove from the library?") },
+                text = { Text("The books in $f leave the app. The files stay on your PC, but highlights and notes you made in these books won't come back if you add them again.") },
+                confirmButton = { TextButton({ s.removeFolder(f); removing = null }) { Text("Remove") } },
+                dismissButton = { TextButton({ removing = null }) { Text("Cancel") } })
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button({ s.chooseFolder() }) { Text(if (s.picking) "Choosing… (tap to cancel)" else "Add folder") }
+            if (s.busy) OutlinedButton({ s.stopReading() }) { Text("Stop") }
+            else OutlinedButton({ s.sync() }, enabled = s.folders.isNotEmpty()) { Text("Sync") }
+        }
+        var typed by remember(s.folders) { mutableStateOf("") }
         OutlinedTextField(typed, { typed = it }, Modifier.fillMaxWidth(), singleLine = true,
             label = { Text("Or paste the folder path") },
-            trailingIcon = { if (typed.isNotBlank() && typed != s.folder) TextButton({ s.useFolder(typed) }) { Text("Use") } })
+            trailingIcon = { if (typed.isNotBlank()) TextButton({ s.addFolder(typed) }) { Text("Add") } })
         if (s.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (s.status.isNotEmpty()) Text(s.status, style = MaterialTheme.typography.bodySmall)
         Text("${s.books.size} books", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

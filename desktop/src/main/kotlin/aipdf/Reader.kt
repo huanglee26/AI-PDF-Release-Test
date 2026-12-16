@@ -576,9 +576,10 @@ private fun ReaderPanel(s: AppState, book: Book, doc: Doc, annots: List<Annot>, 
 @Composable
 fun RenameBookDialog(s: AppState, b: Book, onDismiss: () -> Unit) {
     var name by remember { mutableStateOf(b.name) }
+    var folder by remember { mutableStateOf(b.category) }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    AlertDialog(onDismissRequest = onDismiss, title = { Text("Rename book") },
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("Name and folder") },
         text = {
             Column(Modifier.widthIn(min = 420.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Name in AI-PDF") }, maxLines = 3)
@@ -588,9 +589,11 @@ fun RenameBookDialog(s: AppState, b: Book, onDismiss: () -> Unit) {
                 Text("File: ${b.file}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 Text("Only the name shown in the app changes; the file isn't renamed. Clear the box to use the file name again.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedTextField(folder, { folder = it }, Modifier.fillMaxWidth(), label = { Text("Folder in AI-PDF") }, singleLine = true,
+                    supportingText = { Text("Use / for a subfolder, like Medicine/Pediatrics. The file isn't moved. Clear the box to sort it automatically.") })
             }
         },
-        confirmButton = { TextButton({ s.renameBook(b, name); onDismiss() }) { Text("Save") } },
+        confirmButton = { TextButton({ s.renameBook(b, name, folder); onDismiss() }) { Text("Save") } },
         dismissButton = { TextButton(onDismiss) { Text("Cancel") } })
 }
 
@@ -663,21 +666,28 @@ fun AiTextDialog(s: AppState, book: Book, onDismiss: () -> Unit) {
     var title by remember { mutableStateOf(book.name) }
     var msg by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    val size by produceState<Pair<Int, Int>?>(null, book.id) { value = withContext(Dispatchers.IO) { s.textSize(book) } }
+    var noRefs by remember { mutableStateOf(false) }
+    val size by produceState<Triple<Int, Int, Int>?>(null, book.id) { value = withContext(Dispatchers.IO) { s.textSize(book) } }
     LaunchedEffect(book.id) { if (book.name == book.file.substringBeforeLast('.')) title = s.suggestTitle(book, useAi = false) }
     AlertDialog(onDismissRequest = onDismiss, title = { Text("Export text for an online AI") },
         text = {
             Column(Modifier.widthIn(min = 460.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("A Markdown file (.md) with the text the app read, every page labelled so the AI can cite it. Upload it to Claude, ChatGPT or Gemini " +
                     "instead of the PDF: far smaller. Pictures are not included.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                size?.let { (pages, tokens) -> Text(if (pages == 0) "This book hasn't been read yet." else "$pages pages · ${AiText.size(tokens)}") }
+                size?.let { (pages, tokens) -> Text(if (pages == 0) "This book hasn't been read yet." else "$pages pages · ${AiText.size(tokens)}") } ?: Text("Getting the text ready…")
+                size?.let { (_, tokens, short) ->
+                    if (short < tokens * 0.97) Row(Modifier.fillMaxWidth().clickable { noRefs = !noRefs }, verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(noRefs, null); Spacer(Modifier.width(8.dp))
+                        Text("Leave out the reference lists: ${AiText.size(short)} instead. Tables and figures stay; the citation numbers in the text lose their list.", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     RadioButton(!split, { split = false }); Text("One file"); Spacer(Modifier.width(16.dp))
                     RadioButton(split, { split = true }); Text("Split into parts")
                 }
                 if (split) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(per, { v -> per = v.filter { it.isDigit() }.take(5) }, Modifier.width(140.dp), label = { Text("Pages each") }, singleLine = true)
-                    size?.let { (pages, tokens) -> per.toIntOrNull()?.takeIf { it > 0 && pages > 0 }?.let { n ->
+                    size?.let { (pages, all, short) -> val tokens = if (noRefs) short else all; per.toIntOrNull()?.takeIf { it > 0 && pages > 0 }?.let { n ->
                         val parts = (pages + n - 1) / n
                         Text("$parts files, ${AiText.size(tokens / parts)} each on average", style = MaterialTheme.typography.bodySmall)
                     } }
@@ -695,7 +705,7 @@ fun AiTextDialog(s: AppState, book: Book, onDismiss: () -> Unit) {
                         fileSelectionMode = javax.swing.JFileChooser.DIRECTORIES_ONLY; dialogTitle = "Choose a folder for the parts"
                         if (showSaveDialog(null) == javax.swing.JFileChooser.APPROVE_OPTION) selectedFile else null
                     } else pickSave("$name.md")
-                if (dest != null) { msg = "Saving…"; scope.launch(Dispatchers.IO) { msg = s.exportText(book, dest, name, if (split) per.toIntOrNull()?.takeIf { it > 0 } else null) } }
+                if (dest != null) { msg = "Saving…"; scope.launch(Dispatchers.IO) { msg = s.exportText(book, dest, name, if (split) per.toIntOrNull()?.takeIf { it > 0 } else null, refs = !noRefs) } }
             }, enabled = (size?.first ?: 0) > 0 && msg != "Saving…") { Text(if (split) "Choose a folder" else "Choose where to save") }
         },
         dismissButton = { TextButton(onDismiss) { Text("Close") } })

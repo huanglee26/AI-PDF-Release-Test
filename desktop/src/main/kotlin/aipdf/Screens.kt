@@ -201,6 +201,12 @@ fun AnswerSettings(s: AppState) {
         }
         Switch(s.calcOn, { s.changeCalc(it) })
     }
+    Text("Sort books by subject")
+    Text("The app reads what each book is about and shows it in a folder, like Medicine/Pediatrics. Your files are never moved. " +
+        "To change one book's folder, right-click it in the Library.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf("off" to "Off", "loose" to "Books not in a subfolder", "all" to "All books").forEach { (k, l) -> FilterChip(s.sortMode == k, { s.changeSortMode(k) }, { Text(l) }) }
+    }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text("Medical tools")

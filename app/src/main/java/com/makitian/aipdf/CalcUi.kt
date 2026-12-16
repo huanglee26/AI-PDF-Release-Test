@@ -61,14 +61,20 @@ fun CalculatorsPanel(pick: Calc.Calculator?, values: MutableMap<String, String>,
             return@Column
         }
         Text(pick.about, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (pick.name == "Unit converter") { UnitConverter(values); return@Column }
         pick.fields.forEach { f ->
-            if (f.choices.isNotEmpty()) {
+            // many long choices: one menu instead of rows of buttons
+            if (f.choices.size >= 5 && f.choices.sumOf { it.length } >= 50) {
+                Text(f.label, style = MaterialTheme.typography.labelLarge)
+                ChoiceMenu(values[f.key], f.choices, Modifier.fillMaxWidth()) { values[f.key] = it }
+            } else if (f.choices.isNotEmpty()) {
                 Text(f.label, style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     f.choices.forEach { ch -> FilterChip(values[f.key] == ch, { values[f.key] = ch }, { Text(ch) }) }
                 }
             } else OutlinedTextField(values[f.key] ?: "", { v -> values[f.key] = if (f.text) v.take(400) else v.filter { it.isDigit() || it == '.' || it == ',' || it == '-' }.take(12) },
                 Modifier.fillMaxWidth(), singleLine = !f.text,
+                supportingText = if (f.text) null else Calc.commaHint(values[f.key])?.let { { Text(it) } },
                 label = { Text(f.label + (if (f.optional) " (optional)" else "") + (if (f.unit.isNotEmpty()) ", ${f.unit}" else "")) },
                 keyboardOptions = KeyboardOptions(keyboardType = if (f.text) KeyboardType.Text else KeyboardType.Decimal))
         }
@@ -82,6 +88,64 @@ fun CalculatorsPanel(pick: Calc.Calculator?, values: MutableMap<String, String>,
                     Text("Standard formula; check it against your books.", Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
                     TextButton({ clip.setText(AnnotatedString(pick.name + "\n" + Calc.shown(lines).replace("**", ""))) }) { Text("Copy") }
                 }
+            }
+        }
+    }
+}
+
+/** The chosen option on a button; tap it to pick another from a menu. */
+@Composable
+private fun ChoiceMenu(value: String?, options: List<String>, modifier: Modifier = Modifier, onPick: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box(modifier) {
+        OutlinedButton({ open = true }, Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = MaterialTheme.shapes.small,
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
+            Text(value ?: "Choose", Modifier.weight(1f), maxLines = 1)
+            Text("▾")
+        }
+        DropdownMenu(open, { open = false }) { options.forEach { o -> DropdownMenuItem({ Text(o) }, { onPick(o); open = false }) } }
+    }
+}
+
+/** The unit converter: pick the kind first, so only units that convert into each other are offered. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun UnitConverter(values: MutableMap<String, String>) {
+    val clip = LocalClipboardManager.current
+    val kind = Calc.unitKind(values["f"]) ?: "Weight"
+    val from = values["f"]?.takeIf { Calc.unitKind(it) == kind } ?: Calc.UNIT_START.getValue(kind).first
+    val to = values["t"]?.takeIf { Calc.unitKind(it) == kind } ?: Calc.UNIT_START.getValue(kind).second
+    // going back to a kind brings back the units last used for it
+    val last = remember { mutableMapOf<String, Pair<String, String>>() }
+    val start = { k: String -> val (f, t) = last[k] ?: Calc.UNIT_START.getValue(k); values["f"] = f; values["t"] = t }
+    LaunchedEffect(Unit) { values["f"] = from; values["t"] = to }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Calc.UNIT_START.keys.forEach { k ->
+            FilterChip(k == kind, { if (k != kind) { last[kind] = Pair(from, to); start(k) } }, { Text(k) })
+        }
+    }
+    val units = Calc.unitsOf(kind)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(values["v"] ?: "", { v -> values["v"] = v.filter { it.isDigit() || it == '.' || it == ',' || it == '-' }.take(12) },
+            Modifier.weight(1f), singleLine = true, label = { Text("From") }, supportingText = Calc.commaHint(values["v"])?.let { { Text(it) } }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+        ChoiceMenu(from, units, Modifier.width(112.dp)) { values["f"] = it }
+    }
+    TextButton({ values["f"] = to; values["t"] = from }) { Text("⇅ Swap") }
+    val x = Calc.typed(values["v"])
+    val line = if (x != null) Calc.convert(x, from, to) else null
+    Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.medium) {
+        Column(Modifier.fillMaxWidth().padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text("To", style = MaterialTheme.typography.labelMedium)
+                    Text(line?.result?.removeSuffix(" $to") ?: "–", style = MaterialTheme.typography.headlineSmall)
+                }
+                ChoiceMenu(to, units, Modifier.width(112.dp)) { values["t"] = it }
+            }
+            if (line != null) Row(verticalAlignment = Alignment.CenterVertically) {
+                val one = if (kind == "Temperature") "" else Calc.convert(1.0, from, to)?.let { "1 $from = ${it.result}" } ?: ""
+                Text(one, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                TextButton({ clip.setText(AnnotatedString("${values["v"]} $from = ${line.result}")) }) { Text("Copy") }
             }
         }
     }

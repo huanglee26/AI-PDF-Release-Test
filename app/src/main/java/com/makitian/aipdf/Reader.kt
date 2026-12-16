@@ -1565,9 +1565,10 @@ fun AiTextDialog(vm: MainVM, book: Book, onDismiss: () -> Unit) {
     var per by remember { mutableStateOf("200") }
     var title by remember { mutableStateOf(book.name) }
     var msg by remember { mutableStateOf<String?>(null) }
-    val size by produceState<Pair<Int, Int>?>(null, book.id) { value = vm.textSize(book) }
+    var noRefs by remember { mutableStateOf(false) }
+    val size by produceState<Triple<Int, Int, Int>?>(null, book.id) { value = vm.textSize(book) }
     LaunchedEffect(book.id) { if (book.name == book.file.substringBeforeLast('.')) title = vm.suggestTitle(book, useAi = false) }
-    fun go(uri: Uri?, parts: Int?) { if (uri != null) { msg = "Saving…"; scope.launch { msg = vm.exportText(book, uri, TitleKit.safeFile(title.ifBlank { book.name }), parts) } } }
+    fun go(uri: Uri?, parts: Int?) { if (uri != null) { msg = "Saving…"; scope.launch { msg = vm.exportText(book, uri, TitleKit.safeFile(title.ifBlank { book.name }), parts, refs = !noRefs) } } }
     val one = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { go(it, null) }
     val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         uri?.let { runCatching { ctx.contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) } }
@@ -1578,15 +1579,22 @@ fun AiTextDialog(vm: MainVM, book: Book, onDismiss: () -> Unit) {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("A Markdown file (.md) with the text the app read, every page labelled so the AI can cite it. Upload it to Claude, ChatGPT or Gemini " +
                     "instead of the PDF: far smaller. Pictures are not included.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (size == null) Text("Getting the text ready…", style = MaterialTheme.typography.bodyMedium)
                 size?.let { (pages, tokens) ->
                     Text(if (pages == 0) "This book hasn't been read yet." else "$pages pages · ${AiText.size(tokens)}", style = MaterialTheme.typography.bodyMedium)
+                }
+                size?.let { (_, tokens, short) ->
+                    if (short < tokens * 0.97) Row(Modifier.fillMaxWidth().clickable { noRefs = !noRefs }, verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(noRefs, null); Spacer(Modifier.width(8.dp))
+                        Text("Leave out the reference lists: ${AiText.size(short)} instead. Tables and figures stay; the citation numbers in the text lose their list.", style = MaterialTheme.typography.bodySmall)
+                    }
                 }
                 Row(Modifier.fillMaxWidth().selectable(!split) { split = false }, verticalAlignment = Alignment.CenterVertically) { RadioButton(!split, null); Text("One file") }
                 Row(Modifier.fillMaxWidth().selectable(split) { split = true }, verticalAlignment = Alignment.CenterVertically) { RadioButton(split, null); Text("Split into parts") }
                 if (split) {
                     OutlinedTextField(per, { v -> per = v.filter { it.isDigit() }.take(5) }, Modifier.width(140.dp), label = { Text("Pages each") }, singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-                    size?.let { (pages, tokens) -> per.toIntOrNull()?.takeIf { it > 0 && pages > 0 }?.let { n ->
+                    size?.let { (pages, all, short) -> val tokens = if (noRefs) short else all; per.toIntOrNull()?.takeIf { it > 0 && pages > 0 }?.let { n ->
                         val parts = (pages + n - 1) / n
                         Text("$parts files, ${AiText.size(tokens / parts)} each on average", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } }

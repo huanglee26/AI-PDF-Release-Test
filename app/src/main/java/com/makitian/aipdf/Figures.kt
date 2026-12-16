@@ -88,12 +88,21 @@ object Figures {
             val uris = ArrayList(pics.map { FileProvider.getUriForFile(ctx, ctx.packageName + ".files", it) })
             val i = Intent(Intent.ACTION_SEND_MULTIPLE).setType("image/jpeg").putExtra(Intent.EXTRA_TEXT, text)
                 .putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            copyToo(ctx, text)
             ctx.startActivity(Intent.createChooser(i, "Send to an online AI"))
         }
     }
 
-    fun share(ctx: Context, text: String, figure: File?) {
+    /** Many apps keep only the pictures when both are shared: the text is copied as well, ready to paste. */
+    private fun copyToo(ctx: Context, text: String) {
+        ctx.getSystemService(android.content.ClipboardManager::class.java)?.setPrimaryClip(android.content.ClipData.newPlainText("AI-PDF", text))
+        android.widget.Toast.makeText(ctx, "The text is copied too: paste it if only the picture arrives", android.widget.Toast.LENGTH_LONG).show()
+    }
+
+    /** [figure]: a picture to send with the text ([copy]: also copy the text, as many apps drop it). */
+    fun share(ctx: Context, text: String, figure: File?, copy: Boolean = false) {
         runCatching {
+            if (figure != null && copy) copyToo(ctx, text)
             val i = Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, text)
             if (figure != null) {
                 val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", figure)

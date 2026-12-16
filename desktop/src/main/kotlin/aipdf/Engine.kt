@@ -8,19 +8,26 @@ class Indexer(private val store: Store) {
     /** Thrown when the user stops reading (or picks another folder). */
     object Stopped : Exception() { private fun readResolve(): Any = Stopped }
 
-    fun sync(root: File, stop: () -> Boolean = { false }, progress: (String) -> Unit) {
-        progress("Scanning your folder…")
-        if (!root.isDirectory) { progress("Folder not found: ${root.path}"); return }
-        val found = root.walkTopDown().onEnter { !stop() }.filter { it.isFile && Formats.kindOf(it.name) != null }.toList()
+    /** Reads new and changed books from all your folders. Returns the folders that couldn't be found (their books are kept). */
+    fun sync(roots: List<File>, stop: () -> Boolean = { false }, progress: (String) -> Unit): List<File> {
+        progress("Scanning your folders…")
+        val (open, closed) = roots.partition { it.isDirectory }
+        // a book in two overlapping folders counts once, under the first
+        val home = LinkedHashMap<File, File>()
+        open.forEach { root -> root.walkTopDown().onEnter { !stop() }.filter { it.isFile && Formats.kindOf(it.name) != null }.forEach { home.putIfAbsent(it, root) } }
+        val found = home.keys.toList()
         if (stop()) throw Stopped
-        store.removeMissing(found.map { it.path }.toSet())
+        // a drive that is unplugged now isn't an empty folder: its books stay
+        store.removeMissing(found.map { it.path }.toSet() + store.books().map { it.path }.filter { p -> closed.any { p.startsWith(it.path + File.separator) } })
         // once: learn abbreviations and index entries from books read before (from the text already kept)
         runCatching { progress("Learning abbreviations from your books…"); store.learnAll(stop) }
+        // books read by an earlier version get their subject now
+        sortNew(stop, progress)
         // small books first, so new books are ready quickly
         found.sortedBy { it.length() }.forEachIndexed { i, f ->
             if (stop()) throw Stopped
             val kind = Formats.kindOf(f.name)!!
-            val cat = f.parentFile.relativeTo(root).path.replace('\\', '/').ifEmpty { "General" }
+            val cat = f.parentFile.relativeTo(home.getValue(f)).path.replace('\\', '/').ifEmpty { "General" }
             val name = f.name.substringBeforeLast('.')
             val id = store.upsert(f.path, name, cat, f.lastModified(), f.length(), kind) ?: return@forEachIndexed
             val label = "Indexing ${i + 1}/${found.size}: $name"
@@ -57,6 +64,7 @@ class Indexer(private val store: Store) {
                 }
             } catch (e: Stopped) { throw e
             } catch (e: Throwable) { progress("Couldn't read $name: ${e.message}"); store.markDone(id, -1) }
+            sortNew(stop)
         }
         store.needOffset().forEach { runCatching { store.computeOffset(it) } }
         // books read before section titles were kept: get their titles now (quick: contents only)
@@ -71,7 +79,19 @@ class Indexer(private val store: Store) {
                 store.setLabels(b.id, labels)
             }.onFailure { store.setLabels(b.id, arrayOf()) }
         }
-        progress("Library up to date")
+        return closed
+    }
+
+    /** Works out the subject of books that have been read but not sorted yet (from the text already kept). */
+    private fun sortNew(stop: () -> Boolean, progress: ((String) -> Unit)? = null) {
+        val cut = store.needMending()
+        cut.forEachIndexed { i, id -> if (stop()) throw Stopped; progress?.invoke("Repairing words split by the PDF: book ${i + 1} of ${cut.size}"); store.mend(id) }
+        val todo = store.needSubject()
+        todo.forEachIndexed { i, (id, name) ->
+            if (stop()) throw Stopped
+            progress?.invoke("Sorting your books by subject: ${i + 1} of ${todo.size}")
+            store.setSubject(id, runCatching { SubjectKit.guess(name, store.sample(id)) }.getOrDefault(""))
+        }
     }
 
     /** A Word, EPUB or text section's title: its first line. */

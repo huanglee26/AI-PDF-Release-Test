@@ -50,6 +50,21 @@ class ToolShots {
     @Test fun calculatorBmi() = shot("calc-bmi", "31.5 kg/m²", "obese class I", content = panel("BMI", mapOf("w" to "70", "h" to "149")))
     @Test fun calculatorKidney() = shot("calc-egfr", "68 mL/min/1.73 m²", "61.4 mL/min",
         content = panel("eGFR and creatinine clearance", mapOf("a" to "65", "sex" to "Male", "cr" to "105", "cu" to "µmol/L", "w" to "70")))
+    @Test fun unitConverter() {
+        shot("calc-units", "Weight", "Temperature", "Swap", "0.02", "1 mg = 0.001 g", content = panel("Unit converter", mapOf("v" to "20")))
+        // nothing of another kind is on the screen
+        listOf("tbsp", "mL", "can't convert").forEach { t -> assertTrue(t, rule.onAllNodesWithText(t, substring = true, useUnmergedTree = true).fetchSemanticsNodes().isEmpty()) }
+    }
+    @Test fun steroidMenu() = shot("calc-steroid", "Prednisone", "Dexamethasone", content = panel("Steroid equivalents", mapOf("d" to "Prednisone", "mg" to "20")))
+    @Test fun readingBar() = shot("reading-bar", "Reading your books: 3 of 9 done", "page 400/4000", "6 books not read yet", "Reading stopped before it finished.", "Continue") {
+        androidx.compose.material3.Surface(androidx.compose.ui.Modifier.fillMaxSize()) {
+            androidx.compose.foundation.layout.Column {
+                ReadingBar(true, "Indexing 4/9: Nelson Pediatrics — page 400/4000", 3, 9, 0.1f) {}
+                ReadingBar(false, "Indexing 4/9: Nelson Pediatrics — page 400/4000", 3, 9) {}
+                ReadingBar(false, "Library up to date", 9, 9) {}
+            }
+        }
+    }
     @Test fun stepByStep() {
         val steps = FlowKit.parse("1. Is the infant younger than 3 months with a fever? [1]\nIf yes → admit, take cultures and give antibiotics.\nIf no → go to step 2.\n" +
             "2. Are there danger signs?\nIf yes → admit.\nIf no → go to step 3.\n3. Treat at home and review in 48 hours.")

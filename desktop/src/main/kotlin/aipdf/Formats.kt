@@ -126,17 +126,22 @@ object Formats {
     }.getOrNull()
 
     // ---------- PDF ----------
+    /** A page's text (from 1), as the library reads it. */
+    fun plainPage(doc: PDDocument, page: Int): String = PDFTextStripper().apply { startPage = page; endPage = page }.getText(doc).replace("\r\n", "\n")
+
     /** Each letter on a page (from 1) with its box, for finding tables (PdfTables). */
     fun glyphs(doc: PDDocument, page: Int): List<PdfTables.Glyph> {
-        val out = ArrayList<PdfTables.Glyph>()
+        val out = ArrayList<PdfTables.Glyph>(); val turned = ArrayList<Float>()
         val st = object : PDFTextStripper() {
             override fun writeString(text: String, pos: MutableList<TextPosition>) {
-                pos.forEach { p -> p.unicode.forEach { c -> out += PdfTables.Glyph(c, p.xDirAdj, p.yDirAdj - p.heightDir, p.xDirAdj + p.widthDirAdj, p.yDirAdj) } }
+                pos.forEach { p -> p.unicode.forEach { c -> out += PdfTables.Glyph(c, p.xDirAdj, p.yDirAdj - p.heightDir, p.xDirAdj + p.widthDirAdj, p.yDirAdj); turned += p.dir } }
             }
         }
         st.startPage = page; st.endPage = page
         st.getText(doc)
-        return out
+        // a title printed sideways along the edge isn't part of the page's lines
+        val main = turned.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
+        return out.filterIndexed { i, _ -> turned[i] == main }
     }
 
     /** Page image with the matched words marked in yellow. */
