@@ -521,11 +521,40 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
 
     fun useModel(m: ModelInfo) {
         val path = modelFile(m).path
+        markUsed(m.file); if (m.file in offloaded) setOffloaded(offloaded - m.file)
         prefs.edit().putString("model", path).apply(); modelPath = path
         loadModel(path)
     }
 
+    // ---------- offload: the file goes, the model stays in the list and comes back with one tap ----------
+    var offloaded by mutableStateOf(prefs.getStringSet("offloaded", emptySet())!!.toSet()); private set
+    var autoOffload by mutableStateOf(prefs.getBoolean("autoOffload", false)); private set
+    private fun setOffloaded(s: Set<String>) { offloaded = s; prefs.edit().putStringSet("offloaded", s).apply() }
+    private fun markUsed(file: String) = prefs.edit().putLong("used_$file", System.currentTimeMillis()).apply()
+    fun changeAutoOffload(on: Boolean) { autoOffload = on; prefs.edit().putBoolean("autoOffload", on).apply(); if (on) offloadUnused() }
+
+    /** The file is deleted to free space; the model stays listed and downloads again when you bring it back. */
+    fun offloadModel(m: ModelInfo) {
+        if (modelPath == modelFile(m).path) return
+        modelFile(m).delete(); setOffloaded(offloaded + m.file); refreshDownloaded()
+    }
+    // (after the fields above exist) models not used in 30 days are offloaded a little after the app opens
+    init { viewModelScope.launch(Dispatchers.IO) { delay(5000); if (autoOffload) offloadUnused() } }
+
+    /** Bring an offloaded model back: download it again, then use it. */
+    fun bringBack(m: ModelInfo) { download(m) }
+
+    /** Settings → Offload models not used in 30 days (never the one in use). */
+    private fun offloadUnused() = runCatching {
+        val month = 30L * 24 * 3600 * 1000
+        Models.LIST.filter { it.file in downloaded && modelPath != modelFile(it).path }.forEach { m ->
+            val used = prefs.getLong("used_${m.file}", modelFile(m).lastModified())
+            if (System.currentTimeMillis() - used > month) offloadModel(m)
+        }
+    }
+
     fun deleteModel(m: ModelInfo) {
+        setOffloaded(offloaded - m.file)
         val f = modelFile(m)
         if (modelPath == f.path) {
             llm.close(); modelInfo = "None — search-only mode"; modelPath = null
@@ -693,6 +722,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
     }
 
     private fun logTiming(line: String) {
+        modelPath?.let { markUsed(File(it).name) }
         timings = (listOf(line) + timings).take(10)
         prefs.edit().putString("timings", timings.joinToString("\n")).apply()
     }
@@ -744,6 +774,17 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
     /** Sums the app works out itself (maintenance fluids, mg/kg and mL/kg amounts), shown above the AI's answer. */
     var calcOn by mutableStateOf(prefs.getBoolean("calc", true)); private set
     fun changeCalc(on: Boolean) { calcOn = on; prefs.edit().putBoolean("calc", on).apply() }
+    /** Settings → Medical tools: off hides the medical calculators, dose sums and medical shortcuts (the app suits any course). */
+    var medical by mutableStateOf(prefs.getBoolean("medical", true)); private set
+    fun changeMedical(on: Boolean) { medical = on; prefs.edit().putBoolean("medical", on).apply() }
+    /** Calculators tab: ⭐ favourites and recently used. */
+    var calcFavs by mutableStateOf(prefs.getStringSet("calcFavs", emptySet())!!.toSet()); private set
+    var calcRecent by mutableStateOf(prefs.getString("calcRecent", "")!!.split('\n').filter { it.isNotBlank() }); private set
+    fun toggleCalcFav(name: String) { calcFavs = if (name in calcFavs) calcFavs - name else calcFavs + name; prefs.edit().putStringSet("calcFavs", calcFavs).apply() }
+    fun usedCalc(name: String) {
+        if (calcRecent.firstOrNull() == name) return
+        calcRecent = (listOf(name) + calcRecent).distinct().take(8); prefs.edit().putString("calcRecent", calcRecent.joinToString("\n")).apply()
+    }
 
     // ---------- sharper source picking (a small model reads the question with each of the best passages) ----------
     var rerankOn by mutableStateOf(prefs.getBoolean("rerank", true)); private set
@@ -1084,7 +1125,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                         )
                         val used = flow.write(Ask(AnswerKit.followUp(question, prevCase), AnswerKit.followUp(typed, prevCase), prevQ, prevA,
                             if (hot != null && st != "careful") "quick" else st, freedom, compare, max, if (discuss && !safe && !lite) max * 2 else max, cap,
-                            if (seeFig) figFile?.path else null, calcOn, light = lite), hits.map(::src), reserve.map(::src), reply)
+                            if (seeFig) figFile?.path else null, calcOn && medical, light = lite, medical = medical), hits.map(::src), reserve.map(::src), reply)
                         if (hot != null) reply.text += "\n\n_The phone is warm (${hot.toInt()} °C), so this answer is shorter and uses fewer pages (Qwen light mode)._"
                         hits = used.mapNotNull { it.ref as? Hit }
                     }

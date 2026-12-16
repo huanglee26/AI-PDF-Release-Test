@@ -196,10 +196,19 @@ fun AnswerSettings(s: AppState) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text("Calculators")
-            Text("🧮 Calculators on the Ask screen, and the app's own sums above answers (fluids, doses by weight, eGFR, BMI and more).",
+            Text("The Calculators tab, and the app's own sums above answers (fluids, doses by weight, eGFR, BMI and more).",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Switch(s.calcOn, { s.changeCalc(it) })
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Medical tools")
+            Text("Medical calculators, dose sums, asking for the weight, and medical examples. Turn off to use the app for any course: " +
+                "search, answers, quizzes and the general calculators (percent, units, averages, GWA…) stay.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(s.medical, { s.changeMedical(it) })
     }
     var checkOpen by remember { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically) {

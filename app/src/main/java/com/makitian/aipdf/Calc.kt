@@ -736,16 +736,117 @@ object Calc {
             means = when { v > 2 -> "over 2: cirrhosis likely (WHO)"; v < 0.5 -> "under 0.5: significant fibrosis unlikely"; else -> "0.5–2: in between" })
     }
 
+    // ---------------- general calculators (any course) ----------------
+
+    private fun fmt(v: Double, dp: Int = 2): String {
+        val f = Math.pow(10.0, dp.toDouble()); val r = Math.round(v * f) / f
+        return if (abs(r - r.roundToLong()) < 1e-9) String.format(java.util.Locale.US, "%,d", r.roundToLong()) else String.format(java.util.Locale.US, "%,." + dp + "f", r).trimEnd('0').trimEnd('.')
+    }
+    /** "90, 85; 88 92" → the numbers. */
+    fun numbers(t: String): List<Double> = Regex("-?\\d+(?:\\.\\d+)?").findAll(t.replace(Regex("(?<=\\d),(?=\\d{3}\\b)"), "")).map { it.value.toDouble() }.toList()
+
+    fun percent(mode: Int, x: Double, y: Double): Line? = when (mode) {
+        0 -> Line("Percentage", "${fmt(x)}% of ${fmt(y)} = ${fmt(x)} ÷ 100 × ${fmt(y)}", fmt(x / 100 * y), 0)
+        1 -> if (y == 0.0) null else Line("Percentage", "${fmt(x)} ÷ ${fmt(y)} × 100", "${fmt(x / y * 100)}%", 0)
+        else -> if (x == 0.0) null else Line("Percent change", "(${fmt(y)} − ${fmt(x)}) ÷ ${fmt(x)} × 100", "${if (y >= x) "+" else ""}${fmt((y - x) / x * 100)}%", 0,
+            means = if (y >= x) "an increase" else "a decrease")
+    }
+
+    /** Units: factor to the base unit of each kind (m, g, mL, s); temperatures handled apart. */
+    private val UNITS: List<Triple<String, String, Double>> = listOf(
+        Triple("mm", "length", 0.001), Triple("cm", "length", 0.01), Triple("m", "length", 1.0), Triple("km", "length", 1000.0),
+        Triple("in", "length", 0.0254), Triple("ft", "length", 0.3048), Triple("yd", "length", 0.9144), Triple("mi", "length", 1609.344),
+        Triple("mg", "mass", 0.001), Triple("g", "mass", 1.0), Triple("kg", "mass", 1000.0), Triple("oz", "mass", 28.349523125), Triple("lb", "mass", 453.59237),
+        Triple("mL", "volume", 1.0), Triple("L", "volume", 1000.0), Triple("tsp", "volume", 4.92892159375), Triple("tbsp", "volume", 14.78676478125),
+        Triple("fl oz", "volume", 29.5735295625), Triple("cup", "volume", 236.5882365), Triple("gal", "volume", 3785.411784),
+        Triple("min", "time", 60.0), Triple("hour", "time", 3600.0), Triple("day", "time", 86400.0), Triple("week", "time", 604800.0),
+        Triple("°C", "temperature", 0.0), Triple("°F", "temperature", 0.0), Triple("K", "temperature", 0.0))
+    val UNIT_NAMES = UNITS.map { it.first }
+
+    fun convert(v: Double, from: String, to: String): Line? {
+        val a = UNITS.firstOrNull { it.first == from } ?: return null; val b = UNITS.firstOrNull { it.first == to } ?: return null
+        if (a.second != b.second) return Line("Unit converter", "$from is ${a.second}, $to is ${b.second}", "can't convert", 0, means = "pick two units of the same kind")
+        if (a.second == "temperature") {
+            val c = when (from) { "°F" -> (v - 32) * 5 / 9; "K" -> v - 273.15; else -> v }
+            val r = when (to) { "°F" -> c * 9 / 5 + 32; "K" -> c + 273.15; else -> c }
+            return Line("Unit converter", "${fmt(v)} $from", "${fmt(r)} $to", 0)
+        }
+        return Line("Unit converter", "${fmt(v, 4)} $from × ${fmt(a.third / b.third, 6)}", "${fmt(v * a.third / b.third, 4)} $to", 0)
+    }
+
+    fun stats(xs: List<Double>): List<Line> {
+        if (xs.isEmpty()) return emptyList()
+        val n = xs.size; val mean = xs.average(); val s = xs.sorted()
+        val med = if (n % 2 == 1) s[n / 2] else (s[n / 2 - 1] + s[n / 2]) / 2
+        val out = arrayListOf(Line("Count", "", "$n", 0), Line("Mean", "${fmt(xs.sum())} ÷ $n", fmt(mean, 3), 0), Line("Median", "middle of the sorted values", fmt(med, 3), 0),
+            Line("Lowest – highest", "", "${fmt(s.first(), 3)} – ${fmt(s.last(), 3)}", 0))
+        if (n >= 2) out += Line("Standard deviation (sample)", "√(Σ(x − mean)² ÷ ${n - 1})", fmt(Math.sqrt(xs.sumOf { (it - mean) * (it - mean) } / (n - 1)), 3), 0)
+        return out
+    }
+
+    fun weighted(values: List<Double>, weights: List<Double>): Line? {
+        if (values.isEmpty() || values.size != weights.size || weights.sum() == 0.0) return null
+        return Line("Weighted average", "Σ(value × weight) ÷ Σweight = ${fmt(values.zip(weights).sumOf { it.first * it.second })} ÷ ${fmt(weights.sum())}",
+            fmt(values.zip(weights).sumOf { it.first * it.second } / weights.sum(), 4), 0)
+    }
+
+    fun proportion(a: Double, b: Double, c: Double): Line? = if (a == 0.0) null else Line("Proportion", "${fmt(a)} : ${fmt(b)} = ${fmt(c)} : x → x = ${fmt(b)} × ${fmt(c)} ÷ ${fmt(a)}", fmt(b * c / a, 4), 0)
+
+    /** "15/6/2026", "2026-06-15" or "15 6 2026" → a date (day first unless the year comes first). */
+    fun date(t: String): java.time.LocalDate? = runCatching {
+        val n = Regex("\\d+").findAll(t).map { it.value.toInt() }.toList()
+        if (n.size != 3) return null
+        if (n[0] > 31) java.time.LocalDate.of(n[0], n[1], n[2]) else java.time.LocalDate.of(if (n[2] < 100) 2000 + n[2] else n[2], n[1], n[0])
+    }.getOrNull()
+
+    fun daysBetween(a: java.time.LocalDate, b: java.time.LocalDate): Line {
+        val d = java.time.temporal.ChronoUnit.DAYS.between(a, b)
+        return Line("Days between", "$a to $b", "${fmt(abs(d).toDouble())} days", 0, means = "${abs(d) / 7} weeks ${abs(d) % 7} days" + if (d < 0) " (the second date is earlier)" else "")
+    }
+
+    fun interest(p: Double, ratePct: Double, years: Double, perYear: Int): List<Line> {
+        val r = ratePct / 100
+        val amount = if (perYear == 0) p * (1 + r * years) else p * Math.pow(1 + r / perYear, perYear * years)
+        val how = if (perYear == 0) "${fmt(p)} × (1 + ${fmt(r, 4)} × ${fmt(years)})" else "${fmt(p)} × (1 + ${fmt(r, 4)} ÷ $perYear)^($perYear × ${fmt(years)})"
+        return listOf(Line(if (perYear == 0) "Simple interest: amount" else "Compound interest: amount", how, fmt(amount), 0),
+            Line("Interest earned", "${fmt(amount)} − ${fmt(p)}", fmt(amount - p), 0))
+    }
+
+    /** Calculators any course can use; the rest are medical (Settings → Medical tools). */
+    val GENERAL = setOf("Percentage", "Unit converter", "Average and spread", "Weighted average (GWA)", "Proportion", "Days between dates", "Interest")
+    fun isMedical(c: Calculator) = c.name !in GENERAL
+
+    /** The groups shown in the Calculators tab. */
+    fun group(c: Calculator): String = when (c.name) {
+        in GENERAL -> "General"
+        "BMI", "Body surface area", "Ideal and adjusted body weight", "Dose by weight", "Steroid equivalents", "Pack-years" -> "Body and doses"
+        "Maintenance fluids", "Burns fluid (Parkland)", "Fluid deficit", "Corrected sodium", "Corrected calcium", "Anion gap", "Delta ratio", "Winter's formula",
+        "Serum osmolality", "Osmolal gap", "Free water deficit", "Sodium change per litre (Adrogué–Madias)", "Anion gap corrected for albumin" -> "Fluids and electrolytes"
+        "eGFR and creatinine clearance", "FENa", "FEUrea", "Child-Pugh", "MELD", "FIB-4", "APRI", "SAAG", "Glasgow-Blatchford", "BISAP", "Alvarado" -> "Kidney, liver and gut"
+        "Mean arterial pressure", "QTc", "A–a gradient", "CHA₂DS₂-VASc", "HAS-BLED", "Wells (PE)", "Wells (DVT)", "PERC rule", "HEART score", "Absolute neutrophil count",
+        "Reticulocyte index", "LDL cholesterol (Friedewald)", "Light's criteria", "CURB-65" -> "Heart, lungs and blood"
+        "Glasgow Coma Scale", "qSOFA", "NEWS2", "ABCD²", "Centor (McIsaac)" -> "Scores and triage"
+        "APGAR", "Bishop score", "Child by age", "Due date and age of gestation" -> "Women and children"
+        "PHQ-9", "GAD-7" -> "Mental health"
+        else -> "Other"
+    }
+    val GROUPS = listOf("General", "Body and doses", "Fluids and electrolytes", "Kidney, liver and gut", "Heart, lungs and blood", "Scores and triage",
+        "Women and children", "Mental health", "Other")
+
     // ---------------- the calculator picker's list ----------------
 
     /** A value to fill in: a number, or one of [choices]. */
-    class Field(val key: String, val label: String, val unit: String = "", val choices: List<String> = emptyList(), val optional: Boolean = false)
+    /** [text]: typed freely (a list of numbers, a date), not just one number. */
+    class Field(val key: String, val label: String, val unit: String = "", val choices: List<String> = emptyList(), val optional: Boolean = false,
+                val text: Boolean = false)
 
     /** A calculator: its name, what it's for, what to fill in, and the working for the values given (empty until they're all there). */
     class Calculator(val name: String, val about: String, val fields: List<Field>, val run: (Map<String, String>) -> List<Line>)
 
     private fun Map<String, String>.n(k: String) = this[k]?.trim()?.replace(",", ".")?.toDoubleOrNull()
 
+    private val PCT = listOf("X% of Y", "X is what % of Y", "% change from X to Y")
+    private val INTEREST = listOf("Simple", "Compounded yearly", "Compounded quarterly", "Compounded monthly", "Compounded daily")
     private val PERC = listOf("a" to "Age 50 or more", "h" to "Pulse 100 or more", "s" to "SpO₂ under 95%", "l" to "One leg swollen", "b" to "Coughing up blood",
         "su" to "Surgery or trauma in the past 4 weeks", "p" to "Previous DVT or PE", "o" to "Oestrogen (pill, HRT)")
     private val BISAP = listOf("b" to "BUN over 25 mg/dL (urea over 8.9 mmol/L)", "m" to "Impaired mental state", "s" to "SIRS (2 or more criteria)", "a" to "Age over 60", "p" to "Pleural effusion")
@@ -875,6 +976,31 @@ object Calc {
         Calculator("MELD", "Liver disease: 3-month mortality",
             listOf(Field("b", "Bilirubin", "mg/dL"), Field("i", "INR"), Field("c", "Creatinine", "mg/dL"), Field("d", "Dialysis twice in the past week", choices = listOf("No", "Yes")))) { v ->
             val b = v.n("b"); val i = v.n("i"); val c = v.n("c"); if (b != null && i != null && c != null && b > 0 && i > 0 && c > 0) listOf(meld(b, i, c, v["d"] == "Yes")) else emptyList()
+        },
+        Calculator("Percentage", "A percent of a number, what percent one is of another, or the change",
+            listOf(Field("m", "Find", choices = PCT), Field("x", "X"), Field("y", "Y"))) { v ->
+            val x = v.n("x"); val y = v.n("y"); val m = PCT.indexOf(v["m"]); if (x == null || y == null || m < 0) emptyList() else listOfNotNull(percent(m, x, y))
+        },
+        Calculator("Unit converter", "Length, weight, volume, time and temperature",
+            listOf(Field("v", "Value"), Field("f", "From", choices = UNIT_NAMES), Field("t", "To", choices = UNIT_NAMES))) { v ->
+            val x = v.n("v"); val f = v["f"]; val t = v["t"]; if (x == null || f == null || t == null) emptyList() else listOfNotNull(convert(x, f, t))
+        },
+        Calculator("Average and spread", "Mean, median, range and standard deviation of a list",
+            listOf(Field("x", "Numbers (separated by commas or spaces)", text = true))) { v -> stats(numbers(v["x"] ?: "")) },
+        Calculator("Weighted average (GWA)", "Grades weighted by units (or any values by weights)",
+            listOf(Field("x", "Grades or values", text = true), Field("w", "Units or weights, in the same order", text = true))) { v ->
+            listOfNotNull(weighted(numbers(v["x"] ?: ""), numbers(v["w"] ?: "")))
+        },
+        Calculator("Proportion", "a : b = c : x (rule of three)",
+            listOf(Field("a", "a"), Field("b", "b"), Field("c", "c"))) { v -> val a = v.n("a"); val b = v.n("b"); val c = v.n("c"); if (a != null && b != null && c != null) listOfNotNull(proportion(a, b, c)) else emptyList() },
+        Calculator("Days between dates", "Day/month/year, e.g. 15/6/2026",
+            listOf(Field("a", "From", text = true), Field("b", "To", text = true))) { v ->
+            val a = date(v["a"] ?: ""); val b = date(v["b"] ?: ""); if (a != null && b != null) listOf(daysBetween(a, b)) else emptyList()
+        },
+        Calculator("Interest", "Simple or compound interest on an amount",
+            listOf(Field("p", "Amount"), Field("r", "Rate", "% a year"), Field("y", "Years"), Field("k", "Interest", choices = INTEREST))) { v ->
+            val p0 = v.n("p"); val r = v.n("r"); val y = v.n("y"); val k = INTEREST.indexOf(v["k"])
+            if (p0 == null || r == null || y == null || k < 0) emptyList() else interest(p0, r, y, listOf(0, 1, 4, 12, 365)[k])
         },
         Calculator("NEWS2", "Early warning score for an acutely ill adult",
             listOf(Field("rr", "Breathing rate", "/min"), Field("s", "SpO₂", "%"), Field("o", "On oxygen", choices = listOf("No", "Yes")), Field("bp", "Systolic BP", "mmHg"),

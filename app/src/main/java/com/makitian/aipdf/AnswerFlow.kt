@@ -27,6 +27,8 @@ class Ask(
     val image: String? = null, val calcOn: Boolean = true,
     /** Light mode (Qwen): one AI pass per answer; the app's own checks stand in for the AI's re-read, and "Ask next" comes on request. */
     val light: Boolean = false,
+    /** Medical tools on (Settings): asking back for a weight, and adding a drug's maximum dose. */
+    val medical: Boolean = true,
 )
 
 /**
@@ -274,12 +276,12 @@ class AnswerFlow(
         // the patient the answer talks about is the one asked about ("a 70 kg child" for a 65-year-old man → "a 70 kg patient")
         text = AnswerKit.samePatient(text, q)
         if (notFound) text = text.trim() + "\n\nThe closest passages are linked below. Open one to check it yourself."
-        else if (!a.compare) AnswerKit.askBack(a.typed, srcs.map { it.text })?.takeIf { calcLines.isEmpty() }?.let { text += "\n\n$it" }
+        else if (!a.compare && a.medical) AnswerKit.askBack(a.typed, srcs.map { it.text })?.takeIf { calcLines.isEmpty() }?.let { text += "\n\n$it" }
         // a cited page that's a badly read scan: say so, so its numbers are checked on the page
         if (!notFound) srcs.indices.filter { i -> Regex("\\[(?:\\d+\\s*,\\s*)*${i + 1}(?:\\s*,\\s*\\d+)*\\]").containsMatchIn(text) && AnswerKit.damaged(srcs[i].text) }
             .takeIf { it.isNotEmpty() }?.let { text += "\n\n" + AnswerKit.scanNote(it.map { i -> i + 1 }) }
         // asked for a maximum and the answer leaves out the one the book gives: add it
-        if (!notFound && !a.compare) AnswerKit.maxNote(q, text, srcs.map { it.text })?.let { text += "\n\n$it" }
+        if (!notFound && !a.compare && a.medical) AnswerKit.maxNote(q, text, srcs.map { it.text })?.let { text += "\n\n$it" }
         if (calcText.isNotEmpty()) text = calcText + "\n\n" + text + (if (corrected) "\n\n" + AnswerKit.CORRECTED_NOTE else "") +
             if (Calc.disagrees(calcLines, text)) "\n\n" + Calc.DISAGREE else ""
         view.text = text

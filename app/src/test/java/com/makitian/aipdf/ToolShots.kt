@@ -72,4 +72,12 @@ class ToolShots {
             }
         }
     }
+
+    @Test fun calculatorsTab() = shot("calc-tab", "Search calculators", "⭐ Favourites", "Percentage", "Body and doses") {
+        CalculatorsScreen(true, setOf("BMI", "Percentage"), listOf("eGFR and creatinine clearance"), {}, {})
+    }
+    @Test fun calculatorsTabGeneral() {
+        shot("calc-tab-general", "Unit converter", "Medical calculators are hidden") { CalculatorsScreen(false, emptySet(), emptyList(), {}, {}) }
+        assertTrue("no medical ones", rule.onAllNodesWithText("BMI", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+    }
 }

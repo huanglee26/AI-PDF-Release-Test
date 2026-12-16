@@ -59,18 +59,34 @@ fun SettingsScreen(vm: MainVM, onClose: () -> Unit) {
                             Text("${m.note} · ${if (m.sizeMb >= 1000) "%.1f GB".format(m.sizeMb / 1000f) else "${m.sizeMb} MB"}" +
                                 if (m.gated && !have) " · needs a token (see Advanced)" else "",
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            if (have && !active) TextButton({ vm.deleteModel(m) }, contentPadding = PaddingValues(0.dp)) { Text("Delete") }
+                            val off = !have && m.file in vm.offloaded
+                            if (off) Text("Offloaded: brings it back with one tap (downloads again)", style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary)
+                            if (have && !active) Row {
+                                TextButton({ vm.offloadModel(m) }, contentPadding = PaddingValues(0.dp)) { Text("Offload") }
+                                Spacer(Modifier.width(12.dp))
+                                TextButton({ vm.deleteModel(m) }, contentPadding = PaddingValues(0.dp)) { Text("Delete") }
+                            }
                         }
                         when {
                             active -> Text("In use", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                             have -> Button({ vm.useModel(m) }) { Text("Use") }
+                            m.file in vm.offloaded -> Button({ vm.bringBack(m) }, enabled = vm.dlText == null) { Text("Bring back") }
                             else -> Button({ vm.download(m) }, enabled = vm.dlText == null && (!m.gated || vm.hfToken.isNotBlank())) { Text("Download") }
                         }
                     }
                 }
             }
-            Text("Tip: download on Wi-Fi. Downloads continue in the background.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Tip: download on Wi-Fi. Downloads continue in the background. Offload frees a model's space but keeps it in this list; " +
+                "Delete removes it completely.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Offload models not used in 30 days")
+                    Text("Never the one in use. Bringing one back downloads it again (Wi-Fi is best).", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(vm.autoOffload, { vm.changeAutoOffload(it) })
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Use graphics chip (GPU)")
@@ -137,10 +153,19 @@ fun SettingsScreen(vm: MainVM, onClose: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Calculators")
-                    Text("🧮 Calculators on the Ask screen, and the app's own sums above answers (fluids, doses by weight, eGFR, BMI and more).",
+                    Text("The Calculators tab, and the app's own sums above answers (fluids, doses by weight, eGFR, BMI and more).",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Switch(vm.calcOn, { vm.changeCalc(it) })
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Medical tools")
+                    Text("Medical calculators, dose sums, asking for the weight, and medical examples. Turn off to use the app for any course: " +
+                        "search, answers, quizzes and the general calculators (percent, units, averages, GWA…) stay.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(vm.medical, { vm.changeMedical(it) })
             }
             var checkOpen by remember { mutableStateOf(false) }
             Row(verticalAlignment = Alignment.CenterVertically) {

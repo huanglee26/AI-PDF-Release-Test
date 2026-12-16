@@ -58,7 +58,9 @@ private val GUIDE = listOf(
             "qSOFA, Wells (PE and DVT), HAS-BLED, Alvarado, Bishop, child weight and tube size by age, Light's criteria, PHQ-9 and GAD-7.",
         "New: NEWS2, PERC, BISAP, HEART, ABCD², Glasgow-Blatchford, SAAG, due date and age of gestation, albumin-corrected anion gap, FIB-4 and APRI.",
         "When an answer is an algorithm, tap Steps under it to follow it one question at a time, with Yes and No.",
-        "Don't need them? Settings → Calculators turns off the 🧮 button and the app's sums."),
+        "All of them are in the Calculators tab: search, tap ☆ to make a favourite, and the ones you used last come first.",
+        "General ones for any course too: percent, unit converter, average and spread, weighted average (GWA), proportion, days between dates, interest.",
+        "Not studying medicine? Settings → Medical tools off hides the medical calculators and dose sums. Settings → Calculators off hides the tab."),
     "Without an AI model" to listOf(
         "Search still works: results come grouped by book, with the best lines in bullets, doses in bold and tables as small tables.",
         "Narrow them with the chips: folder, book, type, or only matches from tables. Type in \"Search within results\" to find a word.",

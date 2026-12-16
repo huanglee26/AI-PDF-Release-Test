@@ -202,7 +202,7 @@ fun App(vm: MainVM) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         if (tab == 0) Image(painterResource(R.drawable.logo_mark), null, Modifier.size(26.dp))
                                         if (tab == 0) Spacer(Modifier.width(8.dp))
-                                        Text(listOf("AI-PDF", "Library", "Saved")[tab], fontWeight = FontWeight.SemiBold)
+                                        Text(listOf("AI-PDF", "Library", "Saved", "Calculators")[tab], fontWeight = FontWeight.SemiBold)
                                     }
                                 },
                                 navigationIcon = { IconButton({ scope.launch { drawer.open() } }) { Icon(Icons.Default.Menu, "Menu") } },
@@ -211,7 +211,7 @@ fun App(vm: MainVM) {
                                     if (tab == 0) IconButton({ vm.newChat() }) { Icon(Icons.Outlined.AddComment, "New chat") }
                                 })
                         },
-                        bottomBar = { if (!WindowInsets.isImeVisible) BottomBar(tab) { tab = it } }
+                        bottomBar = { if (!WindowInsets.isImeVisible) BottomBar(tab, vm.calcOn) { tab = it } }
                     ) { pad ->
                         when (tab) {
                             0 -> Column(Modifier.padding(pad).consumeWindowInsets(pad)) {
@@ -219,6 +219,7 @@ fun App(vm: MainVM) {
                                 Composer(vm)
                             }
                             1 -> LibraryScreen(vm, Modifier.padding(pad)) { reading = ReadReq(it, null, emptyList(), null) }
+                            3 -> if (vm.calcOn) CalculatorsScreen(vm.medical, vm.calcFavs, vm.calcRecent, vm::toggleCalcFav, vm::usedCalc, Modifier.padding(pad)) else LaunchedEffect(Unit) { tab = 0 }
                             else -> SavedScreen(vm, Modifier.padding(pad), open)
                         }
                     }
@@ -230,11 +231,12 @@ fun App(vm: MainVM) {
 
 /** Compact 56dp bottom navigation. */
 @Composable
-fun BottomBar(tab: Int, onTab: (Int) -> Unit) {
-    val items = listOf(
+fun BottomBar(tab: Int, calculators: Boolean = true, onTab: (Int) -> Unit) {
+    val items = listOfNotNull(
         Triple("Ask", Icons.Outlined.QuestionAnswer, Icons.Filled.QuestionAnswer),
         Triple("Library", Icons.Outlined.LocalLibrary, Icons.Filled.LocalLibrary),
-        Triple("Saved", Icons.Outlined.BookmarkBorder, Icons.Filled.Bookmark))
+        Triple("Saved", Icons.Outlined.BookmarkBorder, Icons.Filled.Bookmark),
+        if (calculators) Triple("Calculators", Icons.Outlined.Calculate, Icons.Filled.Calculate) else null)
     Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
         Column {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -493,7 +495,7 @@ fun Messages(vm: MainVM, modifier: Modifier, onSource: (Hit, List<String>) -> Un
                     var calcOpen by remember { mutableStateOf(false) }
                     val shareScope = rememberCoroutineScope()
                     SearchResultsView(q, m.terms, ins, Formats::unit, also, onOpen = { r -> m.sources.getOrNull(r.rank)?.let { onSource(it, m.terms) } },
-                        onSearch = { w -> vm.ask(w) }, onCalc = if (vm.calcOn && Calc.weight(q) != null) ({ calcOpen = true }) else null,
+                        onSearch = { w -> vm.ask(w) }, onCalc = if (vm.calcOn && vm.medical && Calc.weight(q) != null) ({ calcOpen = true }) else null,
                         onSharper = if (!vm.sharperReady) ({ vm.changeRerank(true) }) else null,
                         onShare = { t, ps -> shareScope.launch {
                             // pictures of the first few PDF pages go with the text
@@ -502,7 +504,7 @@ fun Messages(vm: MainVM, modifier: Modifier, onSource: (Hit, List<String>) -> Un
                             Figures.shareMany(ctx, t + note, pics.map { it.second })
                         } },
                         picture = { r -> vm.pagePicture(r.fileId, r.page)?.let { f -> android.graphics.BitmapFactory.decodeFile(f.path)?.asImageBitmap() } })
-                    if (calcOpen) CalculatorsDialog(onDismiss = { calcOpen = false })
+                    if (calcOpen) CalculatorsDialog(medical = vm.medical, onDismiss = { calcOpen = false })
                 } else if (m.text.isNotEmpty()) {
                     if (notFound) OutlinedCard(colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
@@ -620,16 +622,14 @@ fun Composer(vm: MainVM) {
     var q by remember { mutableStateOf("") }
     var modeMenu by remember { mutableStateOf(false) }
     var tips by remember { mutableStateOf(false) }
-    var calcs by remember { mutableStateOf(false) }
-    if (calcs) CalculatorsDialog { calcs = false }
     var nudge by remember { mutableStateOf<List<String>?>(null) }
-    if (tips) TipsDialog { tips = false }
+    if (tips) TipsDialog(vm.medical) { tips = false }
     // a very short, broad question: offer clearer versions first (never blocks: "Ask anyway")
     fun send() {
         val t = q.trim()
         val short = Db.terms(t).size <= 2 && t.length < 30 && vm.msgs.isEmpty() && !vm.compareMode &&
             vm.style != "quiz" && vm.style != "cards" && !StudyMaker.isRequest(t)
-        if (vm.suggestClearer && short && nudge == null) { nudge = clearerQuestions(t); return }
+        if (vm.suggestClearer && short && nudge == null) { nudge = SearchKit.clearer(t, vm.medical); return }
         nudge = null; vm.ask(t); q = ""
     }
     val ctx = LocalContext.current
@@ -675,12 +675,7 @@ fun Composer(vm: MainVM) {
                 Surface(onClick = { tips = true }, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
                     Text("💡 Tips", Modifier.padding(10.dp, 4.dp), style = MaterialTheme.typography.labelMedium)
                 }
-                if (vm.calcOn) {
-                    Spacer(Modifier.width(6.dp))
-                    Surface(onClick = { calcs = true }, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
-                        Text("🧮 Calculators", Modifier.padding(10.dp, 4.dp), style = MaterialTheme.typography.labelMedium)
-                    }
-                }
+
             }
             Row(Modifier.heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (compact) IconButton({ modeMenu = true }, Modifier.size(40.dp)) {

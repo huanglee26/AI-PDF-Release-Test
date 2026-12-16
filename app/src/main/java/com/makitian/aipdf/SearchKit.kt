@@ -332,9 +332,11 @@ object SearchKit {
      * Clearer, full-sentence versions of a very short question: "management for stye" → "What is the management of stye?",
      * "What causes stye?", "How is stye diagnosed?", "What are the signs and symptoms of stye?". What was asked comes first.
      */
-    fun clearer(q: String): List<String> {
+    fun clearer(q: String, medical: Boolean = true): List<String> {
         var t = q.trim().trimEnd('?', '.', '!', ' ').replace(Regex("\\s+"), " ")
         if (t.isBlank()) return emptyList()
+        // any course: plain study questions
+        if (!medical) return listOf("What is $t?", "Explain $t simply", "Key points about $t", "Examples of $t")
         var asked: Ask? = null
         for ((a, words) in ASKS) {
             val before = Regex("(?i)^(?:the\\s+)?(?:$words)\\s+(?:(?:of|for|in|to|on)\\s+)?(.+)$").find(t)

@@ -513,6 +513,27 @@ class AnswerFlowTest {
         check("every calculator waits for its values", Calc.CALCULATORS.all { c -> runCatching { c.run(emptyMap()) }.getOrNull()?.isEmpty() == true })
     }
 
+    @Test fun generalCalculators() {
+        fun run(name: String, v: Map<String, String>) = Calc.shown(Calc.CALCULATORS.first { it.name == name }.run(v))
+        fun has(r: String, vararg s: String) = check(s.first(), s.all { r.contains(it) }, r)
+        has(run("Percentage", mapOf("m" to "X% of Y", "x" to "15", "y" to "200")), "= **30**")
+        has(run("Percentage", mapOf("m" to "X is what % of Y", "x" to "45", "y" to "60")), "**75%**")
+        has(run("Percentage", mapOf("m" to "% change from X to Y", "x" to "80", "y" to "60")), "**-25%**", "decrease")
+        has(run("Unit converter", mapOf("v" to "5", "f" to "ft", "t" to "cm")), "**152.4 cm**")
+        has(run("Unit converter", mapOf("v" to "98.6", "f" to "°F", "t" to "°C")), "**37 °C**")
+        has(run("Unit converter", mapOf("v" to "1", "f" to "kg", "t" to "cm")), "can't convert")
+        has(run("Average and spread", mapOf("x" to "2, 4, 4, 4, 5, 5, 7, 9")), "Mean", "= **5**", "Median", "= **4.5**", "**2.138**")
+        has(run("Weighted average (GWA)", mapOf("x" to "1.25, 1.5, 2.0", "w" to "3, 3, 2")), "**1.5313**")
+        has(run("Proportion", mapOf("a" to "2", "b" to "3", "c" to "10")), "= **15**")
+        has(run("Days between dates", mapOf("a" to "1/1/2026", "b" to "15/3/2026")), "**73 days**", "10 weeks 3 days")
+        has(run("Interest", mapOf("p" to "10000", "r" to "5", "y" to "2", "k" to "Compounded yearly")), "**11,025**", "**1,025**")
+        has(run("Interest", mapOf("p" to "10000", "r" to "5", "y" to "2", "k" to "Simple")), "**11,000**")
+        check("general set", Calc.CALCULATORS.count { !Calc.isMedical(it) } == 7)
+        check("every calculator has a group", Calc.CALCULATORS.none { Calc.group(it) == "Other" }, Calc.CALCULATORS.filter { Calc.group(it) == "Other" }.map { it.name }.toString())
+        check("numbers keep 1,000 style", Calc.num(1000.0) == "1,000")
+        check("every calculator waits for its values", Calc.CALCULATORS.all { c -> runCatching { c.run(emptyMap()) }.getOrNull()?.isEmpty() == true })
+    }
+
     @Test fun falseNotCoveredIsLookedAtAgain() = runBlocking {
         val gina = Src("GINA", "p.", 221, "Severe exacerbation: give ipratropium bromide with SABA, oral corticosteroids (prednisolone 40–50 mg), controlled oxygen, " +
             "and arrange transfer to acute care. Consider magnesium sulfate for severe exacerbations not responding to initial treatment.")

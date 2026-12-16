@@ -392,8 +392,17 @@ private fun ItemEditor(e: StudyItem, onSave: (StudyItem) -> Unit, onDelete: () -
 
 /** How to ask so the answers come out right. */
 @Composable
-fun TipsDialog(onDismiss: () -> Unit) {
-    val tips = listOf(
+fun TipsDialog(medical: Boolean = true, onDismiss: () -> Unit) {
+    val tips = if (!medical) listOf(
+        "Name the topic and what you need" to "\"Causes of the French Revolution\" works better than \"revolution\".",
+        "One question at a time" to "Ask causes and effects separately; the app also splits two-part questions for you.",
+        "Say what you want back" to "\"List the steps\", \"define in one sentence\", \"compare A and B in a table\".",
+        "Use the book's words" to "The term your book uses finds more than a nickname for it.",
+        "Pick the books" to "\"All books\" at the top → Choose books, to answer from one book or a set.",
+        "Ask follow-ups" to "\"Give an example\" keeps the topic of your last question.",
+        "Pick the style" to "Quick for one fact, Detailed to understand, Quiz or Flashcards to study.",
+        "Check numbers" to "Tap the source to see the page. ⚠️ marks a number that wasn't found on that page.",
+    ) else listOf(
         "Name the topic and who it's for" to "\"First-line treatment of human bite in adults\" works better than \"bite treatment\".",
         "One question at a time" to "Ask causes and treatment separately; the app also splits two-part questions for you.",
         "Say what you want back" to "\"Dose in mg/kg\", \"list the criteria\", \"compare A and B in a table\".",

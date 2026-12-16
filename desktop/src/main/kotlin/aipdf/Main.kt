@@ -326,6 +326,17 @@ class AppState(private val scope: CoroutineScope) {
     /** Sums the app works out itself (maintenance fluids, mg/kg and mL/kg amounts), shown above the AI's answer. */
     var calcOn by mutableStateOf(prefs.getBoolean("calc", true)); private set
     fun changeCalc(on: Boolean) { calcOn = on; prefs.putBoolean("calc", on) }
+    /** Settings → Medical tools: off hides the medical calculators, dose sums and medical shortcuts (the app suits any course). */
+    var medical by mutableStateOf(prefs.getBoolean("medical", true)); private set
+    fun changeMedical(on: Boolean) { medical = on; prefs.putBoolean("medical", on) }
+    /** Calculators tab: ⭐ favourites and recently used. */
+    var calcFavs by mutableStateOf(prefs.get("calcFavs", "").split('\n').filter { it.isNotBlank() }.toSet()); private set
+    var calcRecent by mutableStateOf(prefs.get("calcRecent", "").split('\n').filter { it.isNotBlank() }); private set
+    fun toggleCalcFav(name: String) { calcFavs = if (name in calcFavs) calcFavs - name else calcFavs + name; prefs.put("calcFavs", calcFavs.joinToString("\n")) }
+    fun usedCalc(name: String) {
+        if (calcRecent.firstOrNull() == name) return
+        calcRecent = (listOf(name) + calcRecent).distinct().take(8); prefs.put("calcRecent", calcRecent.joinToString("\n"))
+    }
 
     // ---------- notebooks ----------
     val notes: NoteStore get() = store
@@ -524,7 +535,7 @@ class AppState(private val scope: CoroutineScope) {
                     dlFraction = if (total > 0) got.toFloat() / total else 0f
                     dlText = "Downloading ${m.name}: ${got shr 20} / ${if (total > 0) total shr 20 else m.sizeMb} MB"
                 }) { dlCancel }
-                dlText = null; refreshDownloaded(); use(f.path)
+                dlText = null; refreshDownloaded(); setOffloaded(offloaded - m.name); markUsed(m.name); use(f.path)
             } catch (e: Throwable) {
                 dlText = null
                 if (!dlCancel) dlError = "${e.message ?: "Download failed"}. Check your internet and try again; it resumes where it stopped."
@@ -534,9 +545,31 @@ class AppState(private val scope: CoroutineScope) {
 
     fun cancelDownload() { dlCancel = true }
     fun use(path: String) { modelPath = path; prefs.put("model", path); loadModel(path) }
-    fun use(m: ModelInfo) { Models.local(m, modelDir)?.let { use(it.path) } }
+    fun use(m: ModelInfo) { Models.local(m, modelDir)?.let { markUsed(m.name); if (m.name in offloaded) setOffloaded(offloaded - m.name); use(it.path) } }
+
+    // ---------- offload: the file goes, the model stays in the list and comes back with one click ----------
+    var offloaded by mutableStateOf(prefs.get("offloaded", "").split('\n').filter { it.isNotBlank() }.toSet()); private set
+    var autoOffload by mutableStateOf(prefs.getBoolean("autoOffload", false)); private set
+    private fun setOffloaded(s: Set<String>) { offloaded = s; prefs.put("offloaded", s.joinToString("\n")) }
+    private fun markUsed(name: String) = prefs.putLong("used_$name", System.currentTimeMillis())
+    fun changeAutoOffload(on: Boolean) { autoOffload = on; prefs.putBoolean("autoOffload", on); if (on) offloadUnused() }
+    /** The file is deleted to free space; the model stays listed and downloads again when you bring it back. */
+    fun offload(m: ModelInfo) {
+        val f = Models.local(m, modelDir) ?: return
+        if (modelPath == f.path) return
+        f.delete(); setOffloaded(offloaded + m.name); refreshDownloaded()
+    }
+    private fun offloadUnused() = runCatching {
+        val month = 30L * 24 * 3600 * 1000
+        Models.LIST.filter { it.name in downloaded && !isActive(it) }.forEach { m ->
+            val used = prefs.getLong("used_${m.name}", Models.local(m, modelDir)?.lastModified() ?: System.currentTimeMillis())
+            if (System.currentTimeMillis() - used > month) offload(m)
+        }
+    }
+    init { scope.launch(Dispatchers.IO) { delay(5000); if (autoOffload) offloadUnused() } }
 
     fun delete(m: ModelInfo) {
+        setOffloaded(offloaded - m.name)
         val f = Models.local(m, modelDir) ?: return
         if (modelPath == f.path) { ai?.close(); ai = null; modelPath = null; prefs.remove("model"); modelInfo = "None — search-only mode" }
         f.delete(); refreshDownloaded()
@@ -573,7 +606,8 @@ class AppState(private val scope: CoroutineScope) {
         }
     }
 
-    private fun logTiming(line: String) { timings = (listOf(line) + timings).take(10); prefs.put("timings", timings.joinToString("\n")) }
+    private fun logTiming(line: String) {
+        Models.LIST.firstOrNull { isActive(it) }?.let { markUsed(it.name) } timings = (listOf(line) + timings).take(10); prefs.put("timings", timings.joinToString("\n")) }
 
     /** "Ask next" questions for an answer, on request (Qwen light mode writes none by itself). */
     fun suggestNext(m: Msg) {
@@ -819,7 +853,7 @@ class AppState(private val scope: CoroutineScope) {
                             more = { s -> withTables(store.search(TextUtil.expand(s), category, 3, TextUtil.terms(s), picked, meaningOf(s), question = s)).let(::srcs) },
                         )
                         val used = flow.write(Ask(AnswerKit.followUp(question, prevCase), AnswerKit.followUp(typed, prevCase), prevQ, prevA, st, freedom, compare, max,
-                            if (discuss && !lite) max * 2 else max, if (lite) 3200 else if (image != null) 3800 else 5400, image, calcOn, light = lite), srcs(hits), srcs(reserve), reply)
+                            if (discuss && !lite) max * 2 else max, if (lite) 3200 else if (image != null) 3800 else 5400, image, calcOn && medical, light = lite, medical = medical), srcs(hits), srcs(reserve), reply)
                         hits = used.mapNotNull { it.ref as? Hit }
                     }
                 }
@@ -1184,6 +1218,7 @@ fun App(s: AppState) {
                         NavigationRailItem(tab == 0 && reading == null, { tab = 0; reading = null }, { Icon(Icons.Outlined.QuestionAnswer, null) }, label = { Text("Ask") })
                         NavigationRailItem(tab == 1 && reading == null, { tab = 1; reading = null }, { Icon(Icons.Outlined.LocalLibrary, null) }, label = { Text("Library") })
                         NavigationRailItem(tab == 2 && reading == null, { tab = 2; reading = null }, { Icon(Icons.Outlined.BookmarkBorder, null) }, label = { Text("Saved") })
+                        if (s.calcOn) NavigationRailItem(tab == 5 && reading == null, { tab = 5; reading = null }, { Icon(Icons.Outlined.Calculate, null) }, label = { Text("Calculators") })
                         NavigationRailItem(tab == 4 && reading == null, { tab = 4; reading = null }, { Icon(Icons.Outlined.Image, null) }, label = { Text("Pictures") })
                         NavigationRailItem(tab == 3 && reading == null, { tab = 3; reading = null }, { Icon(Icons.Outlined.Settings, null) }, label = { Text("Settings") })
                     }
@@ -1201,6 +1236,7 @@ fun App(s: AppState) {
                             tab == 1 -> LibraryScreen(s) { reading = ReadReq(it, null, emptyList(), null) }
                             tab == 2 -> SavedScreen(s, open)
                             tab == 4 -> PicturesScreen(s) { b, p -> reading = ReadReq(b, p, emptyList(), null) }
+                            tab == 5 && s.calcOn -> Box(Modifier.widthIn(max = 900.dp)) { CalculatorsScreen(s.medical, s.calcFavs, s.calcRecent, s::toggleCalcFav, s::usedCalc) }
                             else -> SettingsScreen(s)
                         }
                     }
@@ -1268,17 +1304,16 @@ fun AskScreen(s: AppState, open: (Hit, List<String>) -> Unit) {
     var modeMenu by remember { mutableStateOf(false) }
     var history by remember { mutableStateOf(false) }
     var tips by remember { mutableStateOf(false) }
-    var calcs by remember { mutableStateOf(false) }
-    if (calcs) CalculatorsDialog { calcs = false }
+
     var nudge by remember { mutableStateOf<List<String>?>(null) }
-    if (tips) TipsDialog { tips = false }
+    if (tips) TipsDialog(s.medical) { tips = false }
     // a very short, broad question: offer clearer versions first (never blocks: "Ask anyway")
     fun send() {
         val t = q.trim()
         if (t.isEmpty()) return
         val short = TextUtil.terms(t).size <= 2 && t.length < 30 && s.msgs.isEmpty() && !s.compareMode &&
             s.style != "quiz" && s.style != "cards" && !StudyMaker.isRequest(t)
-        if (s.suggestClearer && short && nudge == null) { nudge = clearerQuestions(t); return }
+        if (s.suggestClearer && short && nudge == null) { nudge = SearchKit.clearer(t, s.medical); return }
         nudge = null; s.ask(t); q = ""
     }
     val clipboard = LocalClipboardManager.current
@@ -1321,7 +1356,7 @@ fun AskScreen(s: AppState, open: (Hit, List<String>) -> Unit) {
                             val also = remember(q) { (TextUtil.terms(TextUtil.expand(q)) - TextUtil.terms(q).toSet()).filter { it.length >= 3 } }
                             var calcOpen by remember { mutableStateOf(false) }
                             SearchResultsView(q, m.terms, ins, Formats::unit, also, onOpen = { r -> m.sources.getOrNull(r.rank)?.let { open(it, m.terms) } },
-                                onSearch = { w -> s.ask(w) }, onCalc = if (s.calcOn && Calc.weight(q) != null) ({ calcOpen = true }) else null,
+                                onSearch = { w -> s.ask(w) }, onCalc = if (s.calcOn && s.medical && Calc.weight(q) != null) ({ calcOpen = true }) else null,
                                 onSharper = if (!s.sharperReady) ({ s.changeRerank(true) }) else null,
                                 onShare = { t, ps -> pickSave("Search results for an AI.md")?.let { f ->
                                     // pictures of the first few PDF pages are saved next to it, to attach with the text
@@ -1332,7 +1367,7 @@ fun AskScreen(s: AppState, open: (Hit, List<String>) -> Unit) {
                                     } }
                                 } },
                                 picture = { r -> s.pagePicture(r.fileId, r.page)?.let { pf -> org.jetbrains.skia.Image.makeFromEncoded(pf.readBytes()).toComposeImageBitmap() } })
-                            if (calcOpen) CalculatorsDialog { calcOpen = false }
+                            if (calcOpen) CalculatorsDialog(medical = s.medical) { calcOpen = false }
                         } else if (m.text.isNotEmpty()) {
                             if (notFound) OutlinedCard(colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
@@ -1433,7 +1468,6 @@ fun AskScreen(s: AppState, open: (Hit, List<String>) -> Unit) {
                 }
                 AssistChip({ tips = true }, { Text("💡 Tips") })
                 Spacer(Modifier.width(6.dp))
-                if (s.calcOn) AssistChip({ calcs = true }, { Text("🧮 Calculators") })
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TextField(q, { q = it }, Modifier.weight(1f).onPreviewKeyEvent { e ->
@@ -1594,11 +1628,18 @@ fun SettingsScreen(s: AppState) {
                                 " · needs ${m.minRamGb} GB memory" + (if (m.big) ", ${m.vramGb} GB graphics memory for full speed" else ""),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = when (fit) { Fit.GOOD -> MaterialTheme.colorScheme.primary; Fit.NO -> MaterialTheme.colorScheme.error; else -> MaterialTheme.colorScheme.onSurfaceVariant })
-                            if (have && !active) TextButton({ s.delete(m) }, contentPadding = PaddingValues(0.dp)) { Text("Delete") }
+                            if (!have && m.name in s.offloaded) Text("Offloaded: brings it back with one click (downloads again)",
+                                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            if (have && !active) Row {
+                                TextButton({ s.offload(m) }, contentPadding = PaddingValues(0.dp)) { Text("Offload") }
+                                Spacer(Modifier.width(12.dp))
+                                TextButton({ s.delete(m) }, contentPadding = PaddingValues(0.dp)) { Text("Delete") }
+                            }
                         }
                         when {
                             active -> Text("In use", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                             have -> Button({ s.use(m) }) { Text("Use") }
+                            m.name in s.offloaded -> Button({ s.download(m) }, enabled = s.dlText == null) { Text("Bring back") }
                             fit == Fit.NO -> OutlinedButton({ s.download(m) }, enabled = s.dlText == null) { Text("Download anyway") }
                             else -> Button({ s.download(m) }, enabled = s.dlText == null) { Text("Download") }
                         }
@@ -1608,6 +1649,14 @@ fun SettingsScreen(s: AppState) {
         }
         Text("Gemma 4 E2B/E4B can also read figures (charts, flowcharts). The bigger models answer better but read only the text.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Offload models not used in 30 days")
+                Text("Offload frees a model's space but keeps it in the list (it downloads again when you bring it back); Delete removes it completely. " +
+                    "Never the one in use.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Switch(s.autoOffload, { s.changeAutoOffload(it) })
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Use graphics card (GPU)")
