@@ -520,7 +520,7 @@ class AppState(private val scope: CoroutineScope) {
 
     /** The sources the AI would get for a question (without the AI's extra keywords). */
     fun findSources(question: String, limit: Int = 5, opts: SearchKit.Opts = SearchKit.Opts()): List<Hit> =
-        store.search(TextUtil.expand(SearchKit.ageless(question)), null, limit, TextUtil.terms(SearchKit.ageless(question)), null, meaningOf(question),
+        store.search(TextUtil.expand(SearchKit.ageless(question)), null, limit, TextUtil.terms(SearchKit.ageless(SearchKit.focus(question, rq))), null, meaningOf(question),
             question = question, rerank = if (opts.rerank) rerankFor(question) else null, opts = opts)
 
     fun runCheck(probes: List<SearchKit.Probe>, opts: SearchKit.Opts = SearchKit.Opts()): List<SearchKit.ProbeResult> =
@@ -753,7 +753,7 @@ class AppState(private val scope: CoroutineScope) {
         val question = q.trim(); val st = style; val compare = compareMode
         val prevQ = msgs.lastOrNull { it.user }?.text
         // the question before, itself joined to the one before it when it was a short follow-up (for "the weight is 70kg")
-        val prevCase = msgs.filter { it.user }.map { it.text }.takeLast(2).let { if (it.size == 2) AnswerKit.followUp(it[1], it[0]) else it.lastOrNull() }
+        val prevCase = AnswerKit.before(question, msgs.filter { it.user }.map { it.text })
         // (search results without an AI model aren't an answer to build on)
         val prevA = msgs.lastOrNull { !it.user }?.text?.takeIf { ai != null && it.isNotBlank() && !ResultKit.isResults(it) }
         // "quiz me on …", "make flashcards on …", or the Quiz / Flashcards answer styles: make a study deck
@@ -785,7 +785,7 @@ class AppState(private val scope: CoroutineScope) {
                 // what was typed, for weights and doses (spelling fixes never touch numbers, but sums use the original anyway)
                 val typed = question
                 val question = TextUtil.applyFixes(question, fixes)
-                val rq = if (prevQ != null && TextUtil.terms(question).size < 4) "$question $prevQ" else question
+                val rq = if (prevQ != null && TextUtil.terms(question).size < 4) "$question " + (if (AnswerKit.topic(question).isEmpty()) prevCase ?: prevQ else prevQ) else question
                 // widen the search: built-in synonyms, plus the AI's own keywords when a model is loaded
                 if (model != null) reply.status = "Finding related terms…"
                 var aiWords = ""
@@ -810,7 +810,7 @@ class AppState(private val scope: CoroutineScope) {
                 // the passages for the AI, and the next best ones in reserve (used when one of them doesn't help)
                 val spare = if (compare) 0 else 4
                 val found = when {
-                    compare -> store.search(sq, inShelves, 40, TextUtil.terms(SearchKit.ageless(question)), picked, qv, question = rq, opts = SearchKit.Opts(focus = false)).distinctBy { it.fileId }.take(4)
+                    compare -> store.search(sq, inShelves, 40, TextUtil.terms(SearchKit.ageless(SearchKit.focus(question, rq))), picked, qv, question = rq, opts = SearchKit.Opts(focus = false)).distinctBy { it.fileId }.take(4)
                     split -> {
                         val q2 = parts[1] + " " + parts[0]
                         val a = store.search(TextUtil.expand(parts[0]) + " " + aiWords, inShelves, n + spare / 2, TextUtil.terms(parts[0]), picked, meaningOf(parts[0]),
@@ -819,7 +819,7 @@ class AppState(private val scope: CoroutineScope) {
                             question = parts[1], rerank = rerankFor(parts[1]))
                         (0 until n + spare).flatMap { listOfNotNull(a.getOrNull(it), b.getOrNull(it)) }.distinctBy { it.fileId to it.page }.take(n + spare)
                     }
-                    else -> store.search(sq, inShelves, n + spare, TextUtil.terms(SearchKit.ageless(question)), picked, qv, question = rq, rerank = rerankFor(rq))
+                    else -> store.search(sq, inShelves, n + spare, TextUtil.terms(SearchKit.ageless(SearchKit.focus(question, rq))), picked, qv, question = rq, rerank = rerankFor(rq))
                 }
                 var hits = found.take(n)
                 var reserve = found.drop(n)
@@ -830,7 +830,7 @@ class AppState(private val scope: CoroutineScope) {
                 // no AI model: the results are the answer, so look wider (up to 30 passages across books; filters narrow them later)
                 if (model == null && !compare && hits.isNotEmpty()) {
                     reply.status = "Reading the pages…"
-                    val wide = runCatching { store.search(sq, inShelves, 30, TextUtil.terms(SearchKit.ageless(question)), picked, qv, question = rq, rerank = rerankFor(rq),
+                    val wide = runCatching { store.search(sq, inShelves, 30, TextUtil.terms(SearchKit.ageless(SearchKit.focus(question, rq))), picked, qv, question = rq, rerank = rerankFor(rq),
                         opts = SearchKit.Opts(focus = false)) }.getOrDefault(hits)
                     hits = withTables(wide.take(8)) + wide.drop(8)
                 }

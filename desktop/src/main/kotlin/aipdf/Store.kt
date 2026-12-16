@@ -422,7 +422,7 @@ class Store(dbFile: File) : NoteStore {
             val cos = if (vi != null) vc.cosine(qv!!, vi).toDouble() else 0.0
             // passages of books not yet prepared for meaning search keep their keyword score twice, so they aren't pushed down
             val fair = if (vc != null && vi == null) kw.indexOf(id).takeIf { it >= 0 }?.let { 1.0 / (60 + it) } ?: 0.0 else 0.0
-            id to sc + fair + 0.03 * cos + fit.bonus(rows[id]!!.text) + if (rows[id]!!.let { it.fid to it.page } in indexed) 0.012 else 0.0
+            id to sc + fair + 0.03 * cos + fit.bonus(SearchKit.body(rows[id]!!.text)) + if (rows[id]!!.let { it.fid to it.page } in indexed) 0.012 else 0.0
         }.sortedByDescending { it.second }.take(60)
         val labels = if (opts.labels) labelsOf(base.map { rows[it.first]!!.let { r -> r.fid to r.page } }.toSet()) else emptyMap()
         val cands = base.map { (id, sc) -> val r = rows[id]!!; SearchKit.Cand(id, r.fid, r.page, r.text, labels[r.fid to r.page] ?: "", sc) }

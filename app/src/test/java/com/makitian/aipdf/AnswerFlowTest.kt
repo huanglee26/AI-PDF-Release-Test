@@ -614,4 +614,53 @@ class AnswerFlowTest {
         val (found, p1) = ask(listOf(real)); check("the page that says it is used first", found.used.first() === real && !found.text.contains("clearly say") && !p1.first().contains("No source says what"), found.text)
         val (none, p2) = ask(emptyList()); check("said plainly when no page does", none.text.startsWith("_The pages found mention cerebral palsy but don't clearly say what it is.") && p2.first().contains("No source says what cerebral palsy is"), none.text)
     }
+
+    // the page behind the phone's answer of 17 Dec: a table on another disease, whose source line names an article on the one asked about
+    private val credit = "[Chapter 637 – Movement Disorders › FINDINGS (BRAIN)]\n†Other than the classic HSP symptoms, including weakness of the legs.\nAD, dominant; +, occasional; ++, common; +++, characteristic.\n" +
+        "From Reyes AB, Cruz C, et al. A practical approach for cerebral palsy in the clinic. Made Up J. 2014;16:821–844, Table 5, p. 832."
+    private val cpPage = "[Chapter 638 – Encephalopathies › Cerebral palsy]\nChildren with cerebral palsy have delayed motor milestones, stiffness and a scissored gait. Other symptoms are feeding problems and seizures."
+
+    @Test fun articleTitlesAreNotTheSubject() {
+        check("the source line goes", !SearchKit.body(credit).contains("palsy") && SearchKit.body(credit).contains("classic HSP symptoms") && SearchKit.body(credit).contains("characteristic."), SearchKit.body(credit))
+        listOf("From Day IV, give the drug by mouth.", "Data from the trial show that cerebral palsy is common.", "Source: the spring. Cerebral palsy care from birth.", cpPage, "Adapted from WHO guidance: cerebral palsy care.").forEach { check("kept: $it", SearchKit.body(it) == it, SearchKit.body(it)) }
+        check("wrapped credit", SearchKit.body("Rows.\nAdapted with permission from Reyes AB: Care of children with\nCerebral Palsy. Made Up J. 2014;16:821.\nNext.").let { !it.contains("Palsy") && it.contains("Next.") })
+        val q = "What are the common symptoms? what is cerebral palsy?"
+        val r = SearchKit.rank(listOf(SearchKit.Cand(1, 1, 3730, credit.substringAfter("]\n"), "Chapter 637 – Movement Disorders", 1.0), SearchKit.Cand(2, 1, 3712, cpPage.substringAfter("]\n"), "Chapter 638 – Encephalopathies › Cerebral palsy", 0.6)), q, listOf("symptoms", "cerebral", "palsy"))
+        check("the page about it first", r.first().first.key == 2L, r.map { it.second })
+    }
+
+    @Test fun followUpsKeepTheirSubject() {
+        val first = "what is cerebral palsy?"; val sym = "What are the common symptoms?"
+        check("search words", SearchKit.focus(sym, "$sym $first").let { it.contains("cerebral palsy") && it.contains("symptoms") && !it.contains("common") }, SearchKit.focus(sym, "$sym $first"))
+        check("its own subject", SearchKit.focus("paracetamol dose", "paracetamol dose $first") == "paracetamol dose")
+        check("one after another", AnswerKit.before("How is it treated?", listOf(first, sym)) == first, AnswerKit.before("How is it treated?", listOf(first, sym)))
+        check("values still joined to the case", AnswerKit.before("the weight is 70kg", listOf("gfr of a 65 year old male", "creatinine is 105")) == AnswerKit.followUp("creatinine is 105", "gfr of a 65 year old male"))
+        check("first question", AnswerKit.before(sym, emptyList()) == null)
+        check("about", AnswerKit.about("$sym (follow-up to: $first)") == AnswerKit.topic(first) && AnswerKit.about("paracetamol dose (follow-up to: $first)") == AnswerKit.topic("paracetamol dose"), AnswerKit.about("$sym (follow-up to: $first)"))
+    }
+
+    @Test fun pageOnAnotherDiseaseIsNotUsed() = runBlocking {
+        val q = "What are the common symptoms? (follow-up to: what is cerebral palsy?)"
+        val wrong = Src("Nelson", "p.", 3730, credit); val right = Src("Nelson", "p.", 3712, cpPage)
+        suspend fun ask(first: List<Src>, reserve: List<Src>, more: List<Src>): Triple<V, String, String?> { var p1 = ""; var img: String? = null; val v = V().also { it.figure = 0 }
+            AnswerFlow({ p, i, _, _, on -> if (p1.isEmpty()) { p1 = p; img = i }; on(if (p.contains("follow-up questions")) "" else "Stiffness and a scissored gait [1]."); false }, null, { more })
+                .write(Ask(q, q, null, null, "quick", "strict", false, 900, 900, 5400, image = "page.png"), first, reserve, v)
+            return Triple(v, p1, img) }
+        for ((name, r) in listOf("from the reserve" to ask(listOf(wrong), listOf(right), emptyList()), "from one more search" to ask(listOf(wrong), emptyList(), listOf(right)), "already found" to ask(listOf(wrong, right), emptyList(), emptyList()))) {
+            check("$name: only the page about it", r.first.used.map { it.page } == listOf(3712), r.first.used.map { it.page })
+            check("$name: the other page's picture isn't read", r.third == null && r.first.figure == -1, r.third)
+            check("$name: told what it is about", r.second.contains("still about: \"what is cerebral palsy?\""), r.second.take(3000))
+        }
+    }
+
+    @Test fun chapterAsPrinted() {
+        check("header", BookText.chapterLine("Chapter 638 ◆ Encephalopathies 3693") == (638 to "Encephalopathies") && BookText.chapterLine("3694 Chapter 12 Fever in Children") == (12 to "Fever in Children"), BookText.chapterLine("Chapter 638 ◆ Encephalopathies 3693"))
+        check("not a header", BookText.chapterLine("Chapter 638 describes the encephalopathies.") == null && BookText.chapterLine("See Chapter 12 Pneumonia 345") == null)
+        val c = BookText.Chapters(); val old = "Chapter 637 – Movement Disorders"; val new = "Chapter 638 – Encephalopathies"
+        check("listed", c.title(3728, old, "Text") == old)
+        check("printed wins", c.title(3730, old, "Chapter 638 ◆ Encephalopathies 3693\nTable") == new)
+        check("the next page too", c.title(3731, old, "Text") == new)
+        check("until the list moves on", c.title(3740, "Chapter 639 – Neurodegenerative Disorders", "Text") == "Chapter 639 – Neurodegenerative Disorders")
+        val d = BookText.Chapters(); check("a contents page changes nothing", d.title(5, "Chapter 1 – Overview", "Chapter 2 Growth 30\nChapter 3 Food 41") == "Chapter 1 – Overview" && d.title(9, "Chapter 1 – Overview", "Chapter 90 Far Away 800") == "Chapter 1 – Overview")
+    }
 }

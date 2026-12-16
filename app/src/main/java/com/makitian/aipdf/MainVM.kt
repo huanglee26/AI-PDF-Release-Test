@@ -882,7 +882,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
     fun saveProbes(ps: List<SearchKit.Probe>) { checkProbes = ps; runCatching { checkFile.writeText(SearchKit.encode(ps)) } }
     /** The sources the AI would get for a question (without the AI's extra keywords). */
     fun findSources(question: String, limit: Int = 5, opts: SearchKit.Opts = SearchKit.Opts()): List<Hit> =
-        db.search(Db.expand(SearchKit.ageless(question)), emb.embed(question), null, limit, core = Db.terms(SearchKit.ageless(question)), question = question,
+        db.search(Db.expand(SearchKit.ageless(question)), emb.embed(question), null, limit, core = Db.terms(SearchKit.ageless(SearchKit.focus(question, rq))), question = question,
             rerank = if (opts.rerank) rerankFor(question) else null, opts = opts)
     fun runCheck(probes: List<SearchKit.Probe>, opts: SearchKit.Opts = SearchKit.Opts()): List<SearchKit.ProbeResult> =
         SearchKit.check(probes) { q -> findSources(q, 5, opts).map { Triple(it.book, it.page, it.printed) } }
@@ -1057,7 +1057,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
         // previous exchange, for follow-up questions like "what about in children?"
         val prevQ = msgs.lastOrNull { it.user }?.text
         // the question before, itself joined to the one before it when it was a short follow-up (for "the weight is 70kg")
-        val prevCase = msgs.filter { it.user }.map { it.text }.takeLast(2).let { if (it.size == 2) AnswerKit.followUp(it[1], it[0]) else it.lastOrNull() }
+        val prevCase = AnswerKit.before(question, msgs.filter { it.user }.map { it.text })
         // (search results without an AI model aren't an answer to build on)
         val prevA = msgs.lastOrNull { !it.user }?.text?.takeIf { llm.ready && it.isNotBlank() && !ResultKit.isResults(it) }
         if (!compare && (st == "quiz" || st == "cards" || StudyMaker.isRequest(question))) {
@@ -1091,7 +1091,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                 // what was typed, for weights and doses (spelling fixes never touch numbers, but sums use the original anyway)
                 val typed = question
                 val question = Db.applyFixes(question, fixes)
-                val rq = if (prevQ != null && Db.terms(question).size < 4) "$question $prevQ" else question
+                val rq = if (prevQ != null && Db.terms(question).size < 4) "$question " + (if (AnswerKit.topic(question).isEmpty()) prevCase ?: prevQ else prevQ) else question
                 // widen the search: built-in synonyms, plus the AI's own keywords when a model is loaded
                 if (llm.ready) reply.status = "Finding related terms…"
                 // the AI's extra words, minus everyday ones ("household", "years old") it may add
@@ -1128,7 +1128,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                             question = parts[1], rerank = rerankFor(parts[1]))
                         (0 until n + spare).flatMap { listOfNotNull(a.getOrNull(it), b.getOrNull(it)) }.distinctBy { it.fileId to it.page }.take(n + spare)
                     }
-                    else db.search(sq, qv, inShelves, n + spare, core = Db.terms(SearchKit.ageless(question)), only = picked, question = rq, rerank = rerankFor(rq))
+                    else db.search(sq, qv, inShelves, n + spare, core = Db.terms(SearchKit.ageless(SearchKit.focus(question, rq))), only = picked, question = rq, rerank = rerankFor(rq))
                 } catch (e: Exception) { reply.text = "Search error: ${e.message}"; return@launch }
                 var hits = found.take(n)
                 var reserve = found.drop(n)
@@ -1139,7 +1139,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                 // no AI model: the results are the answer, so look wider (up to 30 passages across books; filters narrow them later)
                 if (!llm.ready && !compare && hits.isNotEmpty()) {
                     reply.status = "Reading the pages…"
-                    val wide = runCatching { db.search(sq, qv, inShelves, 30, core = Db.terms(SearchKit.ageless(question)), only = picked, question = rq,
+                    val wide = runCatching { db.search(sq, qv, inShelves, 30, core = Db.terms(SearchKit.ageless(SearchKit.focus(question, rq))), only = picked, question = rq,
                         rerank = rerankFor(rq), opts = SearchKit.Opts(focus = false)) }.getOrDefault(hits)
                     hits = withTables(wide.take(8)) + wide.drop(8)
                 }

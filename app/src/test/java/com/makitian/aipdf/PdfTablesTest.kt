@@ -57,4 +57,16 @@ class PdfTablesTest {
         assertEquals(listOf("| Characteristic: All patients | Drug: 100 | Placebo: 98 |", "| Characteristic: All patients – Under 65 | Drug: 40 | Placebo: 44 |",
             "| Characteristic: All patients – 65 and over | Drug: 60 | Placebo: 54 |", "| Characteristic: Deaths | Drug: 12 | Placebo: 25 |"), rows(PdfTables.rebuild(flat.toString(), gs)))
     }
+
+    /** A page laid out like one from a phone test: stacked column names, thin letters with wide spaces after them, footnotes, two tables. */
+    @Test fun stackedNamesAndThinLetters() {
+        val all = javaClass.getResource("/table-page.txt")!!.readText().split("\n"); val n = all[0].toInt()
+        val g = all.subList(1, n + 1).map { l -> l.split(" ").map { it.toInt() }.let { PdfTables.Glyph(it[0].toChar(), it[1] / 1e4f, it[2] / 1e4f, it[3] / 1e4f, it[4] / 1e4f) } }
+        val out = PdfTables.rebuild(all.drop(n + 1).joinToString("\n"), g); val r = rows(out)
+        assertEquals(out, 12 + 4, r.size)
+        assertEquals("| IDB FORM: Pure | IDB TYPE: IDB3A | INHERITED: AD | GENE: KTA1 | SEEDLING ONSET: +++ | PLANT CHARACTERISTICS†: None | MICROSCOPE FINDINGS (ROOT): Normal |", r[0])
+        assertEquals("| IDB FORM: Complicated | IDB TYPE: IDB11 | INHERITED: AR | GENE: KOAA1740 | SEEDLING ONSET: +++ | PLANT CHARACTERISTICS†: Incomplete flowering, stunting | MICROSCOPE FINDINGS (ROOT): Uneven root thickness, thin outer layer |", r[9])
+        assertEquals("| MINERAL DEFICIENCY: FE-D | AGE AT PRESENTATION: Infancy to early childhood | COGNITIVE DELAY: In most | OVERGROWN FEATURES: Yes | STUNTED FEATURES: Yes | STEM FEATURES: Yes | SPOTS: Yes | ROOT FEATURES: Yes | COLOUR FEATURES: No |", r[14])
+        assertTrue(out!!.contains("\n*Onset before the 18th day."))
+    }
 }

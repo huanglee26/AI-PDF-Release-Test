@@ -203,25 +203,38 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 17), NoteStor
     @Volatile var sortMode = "loose"
     /** The folder you chose for a book; null goes back to its own folder or subject. */
     fun setShelf(id: Long, folder: String?) = writableDatabase.execSQL("UPDATE files SET shelf=? WHERE id=?", arrayOf<Any?>(folder, id))
-    fun needMending(): List<Long> = readableDatabase.rawQuery("SELECT id FROM files WHERE done=1 AND pages>0 AND kind='pdf' AND mended=0", null).use { c ->
+    fun needMending(): List<Long> = readableDatabase.rawQuery("SELECT id FROM files WHERE done=1 AND pages>0 AND kind='pdf' AND mended<2", null).use { c ->
         buildList { while (c.moveToNext()) add(c.getLong(0)) }
     }
     /** Joins words cut at line ends ("can-cer") and removes unreadable dotted lines in a book already read, so a search finds them. Nothing is read again. */
     fun mend(id: Long) {
-        fun each(f: (Long, String) -> Unit) = readableDatabase.rawQuery("SELECT rowid, text FROM chunks WHERE ${rowsOf(id)}", null).use { c ->
-            while (c.moveToNext()) f(c.getLong(0), c.getString(1) ?: "")
+        fun each(f: (Long, String, Int) -> Unit) = readableDatabase.rawQuery("SELECT rowid, text, page FROM chunks WHERE ${rowsOf(id)}", null).use { c ->
+            while (c.moveToNext()) f(c.getLong(0), c.getString(1) ?: "", c.getInt(2))
         }
         val w = writableDatabase
         runCatching {
-            val words = BookText.Words(); each { _, t -> words.add(t) }
+            val words = BookText.Words()
+            // which chapter each page is in, as its passages say and as the page itself prints it
+            val listed = java.util.TreeMap<Int, String>(); val printed = HashMap<Int, String>()
+            each { _, t, page ->
+                words.add(t)
+                LABEL.find(t)?.value?.trim()?.removePrefix("[")?.removeSuffix("]")?.let(BookText::listed)?.let { listed.putIfAbsent(page, it) }
+                if ("hapter" in t || "HAPTER" in t) t.replace(LABEL, "").lines().filter { BookText.chapterLine(it) != null }.forEach { printed[page] = printed[page].orEmpty() + it + "\n" }
+            }
+            val ch = BookText.Chapters(); val right = HashMap<Int, String>()
+            if (printed.isNotEmpty()) listed.forEach { (page, l) -> ch.title(page, l, printed[page].orEmpty())?.let { if (it != l) right[page] = it } }
+            fun label(t: String, page: Int): String {
+                val to = right[page] ?: return t; val m = LABEL.find(t) ?: return t
+                return "[" + m.value.trim().removePrefix("[").removeSuffix("]").replace(listed.getValue(page), to) + "] " + t.substring(m.range.last + 1)
+            }
             val fixed = ArrayList<Pair<Long, String>>()
-            each { row, t -> val n = words.mend(BookText.dots(t)); if (n != t) fixed += row to n }
+            each { row, t, page -> val n = label(words.mend(BookText.dots(t)), page); if (n != t) fixed += row to n }
             fixed.chunked(200).forEach { part ->
                 w.beginTransaction()
                 try { part.forEach { (row, t) -> w.execSQL("UPDATE chunks SET text=? WHERE rowid=?", arrayOf<Any>(t, row)) }; w.setTransactionSuccessful() } finally { w.endTransaction() }
             }
         }
-        w.execSQL("UPDATE files SET mended=1 WHERE id=?", arrayOf<Any>(id))
+        w.execSQL("UPDATE files SET mended=2 WHERE id=?", arrayOf<Any>(id))
         forgetSearches()
     }
     fun needSubject(): List<Pair<Long, String>> = readableDatabase.rawQuery("SELECT id, name FROM files WHERE done=1 AND subject IS NULL", null).use { c ->
@@ -694,7 +707,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 17), NoteStor
             val cos = vi?.let { i -> if (qv!!.size == vc.dim) vc.cosine(qv, i).toDouble() else 0.0 } ?: 0.0
             // books still being read have no meaning vectors yet: don't let that push them down
             val fair = if (qv != null && vi == null) kw[id] ?: 0.0 else 0.0
-            id to s + fair + 0.03 * cos + fit.bonus(r.text) + if (r.fid to r.page in indexed) 0.012 else 0.0
+            id to s + fair + 0.03 * cos + fit.bonus(SearchKit.body(r.text)) + if (r.fid to r.page in indexed) 0.012 else 0.0
         }.sortedByDescending { it.second }.take(60)
         val cands = base.map { (id, sc) ->
             val r = rows[id]!!

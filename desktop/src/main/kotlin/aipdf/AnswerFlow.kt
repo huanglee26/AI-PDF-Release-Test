@@ -59,7 +59,7 @@ class AnswerFlow(
 
     /** The passage has at least one of the question's meaning words (and the sharper look doesn't rule it out). */
     private fun helps(q: String, s: Src, sc: Float?): Boolean =
-        (AnswerKit.meaning(q).isEmpty() || AnswerKit.backed(q, s.text) > 0.0) && (sc == null || sc > -7f)
+        (AnswerKit.meaning(q).isEmpty() || AnswerKit.backed(q, SearchKit.body(s.text)) > 0.0) && (sc == null || sc > -7f)
 
     private fun next(q: String, reserve: ArrayDeque<Src>, used: List<Src>): Src? {
         while (reserve.isNotEmpty()) {
@@ -78,17 +78,18 @@ class AnswerFlow(
      */
     private fun offTopic(topic: List<String>, s: Src, all: List<Src>): Boolean {
         if (topic.isEmpty()) return false
-        val low = s.text.lowercase()
+        val low = SearchKit.body(s.text).lowercase()
         if (topic.any { low.contains(it) }) return false
-        return all.any { o -> o !== s && o.text.lowercase().let { t -> topic.all { t.contains(it) } } }
+        return all.any { o -> o !== s && whole(topic, o) }
     }
+    private fun whole(topic: List<String>, s: Src) = SearchKit.body(s.text).lowercase().let { t -> topic.all { t.contains(it) } }
 
     /**
      * Swaps passages that don't help for the next best ones (never the one whose picture is shown); one about something else
      * than the question is left out if nothing better is found. Returns how many were swapped.
      */
     private fun screen(q: String, srcs: MutableList<Src>, reserve: ArrayDeque<Src>, keep: Src?): Int {
-        val topic = AnswerKit.topic(q)
+        val topic = AnswerKit.about(q)
         val off = srcs.filter { it !== keep && offTopic(topic, it, srcs) }.toSet()
         if (reserve.isEmpty()) { if (off.isNotEmpty() && off.size < srcs.size) srcs.removeAll { it in off }; return 0 }
         val sc = runCatching { score?.invoke(q, srcs.map { it.text.take(1200) }) }.getOrNull()?.takeIf { it.size == srcs.size }
@@ -125,8 +126,19 @@ class AnswerFlow(
         val careful = careful(a.style) && !a.compare
         val srcs = first.toMutableList()
         val reserve = ArrayDeque(reserve0)
-        // the passage whose page picture is shown stays in
-        val keep = first.getOrNull(view.figure)
+        // no passage is about the question's subject: the next best pages or one more search may be
+        val about = if (a.compare) emptyList() else AnswerKit.about(q)
+        if (about.size in 1..3 && srcs.isNotEmpty() && srcs.none { whole(about, it) }) {
+            val r = reserve.filter { whole(about, it) }.ifEmpty {
+                runCatching { more?.invoke(q.replace("(follow-up to:", "").removeSuffix(")")) }.onFailure { if (it is CancellationException) throw it }.getOrNull().orEmpty()
+                    .filter { f -> whole(about, f) && srcs.none { same(it, f) } }
+            }.take(2)
+            val room = maxOf(srcs.size, 3)
+            reserve.removeAll(r.toSet()); srcs.addAll(0, r)
+            while (srcs.size > room) srcs.removeAt(srcs.lastIndex)
+        }
+        // the passage whose page picture is shown stays in, unless it's about something else
+        val keep = first.getOrNull(view.figure)?.takeIf { k -> srcs.any { it === k } && !offTopic(about, k, srcs) }
         fun publish() { view.showSources(srcs.toList()); view.figure = keep?.let { k -> srcs.indexOfFirst { it === k } } ?: -1 }
 
         // 1. passages that don't help are swapped for the next best ones

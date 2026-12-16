@@ -139,6 +139,9 @@ Rules:
         append(RULES).append("\n").append(freedomRule(freedom)).append("\n").append(styleRule(style)).append(" ").append(shape(q, style)).append("\n\n")
         if (facts) append("Each source below gives only its lines that answer the question (picked from the book page). Use the ones about exactly what " +
             "was asked; leave out facts about other diseases, drugs or topics.\n\n")
+        val before = q.substringAfter(FOLLOWS, "").trim().removeSuffix(")")
+        if (before.isNotEmpty() && topic(q.substringBefore(FOLLOWS)).isEmpty()) append("The QUESTION is a follow-up and is still about: \"$before\". " +
+            "A source about another condition or thing does not answer it: never give its facts as the answer. If no source is about this, reply only: Not found in your library.\n\n")
         if (undefined != null) append("No source says what $undefined is: they only mention it. Do not make up a definition from those mentions. " +
             "Give only what the sources really say about it, each point once, and leave out places that merely name it in a list.\n\n")
         if (figure >= 0) append("The attached image is the page of source [${figure + 1}]. Use it to follow flowcharts, boxes, arrows, tables and figures " +
@@ -728,10 +731,24 @@ Rules:
     private val ASKING = setOf("dose", "doses", "dosage", "treat", "treated", "treatment", "manage", "management", "diagnose", "diagnosed", "diagnosis",
         "signs", "symptoms", "cause", "causes", "child", "children", "adult", "adults", "drug", "drugs", "type", "much", "many", "oral", "rate", "start",
         "started", "line", "effects", "side", "maximum", "minimum", "normal", "define", "definition", "mean", "means", "explain", "describe", "long",
-        "often", "test", "tests", "given", "best", "recommended", "infant", "baby", "elderly", "adolescent").map(::key).toSet()
+        "often", "common", "commonly", "main", "major", "typical", "usual", "clinical", "features", "presentation", "manifestations", "complications", "list", "tell",
+        "test", "tests", "given", "best", "recommended", "infant", "baby", "elderly", "adolescent").map(::key).toSet()
 
     /** What the question is about: its meaning words without the ones that ask for a kind of answer ("dose", "treatment"…). */
     fun topic(q: String) = meaning(q).filter { it !in ASKING }
+
+    /** The same for a question joined to the one before it: its own subject, else that of the one before ("What are the symptoms? (follow-up to: what is cerebral palsy?)"). */
+    fun about(q: String): List<String> {
+        val i = q.indexOf(FOLLOWS)
+        return if (i < 0) topic(q) else topic(q.substring(0, i)).ifEmpty { topic(q.substring(i + FOLLOWS.length)) }
+    }
+    private const val FOLLOWS = "(follow-up to:"
+
+    /** The question before, for a follow-up: the last one that names a subject when [q] doesn't, so "how is it treated?" still knows what "it" is. */
+    fun before(q: String, asked: List<String>): String? {
+        if (topic(q).isEmpty()) asked.lastOrNull { topic(it).isNotEmpty() }?.let { return it }
+        return asked.takeLast(2).let { if (it.size == 2) followUp(it[1], it[0]) else it.lastOrNull() }
+    }
 
     /** The text has the word stem. */
     private fun keys(text: String) = Regex("[\\p{L}][\\p{L}-]{3,}").findAll(text.lowercase()).map { key(it.value) }.toHashSet()

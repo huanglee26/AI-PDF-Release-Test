@@ -39,6 +39,7 @@ class Indexer(private val store: Store) {
                         val n = doc.numberOfPages
                         val st = PDFTextStripper().apply { pageEnd = MARK }
                         var p = 1
+                        val printed = arrayOfNulls<String>(n + 1)   // the chapter as each page's running header prints it
                         while (p <= n) {
                             if (stop()) throw Stopped
                             val end = minOf(n, p + 99)
@@ -47,6 +48,7 @@ class Indexer(private val store: Store) {
                                 st.startPage = g.first(); st.endPage = g.last()
                                 val t = st.getText(doc).split(MARK)
                                 if (g.last() < end) { if (stop()) throw Stopped; progress("$label — page ${g.last()}/$n") }
+                                g.forEachIndexed { k, page -> printed[page] = t.getOrElse(k) { "" }.lines().filter { BookText.chapterLine(it) != null }.joinToString("\n") }
                                 TextUtil.stripRepeats(List(g.size) { t.getOrElse(it) { "" } })
                             }.toMutableList()
                             // tables written row by row ("Amoxicillin | 40 mg/kg/dose | 2 g per dose"), so a search lands on the exact row
@@ -58,7 +60,8 @@ class Indexer(private val store: Store) {
                         }
                         store.markDone(id, n)
                         runCatching { store.computeOffset(id) }
-                        runCatching { store.setLabels(id, SearchKit.labels(PdfNotes.outline(doc), n)) }
+                        runCatching { val ch = BookText.Chapters()
+                            store.setLabels(id, SearchKit.labels(PdfNotes.outline(doc), n).also { l -> for (k in 1..n) l[k] = ch.title(k, l[k], printed[k].orEmpty()) }) }
                     }
                     else -> {
                         // Word and EPUB: the reader's sections, with each table row on one line with its column names

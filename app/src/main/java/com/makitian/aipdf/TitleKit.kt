@@ -352,6 +352,29 @@ object BookText {
     fun isReference(line: String) = REFERENCE_LINE.containsMatchIn(line.trim())
     private fun section(s: String?): String? = s?.split(" › ")?.filterNot { NO_SECTION.matches(it.trim()) || isReference(it) }?.joinToString(" › ")?.ifBlank { null }
 
+    // ---------------- which chapter a page is in ----------------
+    private val CHAPTER_LINE = Regex("^(?:(\\d{1,5})\\s+)?(?:Chapter|CHAPTER)\\s+(\\d{1,4})\\s*(?:[^\\p{L}\\d\\s.,]|[a-z](?=\\s))?\\s*(\\p{Lu}[^\\n]{2,90}?)(?:\\s+(\\d{1,5}))?$")
+    private val CHAPTER_NUMBER = Regex("(?i)(?:\\bchapter\\s+|^)(\\d{1,4})\\b")
+    /** A running header that names the chapter ("Chapter 638 ◆ Encephalopathies 3693"): its number and title. It must have a page number. */
+    fun chapterLine(line: String): Pair<Int, String>? = if ("hapter" !in line && "HAPTER" !in line) null else
+        CHAPTER_LINE.find(line.trim())?.groupValues?.takeIf { it[1].isNotEmpty() || it[4].isNotEmpty() }?.let { it[2].toInt() to it[3].trim() }
+
+    /**
+     * The chapter of each page, asked for in order. Some books' contents lists point to the wrong page, so a page that prints a
+     * chapter just after the listed one is believed, and the pages after it until the list catches up.
+     */
+    class Chapters {
+        private var own: Pair<Int, String>? = null; private var seen = 0
+        fun title(page: Int, listed: String?, text: String): String? {
+            text.lineSequence().mapNotNull(::chapterLine).distinctBy { it.first }.toList().singleOrNull()?.let { own = it; seen = page }
+            val o = own ?: return listed
+            val n = listed?.let { CHAPTER_NUMBER.find(it.trim())?.groupValues?.get(1)?.toIntOrNull() } ?: return listed
+            return if (o.first in n + 1..n + 3 && page - seen in 0..40) "Chapter ${o.first} – ${o.second}" else listed
+        }
+    }
+    /** A passage's section title with the right chapter: "[Chapter 637 – Movement Disorders › Diagnosis]" → "[Chapter 638 – … › Diagnosis]". */
+    fun listed(label: String): String? = label.split(" › ").firstOrNull { it.trim().startsWith("chapter ", true) && CHAPTER_NUMBER.containsMatchIn(it.trim()) }
+
     // ---------------- leaving out the reference lists ----------------
     private val REF = Regex("(?:19|20)\\d\\d\\s*[;:]\\s*\\d|\\bet al\\b|\\bdoi\\b|J [A-Z][a-z]+|(?:19|20)\\d\\d\\)?\\.")
     private val REF_HEAD = Regex("(?i)(?:^|\\n)\\s*references(?:\\s+references)?\\s+1\\s*[.)]?\\s+(?=\\p{L})")

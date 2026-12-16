@@ -82,6 +82,12 @@ class IndexSpeedTest {
         val mend = ms { db.mend(id) }
         assertEquals(before.map { Triple(it.first, it.second, o.mend(it.third)) }, rows("file_id=$id"))
         same()
+        // a contents list that points to the wrong page: the chapter the page itself prints is used, words stay
+        val lab = db.upsert("content://x/document/77", "Labels", "General", 5, 77_000L, "pdf")!!.first
+        w.beginTransaction(); db.adding(w, lab) { db.addChunk(w, lab, 1, "[Chapter 637 – Movement › Tics] Tics are short movements."); db.addChunk(w, lab, 2, "[Chapter 637 – Movement › Care] Chapter 638 ◆ Encephalopathies 3693\nFirst part."); db.addChunk(w, lab, 2, "[Chapter 637 – Movement › Care] Second part.") }; w.setTransactionSuccessful(); w.endTransaction()
+        db.markDone(lab, 2); db.mend(lab)
+        assertEquals(listOf("[Chapter 637 – Movement › Tics] Tics are short movements.", "[Chapter 638 – Encephalopathies › Care] Chapter 638 ◆ Encephalopathies 3693\nFirst part.", "[Chapter 638 – Encephalopathies › Care] Second part."), rows("file_id=$lab").map { it.third })
+        assertTrue(lab !in db.needMending()); db.reset(lab)
         // passages waiting for their meaning: each exactly once, in order
         assertEquals(20 * 1200, db.countMissingVecs())
         var last = 0L; val seen = ArrayList<Long>()

@@ -358,6 +358,7 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
             val hasMarks = marks.any { it != null }
             var headerLabel: String? = null
             // the heading in force where the last page ended: a section continues onto the next page
+            val chapters = BookText.Chapters()
             var lastBase: String? = null; var section: String? = null; var sub: String? = null
             val big = n > 1000
             val w = db.writableDatabase
@@ -417,7 +418,7 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
                         val page = p + k
                         // label: bookmarks first, else the running header (kept from the last page that had one)
                         headers.getOrNull(k)?.let { headerLabel = it }
-                        val base = (if (hasMarks) marks.getOrNull(page) else null) ?: headerLabel
+                        val base = chapters.title(page, (if (hasMarks) marks.getOrNull(page) else null) ?: headerLabel, texts.getOrElse(k) { "" })
                         if (base != lastBase) { lastBase = base; section = null; sub = null }
                         // split the page at its own headings ("C. Human bite", "TREATMENT") so every passage carries them
                         for ((seg, sec, sb) in sections(pages.getOrElse(k) { "" }, section, sub)) {
@@ -545,8 +546,12 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
         var section = section0; var sub = sub0
         val buf = StringBuilder()
         fun flush() { if (buf.isNotBlank()) out += Triple(buf.toString(), section, sub); buf.setLength(0) }
-        for (line in page.lines()) {
-            when (headingKind(line)) {
+        val ls = page.lines(); var sinceTable = 99
+        for ((i, line) in ls.withIndex()) {
+            sinceTable = if (TABLE_LINE.containsMatchIn(line)) 0 else sinceTable + 1
+            // column names in capitals just under a table's caption ("FINDINGS (BRAIN)") aren't a section
+            val column = sinceTable <= 15 && ls.drop(i + 1).firstOrNull { it.isNotBlank() }.let { it == null || it.length < 60 || it.startsWith("| ") }
+            when (headingKind(line).let { if (it == 1 && column) 0 else it }) {
                 1 -> { flush(); section = line.trim().take(70); sub = null; buf.append(line).append('\n') }
                 2 -> { flush(); sub = line.trim().take(70); buf.append(line).append('\n') }
                 else -> buf.append(line).append('\n')
@@ -616,6 +621,7 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
         }
         // patterns used on every line of every page: made once (making one takes longer than using it)
         private val LONG_WORD = Regex("\\p{L}{3,}")
+        private val TABLE_LINE = Regex("^\\s*(?:TABLE|Table)\\s+[A-Z]?\\d")
         private val DIGITS = Regex("\\d+")
         private val SPACES = Regex("\\s+")
         private val PAGE_NUMBER = Regex("^\\s*\\d+\\s*|\\s*\\d+\\s*$")

@@ -96,6 +96,25 @@ object SearchKit {
             Regex("(?i)\\b(?:called|known as|termed)\\s+(?:an?\\s+|the\\s+)?$w").containsMatchIn(t)
     }
 
+    // ---------------- where a table or figure was taken from ----------------
+
+    // "From Lee RW, Poretti A, et al. A diagnostic approach for cerebral palsy … 2014;16:821–844." under a table on something else
+    private val CREDIT = Regex("(?:^|(?<=[\\n.;:\\]] )|(?<=[\\n\\]]))(?:(?:Adapted|Modified|Reprinted|Reproduced|Redrawn|Data|Taken)\\b[^\\n]{0,60}?\\bfrom|From|Courtesy(?: of)?|Sources?:)\\s+(?:the\\s+)?" +
+        "\\p{Lu}[\\p{L}'’-]+(?:\\s+\\p{Lu}[\\p{L}'’-]+)?\\s+\\p{Lu}{1,3}\\b\\s*[,.&;:](?=[^\\n]*(?:\\bet al\\b|\\b(?:19|20)\\d\\d\\b)|[^\\n]*\\n[^\\n]*\\b(?:19|20)\\d\\d\\s*[;:])[^\\n]*(?:\\n[^\\n]*\\b(?:19|20)\\d\\d\\s*[;:]\\s*\\d[^\\n]*)?")
+    /** The passage without the lines that only name the article a table or figure comes from, and without entries of a reference list: their titles are often about something else. */
+    fun body(text: String): String {
+        val t = if ("rom" in text || "ourtesy" in text || "ource" in text) text.replace(CREDIT, " ") else text
+        return if (t.lineSequence().none(BookText::isReference)) t else t.lineSequence().filterNot(BookText::isReference).joinToString("\n")
+    }
+
+    private val VAGUE = Regex("(?i)\\b(?:common(?:ly|est)?|main|typical|usual|major|most|general)\\b")
+    /**
+     * The words a page should have. A follow-up that doesn't name its subject ("What are the common symptoms?") takes it from the
+     * question before ([whole] = both), or any page with "common" and "symptoms" would do.
+     */
+    fun focus(question: String, whole: String): String =
+        if (whole == question || AnswerKit.topic(question).isNotEmpty()) question else whole.replace(VAGUE, " ").trim().ifEmpty { question }
+
     // ---------------- section titles ----------------
 
     private fun stem(w: String) = w.lowercase().let { if (it.length > 5) it.take(it.length - 2) else it }
@@ -145,11 +164,14 @@ object SearchKit {
         val junkOf = HashMap<Long, Double>()
         // "what is …?": a page that says what it is comes before pages that only mention it
         val asked = if (o.type && qt == QType.DEFINE) term(question) else null
+        val topic = if (o.junk) AnswerKit.topic(question) else emptyList()
         val pre = cands.map { c ->
             val base = c.score / max
             val lb = if (o.labels) 0.12 * labelFit(core, c.label) else 0.0
             val tb = (if (o.type) 0.06 * typeFit(qt, c.text, c.label) else 0.0) + if (asked != null && defines(asked, c.text)) 0.2 else 0.0
-            val jk = if (o.junk) junk(c.text) else 0.0
+            // the subject only comes up in the title of an article a table was taken from: the page is about something else
+            val credit = topic.isNotEmpty() && c.text.lowercase().let { t -> topic.any { it in t } } && (c.label + " " + body(c.text)).lowercase().let { t -> topic.none { it in t } }
+            val jk = if (credit) 1.0 else if (o.junk) junk(c.text) else 0.0
             junkOf[c.key] = jk
             c to (base + lb + tb) * (1 - 0.75 * jk)
         }.sortedByDescending { it.second }

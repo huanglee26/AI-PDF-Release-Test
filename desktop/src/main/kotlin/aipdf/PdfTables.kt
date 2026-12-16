@@ -126,7 +126,7 @@ object PdfTables {
     // ---------------- tables with a caption ("TABLE 86.2 …") whose cells run over several lines ----------------
 
     private val CAPTION = Regex("^(?:TABLE|Table)\\s+[A-Z]?\\d+(?:[.\\-–]\\d+)*\\b")
-    private val AFTER = Regex("^(?:Abbreviations?|Notes?|Sources?|Adapted|Reprinted|Reproduced|Modified|FIGURE|Figure|TABLE|Table|BOX|Box)\\b")
+    private val AFTER = Regex("^(?:Abbreviations?|Notes?|Sources?|Adapted|Reprinted|Reproduced|Modified|FIGURE|Figure|TABLE|Table|BOX|Box)\\b|^[*†‡§¶]\\s*\\p{L}")
     private val VALUE = Regex("^[<>≤≥~±−–-]?\\s*\\d|^(?:NA|NR|N/A|—|–|-)$")
     private val TIGHT = Regex("(?<=[(\\[]) | (?=[)\\],;]|\\.(?:\\s|$))")
 
@@ -189,9 +189,33 @@ object PdfTables {
         return Sheet(rows, w, if (usual.isEmpty()) w * 0.5f else middle(usual))
     }
 
+    /**
+     * A narrow letter leaves a wide space after it ("SPG1 1", "I nfancy"): two words that the page's own text writes as one are one.
+     */
+    private fun joined(s: Sheet, text: String): Sheet {
+        val page = " " + text.replace(Regex("\\s+"), " ") + " "
+        return Sheet(s.rows.map { r ->
+            val out = ArrayList<Word>()
+            for (x in r.words) {
+                val a = out.lastOrNull()
+                if (a != null && x.x1 - a.x2 <= s.letter * 1.3f && !page.contains(a.text + " " + x.text) && page.contains(a.text + x.text)) { a.text += x.text; a.x2 = maxOf(a.x2, x.x2) }
+                else out += Word(x.text, x.x1, x.x2)
+            }
+            Row(r.y, out)
+        }, s.letter, s.space)
+    }
+
     private fun split(ws: List<Word>, gap: Float): List<List<Word>> {
         val out = ArrayList<MutableList<Word>>()
         for (x in ws) if (out.isNotEmpty() && x.x1 - out.last().last().x2 <= gap) out.last() += x else out += mutableListOf(x)
+        return out
+    }
+
+    private val MARK = Regex("^[*†‡§¶#]+$")
+    /** The column names on a line; a footnote mark standing alone ("CHARACTERISTICS †") belongs to the name before it. */
+    private fun titles(ws: List<Word>, gap: Float): List<List<Word>> {
+        val out = ArrayList<List<Word>>()
+        for (c in split(ws, gap)) if (out.isNotEmpty() && c.all { MARK.matches(it.text) }) out[out.lastIndex] = out.last() + c else out += c
         return out
     }
 
@@ -201,9 +225,16 @@ object PdfTables {
      */
     private fun read(s: Sheet, at: Int): Read? {
         val w = s.letter; val gap = s.space; val big = maxOf(gap * 2.4f, w * 1.3f)
-        val k = (at + 1..minOf(at + 4, s.rows.lastIndex)).firstOrNull { split(s.rows[it].words, big).size >= 2 } ?: return null
-        val heads = split(s.rows[k].words, big); val n = heads.size
-        var left = FloatArray(n) { heads[it].first().x1 }; var right = FloatArray(n) { heads[it].last().x2 }
+        val k0 = (at + 1..minOf(at + 4, s.rows.lastIndex)).firstOrNull { split(s.rows[it].words, big).size >= 2 } ?: return null
+        // names over several lines: the columns come from the fullest of them ("CHILDHOOD … NEUROIMAGING" above "HSP FORM  HSP TYPE  …")
+        var k = k0; var most = titles(s.rows[k0].words, big).size
+        for (q in k0 + 1..minOf(k0 + 3, s.rows.lastIndex - 1)) {
+            val c = titles(s.rows[q].words, big).size; val below = s.rows[q + 1].y - s.rows[q].y
+            if (c > most && (k0 until q).all { (s.rows[it + 1].y - s.rows[it].y) * 1.15f < below }) { k = q; most = c }
+        }
+        val heads = titles(s.rows[k].words, big); val n = heads.size
+        val plain = heads.map { c -> c.filter { !MARK.matches(it.text) }.ifEmpty { c } }
+        var left = FloatArray(n) { plain[it].first().x1 }; var right = FloatArray(n) { plain[it].last().x2 }
         // a line's words put into the columns (null: it runs across them)
         fun place(ws: List<Word>): List<List<Word>>? {
             val l = left.copyOf(); val r = right.copyOf(); val put = List(n) { ArrayList<Word>() }
@@ -221,6 +252,7 @@ object PdfTables {
             left = l; right = r
             return put
         }
+        val above = (k0 until k).map { place(s.rows[it].words) ?: return null }
         class Got(val space: Float, val cells: List<List<Word>>)
         val got = ArrayList<Got>(); var y = s.rows[k].y
         for (j in k + 1..s.rows.lastIndex) {
@@ -241,7 +273,7 @@ object PdfTables {
             more = (1 until minOf(4, got.size - 1)).firstOrNull { got[it].space > pitch * 1.2f } ?: 0
             if (got.take(more).any { g -> g.cells.all { it.isNotEmpty() } }) more = 0
         }
-        val head = List(n) { c -> (listOf(heads[c]) + got.take(more).map { it.cells[c] }).filter { it.isNotEmpty() }.joinToString(" ") { said(it) } }
+        val head = List(n) { c -> (above.map { it[c] } + listOf(heads[c]) + got.take(more).map { it.cells[c] }).filter { it.isNotEmpty() }.joinToString(" ") { said(it) } }
         val body = got.drop(more)
         val edge = FloatArray(n) { c -> body.mapNotNull { it.cells[c].firstOrNull()?.x1 }.minOrNull() ?: 0f }
         fun setIn(g: Got, c: Int) = g.cells[c].isNotEmpty() && g.cells[c].first().x1 - edge[c] > w * 0.45f
@@ -275,7 +307,7 @@ object PdfTables {
             } else tx.forEachIndexed { c, t -> rows.last()[c] = (rows.last()[c] + " " + t).trim() }
         }
         if (rows.count { r -> r.drop(1).any { it.isNotEmpty() } } < 2 || rows.any { it[0].isEmpty() }) return null
-        return Read(k, head, rows, group)
+        return Read(k0, head, rows, group)
     }
 
     private fun counted(c: Char) = c.isLetterOrDigit() || c in ".,%/+<>≥≤–"
@@ -289,7 +321,7 @@ object PdfTables {
     /** Writes every captioned table that can be read for certain into [text]. */
     private fun captioned(text: String, gs: List<Glyph>): Outcome {
         val nothing = Outcome(text, emptySet(), emptySet())
-        val s = sheet(gs) ?: return nothing
+        val s = sheet(gs)?.let { joined(it, text) } ?: return nothing
         // a scanned page's text layer with unevenly spaced letters: left as it is
         if (uneven(s.rows.joinToString("\n") { said(it.words) })) return nothing
         var out = text; val finished = HashSet<String>(); val left = HashSet<String>()
