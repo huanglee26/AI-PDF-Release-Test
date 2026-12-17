@@ -31,8 +31,8 @@ class CalcTest {
         assertEquals("1.8 mg per dose", result("salbutamol nebulisation dose for a 12 kg child"))
         assertEquals("100–140 mL per hr", result("starting IV fluid rate for a 20 kg child with dengue warning signs"))
         assertEquals("160 mL", result("packed red cell transfusion volume for a 16 kg child"))
-        assertEquals("300 mL", result("fluid bolus for a 15 kg child in shock"))
-        assertEquals("750 mL", result("ORS for moderate dehydration in a 10 kg child"))
+        assertEquals("300 mL over 15 minutes", result("fluid bolus for a 15 kg child in shock"))
+        assertEquals("750 mL over 4 hours", result("ORS for moderate dehydration in a 10 kg child"))
         assertEquals("", result("amoxicillin dose for an 18 kg child"))   // not in this book: nothing made up
     }
 

@@ -658,7 +658,7 @@ class AnswerFlowTest {
 
     // the chat on the phone of 17 Dec: the app asked for the weight, then took the answer for a question on kidney problems
     private val ors = "how many ml of ORS should be given to children for acute gastroenteritis or Watery diarrhea?"
-    private val orsPage = "[Diarrhea › Treatment]\n| Degree: Some dehydration | Rehydration: Children: ORS 75 mL/kg over 3-4 hr | Losses: under 2 years 50–100 mL ORS after each diarrheal stool; 2 years or older 100–200 mL |\n" +
+    private val orsPage = "[Acute gastroenteritis › Watery diarrhea]\n| Degree: Some dehydration | Rehydration: Children: ORS 75 mL/kg over 3-4 hr | Losses: under 2 years 50–100 mL ORS after each diarrheal stool; 2 years or older 100–200 mL |\n" +
         "| Degree: Severe dehydration | Rehydration: Children: Ringer lactate 20 mL/kg over 30 min, then ORS 100 mL/kg over 4 hr | Losses: as above, after each diarrheal stool |\nUrine output in a child with diarrhea on ORS should reach 1 mL/kg/hr."
 
     @Test fun thePatientsDetailsGoWithTheQuestion() = runBlocking {
@@ -666,7 +666,7 @@ class AnswerFlowTest {
         listOf(me, "24 kg", "7yo 24kg male", "He is 7 years old and weighs 24 kg, kidneys are normal", "not pregnant or breastfeeding, 60 kg", "24kg, some dehydration", "8 months old, 8kg", "normal kidney function", "the weight is 70kg")
             .forEach { check("details: $it", AnswerKit.details(it) && AnswerKit.open(it) && AnswerKit.before(it, listOf(ors)) == ors && AnswerKit.followUp(it, ors) == "$it (follow-up to: $ors)", AnswerKit.before(it, listOf(ors))) }
         listOf("what is the dose for a 24 kg child?", "paracetamol 24 kg", "dengue in a 7 year old", "kidney disease treatment", "What is TB?", "ceftriaxone dose 20 kg").forEach { check("a question: $it", !AnswerKit.details(it)) }
-        val more = "7 years old, 24kg, with vomiting"
+        val more = "7 years old, 24kg, with vomiting and fever since yesterday"
         check("more than details: only when the app asked", AnswerKit.before(more, listOf(ors), wanted = true) == ors && AnswerKit.before(more, listOf(ors)) == null)
         check("the next question still has both", AnswerKit.before("How often?", listOf(ors, me)) == "$me, $ors", AnswerKit.before("How often?", listOf(ors, me)))
         check("the chat's case", AnswerKit.case(listOf(true to ors, false to "… _${AnswerKit.ASKED}, tell me the weight._", true to more)) == "$more (follow-up to: $ors)")
