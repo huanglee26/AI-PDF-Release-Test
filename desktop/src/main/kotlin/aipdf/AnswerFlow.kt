@@ -80,6 +80,8 @@ class AnswerFlow(
         if (topic.isEmpty()) return false
         val low = SearchKit.body(s.text).lowercase()
         if (topic.any { low.contains(it) }) return false
+        // only named in the title of an article a table was taken from
+        if (s.text.lowercase().let { t -> topic.any { t.contains(it) } }) return true
         return all.any { o -> o !== s && whole(topic, o) }
     }
     private fun whole(topic: List<String>, s: Src) = SearchKit.body(s.text).lowercase().let { t -> topic.all { t.contains(it) } }

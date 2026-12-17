@@ -639,6 +639,34 @@ class AnswerFlowTest {
         check("about", AnswerKit.about("$sym (follow-up to: $first)") == AnswerKit.topic(first) && AnswerKit.about("paracetamol dose (follow-up to: $first)") == AnswerKit.topic("paracetamol dose"), AnswerKit.about("$sym (follow-up to: $first)"))
     }
 
+    @Test fun whichQuestionsGoOnFromTheLastOne() {
+        listOf("What are the common symptoms?", "How is it treated?", "Does it cause liver damage?", "Who gets it?", "How do you confirm it?", "Can paracetamol make it worse?", "What is the prognosis?", "what is the dose in children", "treatment of severe cases?",
+            "Is it safe in pregnancy?", "how long does it last", "what are the complications?", "dose for a 5-year-old", "What are the symptoms and treatment?", "Does aspirin help this condition?", "is the disease contagious", "any contraindications?")
+            .forEach { check("goes on: $it", AnswerKit.open(it)) }
+        listOf("What is TB?", "what is HIV", "What is ECG?", "what is T3", "What is complement?", "What is complex regional pain syndrome?", "What is dengue and how is it treated?", "How is dengue treated when it is severe?", "Does aspirin lose its effect?",
+            "dose of amoxicillin for this patient", "treatment of TB in children", "What is the common cold?", "What is pregnancy?", "the weight is 70kg", "What is COVID-19?", "define shock", "dose of ORS").forEach { check("stands alone: $it", !AnswerKit.open(it)) }
+        val first = "what is cerebral palsy?"
+        listOf("What is TB?", "What is complement?", "paracetamol dose").forEach { check("not joined: $it", AnswerKit.before(it, listOf(first)) == null && AnswerKit.followUp(it, AnswerKit.before(it, listOf(first))) == it, AnswerKit.before(it, listOf(first))) }
+        check("the newer subject", AnswerKit.before("How is it treated?", listOf(first, "What is TB?")) == "What is TB?", AnswerKit.before("How is it treated?", listOf(first, "What is TB?")))
+        check("what about …", AnswerKit.before("What about severe cases?", listOf(first)) == first)
+        check("the patient's values stay", AnswerKit.before("is it serious?", listOf("gfr of a 65 year old male", "creatinine is 105")) == "creatinine is 105, gfr of a 65 year old male", AnswerKit.before("is it serious?", listOf("gfr of a 65 year old male", "creatinine is 105")))
+        check("a short name keeps its own subject in the prompt", !AnswerKit.prompt("What is TB?", listOf(Src("B", "p.", 1, "Tuberculosis (TB) is an infection.")), first, null, "quick", 900).contains("still about"))
+        mapOf("What is the common cold?" to "common cold", "What is relative risk?" to "relative risk", "What is child abuse?" to "child abuse", "What is HIV?" to "HIV", "what are the stages" to null, "what are the risk factors" to null, "what are the side effects" to null, "What is the main cause?" to null)
+            .forEach { (q, t) -> check(q, SearchKit.term(q) == t, SearchKit.term(q)) }
+        check("said, not defined", !SearchKit.defines("dengue", "Dengue is often missed.") && !SearchKit.defines("dengue", "Dengue is uncommon here.") && SearchKit.defines("dengue", "Dengue is mosquito-borne viral disease."))
+    }
+
+    @Test fun sameAdviceUnderTwoHeadingsStays() {
+        val two = "### Mild\n- Give oral rehydration solution after each stool [1].\n### Severe\n- Give oral rehydration solution after each stool [1]."
+        check("kept under both", AnswerKit.unloop(two) == two && AnswerKit.tidy(two) == two, AnswerKit.tidy(two))
+        val bullets = "- Mild dehydration\n  - Give oral rehydration solution after each stool [1].\n- Severe dehydration\n  - Give oral rehydration solution after each stool, at the hospital [1]."
+        check("and under two bullets", AnswerKit.dropRepeats(bullets) == bullets, AnswerKit.dropRepeats(bullets))
+        check("twice under one heading: once", AnswerKit.unloop("### Mild\n- Give oral rehydration solution after each stool [1].\n- Give oral rehydration solution after each stool [1].").lines().size == 2)
+        check("stuck: once", AnswerKit.unloop(List(4) { "### Part $it\n- Give oral rehydration solution after each stool [1]." }.joinToString("\n")).split("oral rehydration").size == 2)
+        val nested = "- Care at home\n  - Dengue is spread by Aedes mosquitoes [1].\n  - Dengue is spread by Aedes mosquitoes [1]. Rest helps most people."
+        check("indent kept", AnswerKit.dropRepeats(nested).lines().last() == "  - Rest helps most people.", AnswerKit.dropRepeats(nested))
+    }
+
     @Test fun pageOnAnotherDiseaseIsNotUsed() = runBlocking {
         val q = "What are the common symptoms? (follow-up to: what is cerebral palsy?)"
         val wrong = Src("Nelson", "p.", 3730, credit); val right = Src("Nelson", "p.", 3712, cpPage)

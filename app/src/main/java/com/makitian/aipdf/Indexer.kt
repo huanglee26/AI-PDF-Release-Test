@@ -369,7 +369,8 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
                 skipped++
                 w.beginTransaction(); try { db.setProgress(w, id, page); w.setTransactionSuccessful() } finally { w.endTransaction() }
             }
-            while (p <= n) {
+            var started: String? = null
+            try { while (p <= n) {
                 waitForRules(big, label, progress)
                 checkStop()
                 // a page that closed the reader: next time it's read page by page; a single page that
@@ -383,7 +384,8 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
                 val careful = p <= carefulUntil
                 val end = if (careful) p else minOf(n, p + BATCH - 1)
                 val useImage = careful && CrashLog.attempts(single) >= 1
-                CrashLog.startAttempt(if (useImage) viaImage else if (careful) single else spot)
+                started = if (useImage) viaImage else if (careful) single else spot
+                started?.let { CrashLog.startAttempt(it) }
                 CrashLog.crumb("reading \"$label\" pages $p–$end (${if (useImage) "page image" else src.engine + " engine"})")
                 val texts = try {
                     if (useImage) timed("page images") { listOf(ocr(uri, p - 1)) } else timed("page text") { (p..end).chunked(HEADERS).flatMap { g -> src.text(g.first(), g.last()).let { t -> List(g.size) { t.getOrElse(it) { "" } } }.also { if (g.last() < end) { checkStop(); progress("$label — page ${g.last()}/$n") } } } }
@@ -391,13 +393,14 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
                     // out of memory or a damaged page: free memory, then go page by page
                     CrashLog.clearAttempts(spot); CrashLog.clearAttempts(single)
                     runCatching { src.reset() }
-                    if (careful) { if (!useImage) CrashLog.startAttempt(single) else { skip(p); p++ } } else carefulUntil = p + BATCH - 1
+                    if (careful) { if (!useImage) CrashLog.startAttempt(single) else { CrashLog.clearAttempts(viaImage); skip(p); p++ } } else carefulUntil = p + BATCH - 1
+                    started = null
                     continue
                 }
                 val (pages0, headers) = texts.map { dropJunk(it) }.chunked(HEADERS).map { stripRepeats(it) }.let { g -> g.flatMap { it.first } to g.flatMap { it.second } }
                 val pages = pages0.toMutableList()
                 // no text, or text that comes out garbled: read the page image instead
-                for (k in 0..(end - p)) if (!careful && unreadable(pages.getOrElse(k) { "" })) {
+                for (k in 0..(end - p)) if (!useImage && unreadable(pages.getOrElse(k) { "" })) {
                     progress("$label — reading page image ${p + k}/$n")
                     val t = dropJunk(timed("page images") { ocr(uri, p + k - 1) })
                     if (t.isNotBlank()) { if (k < pages.size) pages[k] = t else pages += t }
@@ -434,9 +437,12 @@ class Indexer(private val ctx: Context, private val db: Db, private val emb: Emb
                 } finally { w.endTransaction() }
                 }
                 pagesRead += end - p + 1
-                CrashLog.clearAttempts(spot); CrashLog.clearAttempts(single); CrashLog.clearAttempts(viaImage)
+                CrashLog.clearAttempts(spot); CrashLog.clearAttempts(single); CrashLog.clearAttempts(viaImage); started = null
                 progress("$label — page $end/$n")
                 p = end + 1
+            } } catch (e: CancellationException) {
+                // you stopped the reading (or it started over): not a page that closed the app
+                started?.let { CrashLog.clearAttempts(it) }; throw e
             }
             db.markDone(id, n)
             db.setLabeled(id)

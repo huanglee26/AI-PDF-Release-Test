@@ -785,7 +785,7 @@ class AppState(private val scope: CoroutineScope) {
                 // what was typed, for weights and doses (spelling fixes never touch numbers, but sums use the original anyway)
                 val typed = question
                 val question = TextUtil.applyFixes(question, fixes)
-                val rq = if (prevQ != null && TextUtil.terms(question).size < 4) "$question " + (if (AnswerKit.topic(question).isEmpty()) prevCase ?: prevQ else prevQ) else question
+                val rq = if (prevCase != null && (TextUtil.terms(question).size < 4 || AnswerKit.open(question))) "$question " + (if (AnswerKit.open(question)) prevCase else prevQ ?: prevCase) else question
                 // widen the search: built-in synonyms, plus the AI's own keywords when a model is loaded
                 if (model != null) reply.status = "Finding related terms…"
                 var aiWords = ""
@@ -812,11 +812,13 @@ class AppState(private val scope: CoroutineScope) {
                 val found = when {
                     compare -> store.search(sq, inShelves, 40, TextUtil.terms(SearchKit.ageless(SearchKit.focus(question, rq))), picked, qv, question = rq, opts = SearchKit.Opts(focus = false)).distinctBy { it.fileId }.take(4)
                     split -> {
-                        val q2 = parts[1] + " " + parts[0]
-                        val a = store.search(TextUtil.expand(parts[0]) + " " + aiWords, inShelves, n + spare / 2, TextUtil.terms(parts[0]), picked, meaningOf(parts[0]),
-                            question = parts[0], rerank = rerankFor(parts[0]))
-                        val b = store.search(TextUtil.expand(q2) + " " + aiWords, inShelves, n + spare / 2, TextUtil.terms(q2), picked, meaningOf(q2),
-                            question = parts[1], rerank = rerankFor(parts[1]))
+                        // "What are the symptoms and treatment?" after another question: both parts are about its subject
+                        val lead = prevCase?.takeIf { AnswerKit.open(question) }?.let { " $it" } ?: ""
+                        val q1 = parts[0] + lead; val q2 = parts[1] + " " + parts[0] + lead
+                        val a = store.search(TextUtil.expand(q1) + " " + aiWords, inShelves, n + spare / 2, TextUtil.terms(SearchKit.focus(parts[0], q1)), picked, meaningOf(q1),
+                            question = q1, rerank = rerankFor(q1))
+                        val b = store.search(TextUtil.expand(q2) + " " + aiWords, inShelves, n + spare / 2, TextUtil.terms(SearchKit.focus(parts[1] + " " + parts[0], q2)), picked, meaningOf(q2),
+                            question = parts[1] + lead, rerank = rerankFor(parts[1] + lead))
                         (0 until n + spare).flatMap { listOfNotNull(a.getOrNull(it), b.getOrNull(it)) }.distinctBy { it.fileId to it.page }.take(n + spare)
                     }
                     else -> store.search(sq, inShelves, n + spare, TextUtil.terms(SearchKit.ageless(SearchKit.focus(question, rq))), picked, qv, question = rq, rerank = rerankFor(rq))

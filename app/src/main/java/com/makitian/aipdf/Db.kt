@@ -297,6 +297,9 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "library.db", null, 17), NoteStor
     /** A book already read that is now found at another address (its folder was added in another way, or the file was moved): it isn't read again. */
     fun moved(id: Long, uri: String, modified: Long) = writableDatabase.execSQL("UPDATE files SET uri=?, modified=? WHERE id=?", arrayOf<Any>(uri, modified, id))
 
+    /** Where a book is now (sources in older chats remember where it was). */
+    fun uriOf(id: Long): String? = readableDatabase.rawQuery("SELECT uri FROM files WHERE id=$id", null).use { if (it.moveToFirst()) it.getString(0) else null }
+
     fun setTotal(id: Long, pages: Int) = writableDatabase.execSQL("UPDATE files SET pages=? WHERE id=?", arrayOf<Any>(pages, id))
     fun setProgress(w: SQLiteDatabase, id: Long, page: Int) = w.execSQL("UPDATE files SET progress=? WHERE id=?", arrayOf<Any>(page, id))
 

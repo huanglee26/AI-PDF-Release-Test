@@ -1091,7 +1091,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                 // what was typed, for weights and doses (spelling fixes never touch numbers, but sums use the original anyway)
                 val typed = question
                 val question = Db.applyFixes(question, fixes)
-                val rq = if (prevQ != null && Db.terms(question).size < 4) "$question " + (if (AnswerKit.topic(question).isEmpty()) prevCase ?: prevQ else prevQ) else question
+                val rq = if (prevCase != null && (Db.terms(question).size < 4 || AnswerKit.open(question))) "$question " + (if (AnswerKit.open(question)) prevCase else prevQ ?: prevCase) else question
                 // widen the search: built-in synonyms, plus the AI's own keywords when a model is loaded
                 if (llm.ready) reply.status = "Finding related terms…"
                 // the AI's extra words, minus everyday ones ("household", "years old") it may add
@@ -1121,11 +1121,13 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                 val found = try {
                     if (compare) db.search(sq, qv, inShelves, 40, only = picked, question = rq, opts = SearchKit.Opts(focus = false)).distinctBy { it.fileId }.take(4)
                     else if (split) {
-                        val q2 = parts[1] + " " + parts[0]
-                        val a = db.search(Db.expand(parts[0]) + " " + aiWords, qv, inShelves, n + spare / 2, core = Db.terms(parts[0]), only = picked,
-                            question = parts[0], rerank = rerankFor(parts[0]))
-                        val b = db.search(Db.expand(q2) + " " + aiWords, emb.embed(q2), inShelves, n + spare / 2, core = Db.terms(q2), only = picked,
-                            question = parts[1], rerank = rerankFor(parts[1]))
+                        // "What are the symptoms and treatment?" after another question: both parts are about its subject
+                        val lead = prevCase?.takeIf { AnswerKit.open(question) }?.let { " $it" } ?: ""
+                        val q1 = parts[0] + lead; val q2 = parts[1] + " " + parts[0] + lead
+                        val a = db.search(Db.expand(q1) + " " + aiWords, emb.embed(q1), inShelves, n + spare / 2, core = Db.terms(SearchKit.focus(parts[0], q1)), only = picked,
+                            question = q1, rerank = rerankFor(q1))
+                        val b = db.search(Db.expand(q2) + " " + aiWords, emb.embed(q2), inShelves, n + spare / 2, core = Db.terms(SearchKit.focus(parts[1] + " " + parts[0], q2)), only = picked,
+                            question = parts[1] + lead, rerank = rerankFor(parts[1] + lead))
                         (0 until n + spare).flatMap { listOfNotNull(a.getOrNull(it), b.getOrNull(it)) }.distinctBy { it.fileId to it.page }.take(n + spare)
                     }
                     else db.search(sq, qv, inShelves, n + spare, core = Db.terms(SearchKit.ageless(SearchKit.focus(question, rq))), only = picked, question = rq, rerank = rerankFor(rq))

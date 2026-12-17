@@ -96,6 +96,8 @@ class IndexSpeedTest {
         // found at another address: kept, not read again
         db.moved(id, "content://x/tree/y/document/10", 6)
         assertEquals(null, db.upsert("content://x/tree/y/document/10", "Book 10", "General", 6, 900_010L, "pdf"))
+        // an older chat that remembers the old address still finds the book
+        assertEquals("content://x/tree/y/document/10", db.uriOf(id)); assertEquals(null, db.uriOf(99_999))
 
         fun scan(where: String) = ms { repeat(5) { rows(where) } } / 5
         say("one book's passages (of 20 books)", scan("file_id=$id"), scan(db.rowsOf(id)))

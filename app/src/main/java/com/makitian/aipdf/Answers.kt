@@ -30,10 +30,19 @@ object AnswerKit {
 
     private val RUN_ON = Regex("(\\d)\\1{5,}")
 
-    /** Keeps the first copy of each repeated line. */
+    private fun indent(l: String) = l.length - l.trimStart().length
+    /** A heading, a label ("**Children:**") or a bullet with points under it: what follows belongs to it. */
+    private fun opens(l: String, next: String?): Boolean { val t = l.trim()
+        return t.isNotEmpty() && (t.startsWith("#") || t.trimEnd('*', '_', ' ').endsWith(":") || next != null && next.isNotBlank() && indent(next) > indent(l)) }
+
+    /** Keeps the first copy of each repeated line. The same advice under two headings ("Mild", "Severe") is kept under both, unless the AI is stuck (3 times or more). */
     fun unloop(s: String): String {
-        val seen = HashSet<String>()
-        return s.lines().filter { l -> val k = norm(l); k.length <= 20 || seen.add(k) }.joinToString("\n")
+        val ls = s.lines(); val seen = HashSet<String>(); val times = ls.map(::norm).groupingBy { it }.eachCount(); var part = ""
+        return ls.filterIndexed { i, l ->
+            val k = norm(l)
+            if (opens(l, ls.getOrNull(i + 1))) part = k
+            k.length <= 20 || seen.add(if (times.getValue(k) >= 3) k else "$part|$k")
+        }.joinToString("\n")
     }
     private const val RULES = """You are a careful study assistant. Answer from the numbered SOURCES.
 Rules:
@@ -140,7 +149,7 @@ Rules:
         if (facts) append("Each source below gives only its lines that answer the question (picked from the book page). Use the ones about exactly what " +
             "was asked; leave out facts about other diseases, drugs or topics.\n\n")
         val before = q.substringAfter(FOLLOWS, "").trim().removeSuffix(")")
-        if (before.isNotEmpty() && topic(q.substringBefore(FOLLOWS)).isEmpty()) append("The QUESTION is a follow-up and is still about: \"$before\". " +
+        if (before.isNotEmpty() && open(q.substringBefore(FOLLOWS))) append("The QUESTION is a follow-up and is still about: \"$before\". " +
             "A source about another condition or thing does not answer it: never give its facts as the answer. If no source is about this, reply only: Not found in your library.\n\n")
         if (undefined != null) append("No source says what $undefined is: they only mention it. Do not make up a definition from those mentions. " +
             "Give only what the sources really say about it, each point once, and leave out places that merely name it in a list.\n\n")
@@ -224,7 +233,7 @@ Rules:
     private val NEGATING = setOf("no", "not", "never", "without", "avoid", "except", "unless", "only", "neither", "nor", "cannot", "don't", "doesn't", "isn't", "aren't", "contraindicated")
 
     /** One sentence of an answer by what it says: its telling words and numbers in order, whether something is denied, and its citations. */
-    private class Point(val line: Int, val start: Int, val end: Int, val words: List<String>, val not: Set<String>, val cites: Set<Int>, val alone: Boolean)
+    private class Point(val line: Int, val start: Int, val end: Int, val words: List<String>, val not: Set<String>, val cites: Set<Int>, val alone: Boolean, val indent: Int)
 
     /** [a]'s words all come in [b], in the same order ("high fever, low platelets" isn't "low fever, high platelets"). */
     private fun within(a: List<String>, b: List<String>): Boolean { var i = 0; for (w in b) if (i < a.size && a[i] == w) i++; return i == a.size }
@@ -247,8 +256,9 @@ Rules:
             if (t.startsWith("|") || t.startsWith("_") || t.startsWith(">") || t[0].isDigit() || '=' in t || '→' in t || "⚠" in t) return@forEachIndexed
             val bullet = t.startsWith("- ") || t.startsWith("* ") || t.startsWith("• ")
             // a bullet with points of its own under it stays
-            val indent = line.length - line.trimStart().length
-            val parent = lines.getOrNull(li + 1)?.let { n -> n.isNotBlank() && n.length - n.trimStart().length > indent } == true
+            val indent = indent(line); val parent = lines.getOrNull(li + 1)?.let { it.isNotBlank() && indent(it) > indent } == true
+            // points under one bullet aren't compared with those under another ("- Mild dehydration", "- Severe dehydration")
+            if (parent) block.clear() else block.removeAll { it.indent > indent }
             val ends = ArrayList<Int>(); var i = 0
             while (i < line.length) {
                 if (line[i] in ".!?") {
@@ -266,7 +276,7 @@ Rules:
                 val cites = CITE.findAll(piece).flatMap { m -> m.groupValues[1].split(',').mapNotNull { it.trim().toIntOrNull() } }.toSet()
                 val all = TOKEN.findAll(piece.replace(CITE, " ").lowercase()).map { it.value.replace('’', '\'') }.toList()
                 val words = all.filter { it !in LITTLE && it !in NEGATING }.map { if (it.length > 4 && it.endsWith("s") && !it.endsWith("ss")) it.dropLast(1) else it }
-                val p = Point(li, a, e, words, all.filter { it in NEGATING }.toSet(), cites, bullet && ends.size == 1 && !parent)
+                val p = Point(li, a, e, words, all.filter { it in NEGATING }.toSet(), cites, bullet && ends.size == 1 && !parent, indent)
                 val before = block.firstOrNull { covered(p, it) }
                 if (before != null && !parent) remove(p)
                 else {
@@ -281,7 +291,7 @@ Rules:
         return lines.mapIndexedNotNull { li, line ->
             val cut = gone[li] ?: return@mapIndexedNotNull line
             val kept = StringBuilder(line); cut.sortedByDescending { it.first }.forEach { kept.delete(it.first, it.last + 1) }
-            kept.toString().trimEnd().takeIf { k -> k.any { it.isLetterOrDigit() } }?.let { k -> if (line.trimStart().first() in "-*•" && k.trimStart().firstOrNull() !in listOf('-', '*', '•')) "- " + k.trim() else k }
+            kept.toString().trimEnd().takeIf { k -> k.any { it.isLetterOrDigit() } }?.let { k -> if (line.trimStart().first() in "-*•" && k.trimStart().firstOrNull() !in listOf('-', '*', '•')) " ".repeat(indent(line)) + "- " + k.trim() else k }
         }.joinToString("\n").replace(Regex("\\n{3,}"), "\n\n").trim()
     }
 
@@ -501,7 +511,7 @@ Rules:
      * "the weight is 70kg (follow-up to: if the creatinine is 105, what is the gfr of a 65 year old male)". The newest words come first.
      */
     fun followUp(q: String, prevQ: String?): String =
-        if (prevQ.isNullOrBlank() || SearchKit.words(q).size >= 5 || prevQ.contains("(follow-up to:")) q else "$q (follow-up to: $prevQ)"
+        if (prevQ.isNullOrBlank() || SearchKit.words(q).size >= 5 && !open(q) || prevQ.contains("(follow-up to:")) q else "$q (follow-up to: $prevQ)"
 
     private val WORKING = Regex("(?i)^\\s*(#{1,4}\\s*|\\*\\*)?\\s*(working|calculation|computation)s?\\s*:?\\s*(\\*\\*)?\\s*:?\\s*$")
 
@@ -720,7 +730,7 @@ Rules:
         "sources", "book", "books", "according", "recommended", "recommends", "based", "however", "therefore", "because", "about", "this", "that",
         "with", "from", "have", "been", "being", "their", "your", "require", "requires", "required", "therapy", "option", "options", "alternative",
         "specific", "specifically", "involves", "involve", "type", "types", "form", "forms", "certain", "various", "includes", "approach",
-        "follow-up", "follow")
+        "follow-up", "follow", "does", "were")
 
     private fun key(w: String) = if (w.length > 5) w.take(5) else w
 
@@ -735,19 +745,67 @@ Rules:
         "test", "tests", "given", "best", "recommended", "infant", "baby", "elderly", "adolescent").map(::key).toSet()
 
     /** What the question is about: its meaning words without the ones that ask for a kind of answer ("dose", "treatment"…). */
-    fun topic(q: String) = meaning(q).filter { it !in ASKING }
+    fun topic(q: String) = WORD.findAll(q.lowercase()).map { it.value }.filter { it !in COMMON && !asks(it) }.map(::key).distinct().toList()
+    private val WORD = Regex("[\\p{L}][\\p{L}-]{3,}")
+    /** The word asks for a kind of answer ("symptoms", "dose") rather than naming a thing ("complement" isn't "complications"). */
+    fun asks(word: String): Boolean { val w = word.lowercase(); val k = key(w)
+        return k in ASKING && (k != "compl" || w.startsWith("complica")) && (k != "prese" || w.startsWith("present")) && (k != "effec" || w.startsWith("effect") && w != "effector") }
 
     /** The same for a question joined to the one before it: its own subject, else that of the one before ("What are the symptoms? (follow-up to: what is cerebral palsy?)"). */
     fun about(q: String): List<String> {
         val i = q.indexOf(FOLLOWS)
-        return if (i < 0) topic(q) else topic(q.substring(0, i)).ifEmpty { topic(q.substring(i + FOLLOWS.length)) }
+        if (i < 0) return topic(q)
+        val own = q.substring(0, i)
+        return if (open(own)) topic(q.substring(i + FOLLOWS.length)) else topic(own)
     }
     private const val FOLLOWS = "(follow-up to:"
 
-    /** The question before, for a follow-up: the last one that names a subject when [q] doesn't, so "how is it treated?" still knows what "it" is. */
+    // two- and three-letter words that aren't the name of anything (TB, UTI, HIV, flu and T3 are)
+    private val SMALL = ("a an the is are was be do did does has had can may of in on at to for by with and or if so as it its he she his her him they we us you me my our how who why what " +
+        "when not no yes ok any all too now one two new old per day mg ml kg cm mm lb iu mcg hr hrs min yr yrs mo wk vs via iv im po sc pm am bid tid qid prn use see get got let say go up out off " +
+        "were else just once well ever even still really exactly but than then due yet age sex man men boy kid ii iii eg ie etc max ave avg far few big bad set put ask").split(' ').toSet()
+    // words that fit any subject: "What is the prognosis?", "dose in severe cases"
+    private val ANY = ("severe mild moderate acute chronic case cases prevention prevent prevented prognosis risk risks factor factors stage stages spread last lasts work works happen happens safe dangerous serious worse better " +
+        "outcome outcomes mortality survival incidence prevalence epidemiology etiology pathophysiology pathogenesis mechanism action indication indications contraindication contraindications precaution precautions interaction interactions " +
+        "monitor monitoring difference differences example examples step steps procedure criteria classification investigation investigations laboratory labs finding findings result results duration frequency route onset amount range value values " +
+        "percentage history examination physical differential differentials medication medications medicine medicines pregnancy pregnant women woman people person newborn newborns neonate neonates neonatal pediatric older younger male female boys girls kids " +
+        "year years month months week weeks day days hour hours daily weekly year-old years-old month-old months-old know avoid check choose disease condition infection disorder illness same next again cure cured curable warning danger " +
+        "page pages show tell please thank thanks short shorter simple simply summary summarize table details detail answer question").split(' ').toSet()
+    private val NAME = Regex("(?<![\\p{L}\\d])\\p{L}[\\p{L}\\d-]*")
+    private val ONE_WORD = Regex("(?i)^\\s*(?:what (?:is|are)|what's|define)\\s+(?:an?\\s+)?[\\p{L}-]+\\s*[?.!]*\\s*$")
+    /** Where [q] first names what it is about; null when it doesn't. */
+    private fun named(q: String): Int? { val one = ONE_WORD.containsMatchIn(q)
+        return NAME.findAll(q.lowercase()).firstOrNull { m ->
+            val w = m.value
+            w !in SMALL && if (w.length >= 4 && w.none { it.isDigit() }) w !in COMMON && !asks(w) && (one || w !in ANY) else w.length >= 2
+        }?.range?.first?.coerceAtMost(q.length) }
+    // "Who gets it?", "Can paracetamol make it worse?"; but in "What is dengue and how is it treated?" it is dengue
+    private val OBJECT = Regex("(?i)\\b(?:it|them)\\b|\\b(?:this|these|those)\\b(?=\\s*(?:[?.!,]|$|disease|condition|illness|disorder|infection))")
+    private val CLAUSE = Regex("(?i)[,;:.?!]|\\b(?:and|or|if|when|while|but|because|since|that|which|where|how|what|why|who|so|as|before|after|until)\\b")
+    private val REFERS = Regex("(?i)\\b(?:it|its|they|their|them|this|these|those|he|she|him|her)\\b|\\bthe (?:disease|condition|drug|medicine|infection|patient)\\b")
+    /** [q] leaves its subject to the question before: "What are the common symptoms?", "Does it cause liver damage?". Not "What is TB?" or "What is dengue and how is it treated?". */
+    fun open(q: String): Boolean {
+        val name = named(q) ?: return true
+        if (WORD.findAll(q.lowercase()).count { it.value.let { w -> w !in COMMON && w !in SMALL && w !in ANY && !asks(w) } } > 2) return false
+        REFERS.find(q)?.let { if (it.range.first < name) return true }
+        return OBJECT.find(q, name)?.let { !CLAUSE.containsMatchIn(q.substring(name, it.range.first)) } == true
+    }
+    private val GOES_ON = Regex("(?i)^\\s*(?:and|also|or|but|then|what about|how about|same|in|for|with|if)\\b")
+
+    /**
+     * The question before, when [q] goes on from it (null: [q] stands alone). For one that names no subject, the last question that
+     * did, so "how is it treated?" still knows what "it" is; a patient's values stay with the next short questions.
+     */
     fun before(q: String, asked: List<String>): String? {
-        if (topic(q).isEmpty()) asked.lastOrNull { topic(it).isNotEmpty() }?.let { return it }
-        return asked.takeLast(2).let { if (it.size == 2) followUp(it[1], it[0]) else it.lastOrNull() }
+        val last = asked.lastOrNull() ?: return null
+        fun value(s: String) = SearchKit.words(s).size < 5 && s.any { it.isDigit() }
+        if (open(q)) {
+            val i = asked.indexOfLast { !open(it) }
+            if (i >= 0) return if (i > 0 && value(asked[i])) asked[i] + ", " + asked[i - 1] else asked[i]
+        }
+        val goesOn = open(q) || GOES_ON.containsMatchIn(q) || SearchKit.words(q).size < 5 && SearchKit.term(q) == null && (q.any { it.isDigit() } || last.any { it.isDigit() })
+        if (!goesOn) return null
+        return if (asked.size >= 2) followUp(last, asked[asked.size - 2]) else last
     }
 
     /** The text has the word stem. */

@@ -41,7 +41,8 @@ object Figures {
     @Volatile var capMb = 300
 
     /** The page as an image with the empty margins trimmed away; kept in the picture cache (JPEG, about 4× smaller than PNG). */
-    fun file(ctx: Context, h: Hit): File? = page(ctx, h.fileId, h.uri, h.page)
+    fun file(ctx: Context, h: Hit): File? = page(ctx, h.fileId, h.uri, h.page) ?:
+        runCatching { Lib.get(ctx).db.uriOf(h.fileId) }.getOrNull()?.takeIf { it != h.uri }?.let { page(ctx, h.fileId, it, h.page) }
 
     fun page(ctx: Context, fileId: Long, uri: String, page: Int): File? = runCatching {
         PicStore.find(cacheDir(ctx), keptDir(ctx), fileId, page)?.let { return it }

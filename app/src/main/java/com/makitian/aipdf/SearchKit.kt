@@ -79,18 +79,29 @@ object SearchKit {
 
     private val WHAT_IS = Regex("(?i)^\\s*(?:what(?:'s|’s| is| are)(?: meant by| the (?:definition|meaning) of)?|what do(?:es)?(?: you mean by)?|define|(?:the )?(?:definition|meaning) of)\\s+(?:an?\\s+|the\\s+)?(.+?)(?:\\s+mean)?\\s*[?.!]*\\s*$")
     private val NOT_A_NAME = Regex("(?i)\\b(?:of|for|in|to|and|or|with|from|on|by|if|is|are|normal|usual|average|best|next|first|most|value|values|range|level|levels|dose|difference|my|this|that|it)\\b|\\d{3,}")
+    // "the stages", "risk factors": a list about something, not a thing with a definition
+    private val PART_OF = Regex("(?i)\\b(?:types|classes|stages?|steps?|factors?|criteria|(?:contra)?indications?|guidelines?|formulas?|mechanisms?|functions?|roles?|examples?|advantages|disadvantages|" +
+        "benefits|(?<!relative |absolute |attributable )risks?|effects?|treatments|schedules?|procedures|requirements?|findings|results?|parts|components|names?|uses)\\b")
     /** The thing a "what is …?" question asks about ("cerebral palsy"); null for other questions ("what is the normal sodium"). */
     fun term(question: String): String? {
+        if (qtype(question).let { it != QType.DEFINE && it != QType.OTHER }) return null
         val t = WHAT_IS.find(question)?.groupValues?.get(1)?.trim()?.replace('’', '\'') ?: return null
-        return t.takeIf { it.length in 3..60 && it.split(Regex("\\s+")).size <= 4 && !NOT_A_NAME.containsMatchIn(it) }
+        return t.takeIf { it.length in 3..60 && it.split(Regex("\\s+")).size <= 4 && !NOT_A_NAME.containsMatchIn(it) &&
+            !AnswerKit.asks(it.split(Regex("[^\\p{L}]+")).lastOrNull { w -> w.isNotEmpty() } ?: "") && !PART_OF.containsMatchIn(it) }
     }
+
+    // after "dengue is …" these say something about it, not what it is
+    private const val PLAIN = "un\\w*|common\\w*|rare\\w*|seen|found|listed|associated|considered|present|suspected|treated|managed|diagnosed|confirmed|often|also|not|no|more|less|most|least|likely|given|used|important|discussed|described|shown|" +
+        "reported|estimated|responsible|possible|usually|typically|generally|frequently|sometimes|rarely|still|now|very|highly|much|being|been|prominent|mentioned|at|in|on|of|by|to|for|from|with|within|under|needed|required|" +
+        "indicated|recommended|available|effective|thought|believed|covered|based|preventable|curable|difficult|easy|higher|lower|greater|similar|different|complicated|followed|preceded|increas\\w*|decreas\\w*|" +
+        "made|done|performed|known|as|and|or|if|when|where|why|how|what|there|this|that|these|those|all|both|many|some|several|only|even|already|especially|particularly|then|so|too|it|they|we|you|caused|characteristic|prevalent|endemic|fatal|self|best|better|worse"
 
     /** The text says what [term] is ("… is a group of", "… refers to", "… , a disorder of", a heading followed by "A progressive …"), not only that it exists. */
     fun defines(term: String, text: String): Boolean {
         val t = text.replace('’', '\'')
         // one ending more or less ("antibody", "antibodies") and a short form in brackets ("(CP)") are fine
         val w = term.trim().split(Regex("\\s+")).joinToString("\\s+") { Regex.escape(it) } + "(?:s|es)?(?:\\s*\\([^)\\n]{1,40}\\))?"
-        val says = "(?:is|are|was)\\s+(?:best\\s+|usually\\s+|generally\\s+)?(?:defined|described as|characteri[sz]ed|an?\\s|the\\s|any\\s|one of|due to|caused by)|refers? to|means\\s|describes|denotes|comprises|encompasses|(?:can|may) be defined|represents?\\s+an?\\s"
+        val says = "(?:is|are|was)\\s+(?:best\\s+|usually\\s+|generally\\s+)?(?:defined|described as|characteri[sz]ed|an?\\s|the\\s|any\\s|one of|due to|caused by)|refers? to|means\\s|describes|denotes|comprises|encompasses|(?:can|may) be defined|represents?\\s+an?\\s|(?:is|are)\\s+(?!(?:$PLAIN)\\b)\\p{L}"
         return Regex("(?i)(?<![\\p{L}-])$w\\s*(?:\\*\\*)?\\s*(?:$says|,\\s+(?:an?|the|which is)\\s|[:–—]\\s*(?:an?|the)\\s)").containsMatchIn(t) ||
             Regex("(?im)(?:^|\\]|■|•)\\s*(?:\\d[\\d.]*\\s+)?$w\\s*\\n\\s*(?:an?|the)\\s+\\p{L}").containsMatchIn(t) ||
             Regex("(?i)\\b(?:called|known as|termed)\\s+(?:an?\\s+|the\\s+)?$w").containsMatchIn(t)
@@ -113,7 +124,7 @@ object SearchKit {
      * question before ([whole] = both), or any page with "common" and "symptoms" would do.
      */
     fun focus(question: String, whole: String): String =
-        if (whole == question || AnswerKit.topic(question).isNotEmpty()) question else whole.replace(VAGUE, " ").trim().ifEmpty { question }
+        if (whole == question || !AnswerKit.open(question)) question else whole.replace(VAGUE, " ").trim().ifEmpty { question }
 
     // ---------------- section titles ----------------
 
