@@ -1321,6 +1321,9 @@ object ResearchCalc {
     private val powerField = Calc.Field("pw", "Power", choices = POWER)
     private val lostField = Calc.Field("nr", "Expected non-response or loss", "%", optional = true)
 
+    /** Fisher's exact test is right to 4 figures up to this many people (compared with SciPy). */
+    private const val BIG = 10_000_000
+
     private fun twoByTwo(a0: Double, b0: Double, c0: Double, d0: Double): List<Calc.Line> {
         val r1 = a0 + b0; val r2 = c0 + d0; val n = r1 + r2; val k1 = a0 + c0; val k2 = b0 + d0
         if (r1 == 0.0 || r2 == 0.0 || k1 == 0.0 || k2 == 0.0) return emptyList()
@@ -1340,8 +1343,8 @@ object ResearchCalc {
             Calc.Line("Risk difference", "${pc(p1)} − ${pc(p2)}", "${f(rd * 100, 1)} points (95% CI ${f((rd - z * sd) * 100, 1)} to ${f((rd + z * sd) * 100, 1)})", 0,
                 means = if (rd == 0.0) "" else "one ${if (rd > 0) "more" else "fewer"} case for every ${f(up(1 / Math.abs(rd)))} people exposed"),
             Calc.Line("Chi-square (no correction)", "${f(n)} × (${f(a0)} × ${f(d0)} − ${f(b0)} × ${f(c0)})² ÷ (${f(r1)} × ${f(r2)} × ${f(k1)} × ${f(k2)})", "${f(chi)}, ${pText(p)}", 0,
-                means = if (few) "an expected count is under 5: use Fisher's exact test below instead" else verdict(p, "association")))
-        if (few && n <= 100_000) fisher(a0.toInt(), b0.toInt(), c0.toInt(), d0.toInt()).let { out += Calc.Line("Fisher's exact test", "two-sided", pText(it), 0, means = verdict(it, "association")) }
+                means = if (few) "an expected count is under 5: use Fisher's exact test ${if (n <= BIG) "below" else "(in a statistics program)"} instead" else verdict(p, "association")))
+        if (few && n <= BIG) fisher(a0.toInt(), b0.toInt(), c0.toInt(), d0.toInt()).let { out += Calc.Line("Fisher's exact test", "two-sided", pText(it), 0, means = verdict(it, "association")) }
         return out
     }
 

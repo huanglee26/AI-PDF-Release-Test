@@ -145,6 +145,9 @@ class CalcTest {
         listOf(Triple(2.0, 10.0, 0.073388035), Triple(0.5, 3.0, 0.651447965), Triple(12.0, 5.0, 7.08949e-5), Triple(1.96, 1e6, 0.0499961)).forEach { (x, df, p) -> assertEquals(p, ResearchCalc.tP(x, df), p * 1e-4) }
         listOf(10.0 to 2.228139, 3.0 to 3.182446, 24.0 to 2.063899).forEach { (df, q) -> assertEquals(q, ResearchCalc.tFor("95%", df), 1e-5) }
         listOf(3.841459 to 0.05, 10.0 to 0.0015654, 0.1 to 0.75183).forEach { (x, p) -> assertEquals(p, ResearchCalc.chiP(x), p * 1e-4) }
+        // rare outcomes in very large groups
+        assertEquals(0.0390604, ResearchCalc.fisher(8, 199_992, 1, 199_999), 1e-5); assertEquals(0.0214843, ResearchCalc.fisher(9, 4_999_991, 1, 4_999_999), 1e-5)
+        has(calc("Odds ratio and relative risk (2×2 table)", "a" to "8", "b" to "199992", "c" to "1", "d" to "199999"), "Fisher's exact test", "**p = 0.0391**", "below instead")
         assertEquals(0.0734276, ResearchCalc.fisher(20, 80, 10, 90), 1e-5); assertEquals(0.2105263, ResearchCalc.fisher(3, 7, 0, 10), 1e-5)
         // nonsense gives no result rather than a wrong one
         assertEquals("", calc("Odds ratio and relative risk (2×2 table)", "a" to "2.5", "b" to "7", "c" to "1", "d" to "10")); assertEquals("", calc("Confidence interval: proportion", "cl" to "95%", "x" to "20", "n" to "10"))
