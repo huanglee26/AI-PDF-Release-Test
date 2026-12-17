@@ -682,7 +682,7 @@ class AnswerFlowTest {
             .write(Ask(q, q, ors, "…", "quick", "strict", false, 900, 900, 5400, calcOn = true, medical = true), listOf(page, kidney), emptyList(), v)
         check("sums for both degrees", v.text.contains("**1,800 mL over 3-4 hr**") && v.text.contains("**480 mL over 30 min**") && v.text.contains("Some dehydration") && v.text.contains("Severe dehydration"), v.text)
         check("not the urine line", !v.text.contains("24 mL per hr"), v.text)
-        check("told to answer for this patient", p1.contains("Answer that question for this patient ($me)"), p1.take(4000))
+        check("told to answer for this patient", p1.contains("Answer that question for this patient (${Calc.spaced(me)})") && p1.contains("24 kg"), p1.take(4000))
         check("kidney page left out", v.used.none { it.page == 9 }, v.used.map { it.page })
         check("nothing asked again", !v.text.contains(AnswerKit.ASKED), v.text)
     }
