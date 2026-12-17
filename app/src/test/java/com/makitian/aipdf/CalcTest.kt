@@ -33,6 +33,7 @@ class CalcTest {
         assertEquals("160 mL", result("packed red cell transfusion volume for a 16 kg child"))
         assertEquals("300 mL over 15 minutes", result("fluid bolus for a 15 kg child in shock"))
         assertEquals("750 mL over 4 hours", result("ORS for moderate dehydration in a 10 kg child"))
+        listOf("Urine output in a child with diarrhea on ORS should reach 1 mL/kg/hr.", "ORS is enough when urinary flow is over 0.5 mL/kg / hour.").forEach { assertTrue(it, Calc.work("how much ORS for a 24 kg child with diarrhea", listOf(it)).isEmpty()) }
         assertEquals("", result("amoxicillin dose for an 18 kg child"))   // not in this book: nothing made up
     }
 

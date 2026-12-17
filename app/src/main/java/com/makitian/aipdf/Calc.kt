@@ -98,7 +98,8 @@ object Calc {
                 val low = l.lowercase(); Cand(i + 1, l.trim(), subj.count { low.contains(it) })
             }
         }.filter { it.hits > 0 }
-            .filter { urine || !Regex("(?i)urine output|urinary output|oliguria").containsMatchIn(it.line) || !Regex("(?i)\\bml/kg").containsMatchIn(it.line.replace(" ", "")) }
+            // how much urine a patient should pass (mL/kg/hr) is not an amount to give
+            .filter { urine || !(Regex("(?i)\\burine\\b|\\burinary\\b|oliguria|diuresis").containsMatchIn(it.line) && Regex("(?i)ml\\s*/\\s*kg\\s*/\\s*h").containsMatchIn(it.line)) }
         val top = cands.maxByOrNull { it.hits } ?: return emptyList()
         fun volume(c: Cand) = PER_KG.find(c.line)?.let { it.groupValues[3].equals("ml", true) && it.groupValues[4].isEmpty() } == true
         val ties = if (!volume(top) || wantMax || SEVERITY.containsMatchIn(q)) listOf(top) else cands.filter { it.hits == top.hits && volume(it) }.distinctBy { it.line }.take(4)
