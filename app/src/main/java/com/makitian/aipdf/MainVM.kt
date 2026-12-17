@@ -7,6 +7,7 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
@@ -28,6 +29,8 @@ class Msg(val user: Boolean, text: String, val compare: Boolean = false) : Answe
     var sources by mutableStateOf(emptyList<Hit>())
     var terms = emptyList<String>()
     var done by mutableStateOf(true)
+    /** What was filled in in the calculator under this answer. */
+    val calc = mutableStateMapOf<String, String>()
     var savedId by mutableStateOf<Long?>(null)
     override var status by mutableStateOf("")
     override var followUps by mutableStateOf(emptyList<String>())
@@ -1057,7 +1060,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
         // previous exchange, for follow-up questions like "what about in children?"
         val prevQ = msgs.lastOrNull { it.user }?.text
         // the question before, itself joined to the one before it when it was a short follow-up (for "the weight is 70kg")
-        val prevCase = AnswerKit.before(question, msgs.filter { it.user }.map { it.text })
+        val prevCase = AnswerKit.before(question, msgs.filter { it.user }.map { it.text }, wanted = msgs.lastOrNull { !it.user }?.text?.contains(AnswerKit.ASKED) == true)
         // (search results without an AI model aren't an answer to build on)
         val prevA = msgs.lastOrNull { !it.user }?.text?.takeIf { llm.ready && it.isNotBlank() && !ResultKit.isResults(it) }
         if (!compare && (st == "quiz" || st == "cards" || StudyMaker.isRequest(question))) {
@@ -1091,7 +1094,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                 // what was typed, for weights and doses (spelling fixes never touch numbers, but sums use the original anyway)
                 val typed = question
                 val question = Db.applyFixes(question, fixes)
-                val rq = if (prevCase != null && (Db.terms(question).size < 4 || AnswerKit.open(question))) "$question " + (if (AnswerKit.open(question)) prevCase else prevQ ?: prevCase) else question
+                val rq = AnswerKit.search(question, prevCase, prevQ, few = Db.terms(question).size < 4)
                 // widen the search: built-in synonyms, plus the AI's own keywords when a model is loaded
                 if (llm.ready) reply.status = "Finding related terms…"
                 // the AI's extra words, minus everyday ones ("household", "years old") it may add
@@ -1115,7 +1118,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                 // two-part questions ("treatment ... and its dose") are searched part by part, then merged
                 val parts = question.split(Regex("(?i)\\s+(?:and|&|as well as|plus)\\s+(?:its |their |the |what |how )?"), limit = 2)
                     .map { it.trim() }.filter { Db.terms(it).isNotEmpty() }
-                val split = !compare && parts.size == 2 && (Db.terms(parts[1]) - Db.terms(parts[0]).toSet()).isNotEmpty()
+                val split = !compare && rq.startsWith(question) && parts.size == 2 && (Db.terms(parts[1]) - Db.terms(parts[0]).toSet()).isNotEmpty()
                 // the passages for the AI, and the next best ones in reserve (used when one of them doesn't help)
                 val spare = if (compare) 0 else 4
                 val found = try {

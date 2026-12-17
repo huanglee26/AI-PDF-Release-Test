@@ -634,7 +634,7 @@ class AnswerFlowTest {
         check("search words", SearchKit.focus(sym, "$sym $first").let { it.contains("cerebral palsy") && it.contains("symptoms") && !it.contains("common") }, SearchKit.focus(sym, "$sym $first"))
         check("its own subject", SearchKit.focus("paracetamol dose", "paracetamol dose $first") == "paracetamol dose")
         check("one after another", AnswerKit.before("How is it treated?", listOf(first, sym)) == first, AnswerKit.before("How is it treated?", listOf(first, sym)))
-        check("values still joined to the case", AnswerKit.before("the weight is 70kg", listOf("gfr of a 65 year old male", "creatinine is 105")) == AnswerKit.followUp("creatinine is 105", "gfr of a 65 year old male"))
+        check("values still joined to the case", AnswerKit.before("the weight is 70kg", listOf("gfr of a 65 year old male", "creatinine is 105")) == "creatinine is 105, gfr of a 65 year old male")
         check("first question", AnswerKit.before(sym, emptyList()) == null)
         check("about", AnswerKit.about("$sym (follow-up to: $first)") == AnswerKit.topic(first) && AnswerKit.about("paracetamol dose (follow-up to: $first)") == AnswerKit.topic("paracetamol dose"), AnswerKit.about("$sym (follow-up to: $first)"))
     }
@@ -644,7 +644,7 @@ class AnswerFlowTest {
             "Is it safe in pregnancy?", "how long does it last", "what are the complications?", "dose for a 5-year-old", "What are the symptoms and treatment?", "Does aspirin help this condition?", "is the disease contagious", "any contraindications?")
             .forEach { check("goes on: $it", AnswerKit.open(it)) }
         listOf("What is TB?", "what is HIV", "What is ECG?", "what is T3", "What is complement?", "What is complex regional pain syndrome?", "What is dengue and how is it treated?", "How is dengue treated when it is severe?", "Does aspirin lose its effect?",
-            "dose of amoxicillin for this patient", "treatment of TB in children", "What is the common cold?", "What is pregnancy?", "the weight is 70kg", "What is COVID-19?", "define shock", "dose of ORS").forEach { check("stands alone: $it", !AnswerKit.open(it)) }
+            "dose of amoxicillin for this patient", "treatment of TB in children", "What is the common cold?", "What is pregnancy?", "paracetamol 24 kg", "What is COVID-19?", "define shock", "dose of ORS").forEach { check("stands alone: $it", !AnswerKit.open(it)) }
         val first = "what is cerebral palsy?"
         listOf("What is TB?", "What is complement?", "paracetamol dose").forEach { check("not joined: $it", AnswerKit.before(it, listOf(first)) == null && AnswerKit.followUp(it, AnswerKit.before(it, listOf(first))) == it, AnswerKit.before(it, listOf(first))) }
         check("the newer subject", AnswerKit.before("How is it treated?", listOf(first, "What is TB?")) == "What is TB?", AnswerKit.before("How is it treated?", listOf(first, "What is TB?")))
@@ -654,6 +654,55 @@ class AnswerFlowTest {
         mapOf("What is the common cold?" to "common cold", "What is relative risk?" to "relative risk", "What is child abuse?" to "child abuse", "What is HIV?" to "HIV", "what are the stages" to null, "what are the risk factors" to null, "what are the side effects" to null, "What is the main cause?" to null)
             .forEach { (q, t) -> check(q, SearchKit.term(q) == t, SearchKit.term(q)) }
         check("said, not defined", !SearchKit.defines("dengue", "Dengue is often missed.") && !SearchKit.defines("dengue", "Dengue is uncommon here.") && SearchKit.defines("dengue", "Dengue is mosquito-borne viral disease."))
+    }
+
+    // the chat on the phone of 17 Dec: the app asked for the weight, then took the answer for a question on kidney problems
+    private val ors = "how many ml of ORS should be given to children for acute gastroenteritis or Watery diarrhea?"
+    private val orsPage = "[Diarrhea › Treatment]\n| Degree: Some dehydration | Rehydration: Children: ORS 75 mL/kg over 3-4 hr | Losses: under 2 years 50–100 mL ORS after each diarrheal stool; 2 years or older 100–200 mL |\n" +
+        "| Degree: Severe dehydration | Rehydration: Children: Ringer lactate 20 mL/kg over 30 min, then ORS 100 mL/kg over 4 hr | Losses: as above, after each diarrheal stool |\nUrine output in a child with diarrhea on ORS should reach 1 mL/kg/hr."
+
+    @Test fun thePatientsDetailsGoWithTheQuestion() = runBlocking {
+        val me = "7 years old, 24kg, no kidney problems"
+        listOf(me, "24 kg", "7yo 24kg male", "He is 7 years old and weighs 24 kg, kidneys are normal", "not pregnant or breastfeeding, 60 kg", "24kg, some dehydration", "8 months old, 8kg", "normal kidney function", "the weight is 70kg")
+            .forEach { check("details: $it", AnswerKit.details(it) && AnswerKit.open(it) && AnswerKit.before(it, listOf(ors)) == ors && AnswerKit.followUp(it, ors) == "$it (follow-up to: $ors)", AnswerKit.before(it, listOf(ors))) }
+        listOf("what is the dose for a 24 kg child?", "paracetamol 24 kg", "dengue in a 7 year old", "kidney disease treatment", "What is TB?", "ceftriaxone dose 20 kg").forEach { check("a question: $it", !AnswerKit.details(it)) }
+        val more = "7 years old, 24kg, with vomiting"
+        check("more than details: only when the app asked", AnswerKit.before(more, listOf(ors), wanted = true) == ors && AnswerKit.before(more, listOf(ors)) == null)
+        check("the next question still has both", AnswerKit.before("How often?", listOf(ors, me)) == "$me, $ors", AnswerKit.before("How often?", listOf(ors, me)))
+        check("the chat's case", AnswerKit.case(listOf(true to ors, false to "… _${AnswerKit.ASKED}, tell me the weight._", true to more)) == "$more (follow-up to: $ors)")
+        // looked for: the question, not kidneys or kilograms
+        val s = AnswerKit.search(me, ors, ors, few = false)
+        check("search words", s.contains("ORS") && s.contains("7 years old") && !s.contains("kidney") && !s.contains("24"), s)
+        check("focus", SearchKit.focus(me, s).contains("gastroenteritis"), SearchKit.focus(me, s))
+        // the answer: the app's sum, the AI told whose question it is, and no second request for the weight
+        val kidney = Src("Nelson", "p.", 9, "Causes of chronic kidney disease in children: dysplastic kidneys, cystinosis, Wilms tumor.")
+        val page = Src("Nelson", "p.", 5, orsPage); var p1 = ""; val v = V()
+        val q = AnswerKit.followUp(me, ors)
+        AnswerFlow({ p, _, _, _, on -> if (p1.isEmpty()) p1 = p; on(if (p.contains("follow-up questions")) "" else "Give 1,800 mL of ORS over 3 to 4 hours for some dehydration [1]."); false })
+            .write(Ask(q, q, ors, "…", "quick", "strict", false, 900, 900, 5400, calcOn = true, medical = true), listOf(page, kidney), emptyList(), v)
+        check("sums for both degrees", v.text.contains("**1,800 mL over 3-4 hr**") && v.text.contains("**480 mL over 30 min**") && v.text.contains("Some dehydration") && v.text.contains("Severe dehydration"), v.text)
+        check("not the urine line", !v.text.contains("24 mL per hr"), v.text)
+        check("told to answer for this patient", p1.contains("Answer that question for this patient ($me)"), p1.take(4000))
+        check("kidney page left out", v.used.none { it.page == 9 }, v.used.map { it.page })
+        check("nothing asked again", !v.text.contains(AnswerKit.ASKED), v.text)
+    }
+
+    @Test fun theCalculatorIsOffered() {
+        val ask = AnswerKit.askBack(ors, listOf(orsPage, "Safe in pregnancy. Kidney problems: give less."), box = true)!!
+        check("asks for what matters", ask.contains("fill in the calculator below") && ask.contains("the weight") && ask.contains("the age") && ask.contains("how dehydrated") && !ask.contains("pregnan"), ask)
+        val p = CalcPick.forQuestion(ors, listOf(orsPage), true)!!
+        check("one box: the weight", p.fromBooks && p.calc.fields.map { it.label } == listOf("Weight") && p.filled.isEmpty())
+        val r = p.calc.run(mapOf("w" to "24"))
+        check("from the book", r.size == 2 && r[0].result == "1,800 mL over 3-4 hr" && r[0].what.startsWith("Some dehydration") && r[0].note == "source 1", r)
+        check("which degree said: only that one", CalcPick.forQuestion("ORS for a child with severe dehydration, how much?", listOf(orsPage), true)!!.calc.run(mapOf("w" to "24")).map { it.what }.all { it.startsWith("Severe") })
+        check("nothing to multiply: no box", CalcPick.forQuestion("dose of vitamin A for a child", listOf("Vitamin A 200 000 units once."), true) == null && CalcPick.forQuestion("What is dengue?", listOf(orsPage), true) == null)
+        check("medical tools off", CalcPick.forQuestion(ors, listOf(orsPage), false) == null && CalcPick.forQuestion("what is the gfr of this patient", emptyList(), false) == null)
+        mapOf("How do I compute the eGFR of a 65 year old man?" to "eGFR and creatinine clearance", "egfr in children" to "eGFR in children (Schwartz)", "What is the Glasgow coma scale?" to "Glasgow Coma Scale", "sample size for a prevalence study" to "Sample size: one proportion",
+            "sample size to compare two means" to "Sample size: compare two means", "What is qSOFA?" to "qSOFA", "what is the SOFA score" to "SOFA", "wells score for DVT" to "Wells (DVT)", "wells criteria for pulmonary embolism" to "Wells (PE)")
+            .forEach { (q, n) -> check(q, CalcPick.forQuestion(q, emptyList(), true)?.calc?.name == n, CalcPick.forQuestion(q, emptyList(), true)?.calc?.name) }
+        check("age filled in", CalcPick.forQuestion("eGFR of a 65 year old man", emptyList(), true)!!.filled.values.contains("65"))
+        check("not for causes", CalcPick.forQuestion("causes of high anion gap acidosis", emptyList(), true) == null)
+        CalcPick.NAMES.forEach { n -> check("exists: $n", Calc.CALCULATORS.any { it.name == n }) }
     }
 
     @Test fun sameAdviceUnderTwoHeadingsStays() {

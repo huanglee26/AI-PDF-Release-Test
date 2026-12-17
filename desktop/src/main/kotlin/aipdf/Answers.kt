@@ -149,7 +149,10 @@ Rules:
         if (facts) append("Each source below gives only its lines that answer the question (picked from the book page). Use the ones about exactly what " +
             "was asked; leave out facts about other diseases, drugs or topics.\n\n")
         val before = q.substringAfter(FOLLOWS, "").trim().removeSuffix(")")
-        if (before.isNotEmpty() && open(q.substringBefore(FOLLOWS))) append("The QUESTION is a follow-up and is still about: \"$before\". " +
+        val own = q.substringBefore(FOLLOWS).trim()
+        if (before.isNotEmpty() && gives(own)) append("The QUESTION gives the patient's details for this question: \"$before\". Answer that question for this patient ($own): " +
+            "use only what fits this age, weight and condition, and start with the amounts for this patient.\n\n")
+        else if (before.isNotEmpty() && open(own)) append("The QUESTION is a follow-up and is still about: \"$before\". " +
             "A source about another condition or thing does not answer it: never give its facts as the answer. If no source is about this, reply only: Not found in your library.\n\n")
         if (undefined != null) append("No source says what $undefined is: they only mention it. Do not make up a definition from those mentions. " +
             "Give only what the sources really say about it, each point once, and leave out places that merely name it in a list.\n\n")
@@ -511,7 +514,7 @@ Rules:
      * "the weight is 70kg (follow-up to: if the creatinine is 105, what is the gfr of a 65 year old male)". The newest words come first.
      */
     fun followUp(q: String, prevQ: String?): String =
-        if (prevQ.isNullOrBlank() || SearchKit.words(q).size >= 5 && !open(q) || prevQ.contains("(follow-up to:")) q else "$q (follow-up to: $prevQ)"
+        if (prevQ.isNullOrBlank() || SearchKit.words(q).size >= 5 && !open(q) && !gives(q) || prevQ.contains("(follow-up to:")) q else "$q (follow-up to: $prevQ)"
 
     private val WORKING = Regex("(?i)^\\s*(#{1,4}\\s*|\\*\\*)?\\s*(working|calculation|computation)s?\\s*:?\\s*(\\*\\*)?\\s*:?\\s*$")
 
@@ -756,7 +759,7 @@ Rules:
         val i = q.indexOf(FOLLOWS)
         if (i < 0) return topic(q)
         val own = q.substring(0, i)
-        return if (open(own)) topic(q.substring(i + FOLLOWS.length)) else topic(own)
+        return if (open(own) || gives(own)) topic(sought(q.substring(i + FOLLOWS.length))) else topic(own)
     }
     private const val FOLLOWS = "(follow-up to:"
 
@@ -783,9 +786,49 @@ Rules:
     private val OBJECT = Regex("(?i)\\b(?:it|them)\\b|\\b(?:this|these|those)\\b(?=\\s*(?:[?.!,]|$|disease|condition|illness|disorder|infection))")
     private val CLAUSE = Regex("(?i)[,;:.?!]|\\b(?:and|or|if|when|while|but|because|since|that|which|where|how|what|why|who|so|as|before|after|until)\\b")
     private val REFERS = Regex("(?i)\\b(?:it|its|they|their|them|this|these|those|he|she|him|her)\\b|\\bthe (?:disease|condition|drug|medicine|infection|patient)\\b")
+    // ---- a reply that gives the patient ("7 years old, 24kg, no kidney problems") ----
+    private const val N = "\\d+(?:\\.\\d+)?"
+    private val BODY = Regex("(?i)(?:\\b(?:aged?|weigh(?:s|ing|t)?|wt|height|ht|body weight)\\s*(?:is|of|:|=)?\\s*)?(?<![\\d.])$N\\s*-?\\s*(?:(?:years?|yrs?|y/?o|y|months?|mos?|weeks?|wks?|days?)(?:[\\s-]*(?:old|of age))?|kgs?|kilos?|kilograms?|lbs?|pounds?|cm)\\b|\\bage[d:]?\\s*(?:is|of)?\\s*\\d{1,3}\\b")
+    // no problem with the kidneys, not pregnant: worth knowing, but not what to look for in the books
+    private const val ILL = "(?:known\\s+|any\\s+|history of\\s+|a\\s+)*(?:(?:kidneys?|renal|liver|hepatic)(?:\\s+(?:and|or)\\s+(?:kidneys?|renal|liver))?(?:\\s+(?:problems?|disease|function|failure|impairment|issues?|injury))?|pregnan(?:t|cy)|breast-?feeding|lactating|(?:drug\\s+)?allerg(?:y|ies)|allergic)\\b"
+    private val CLEAR = Regex("(?i)\\b(?:(?:has|with)\\s+)?(?:no|not|without|normal|denies)\\s+$ILL(?:\\s*,?\\s*(?:or|nor)\\s+$ILL)*|\\b(?:kidneys?|renal function|kidney function|liver)\\s+(?:is|are)\\s+(?:normal|fine|ok|okay)\\b")
+    private val STATE = Regex("(?i)\\b(?:kidneys?|renal|liver|hepatic)\\s+(?:problems?|disease|function|failure|impairment|issues?|injury)\\b|\\bpregnant\\b|\\bbreast-?feeding\\b|\\blactating\\b|\\b(?:no|mild|moderate|severe|some|minimal)\\s+dehydration\\b|" +
+        "\\b(?:creatinine|creat|crcl|egfr|albumin|sodium|potassium|bp|hr|rr|temp(?:erature)?|spo2|glucose)\\s*(?:is|of|:|=)?\\s*\\d+(?:[./]\\d+)*\\s*(?:mg/dl|[µu]mol/l|mmol/l|meq/l|g/dl|g/l|%|mmhg|°?c\\b)?|" +
+        "\\b(?:child|children|kid|boy|girl|male|female|man|woman|infant|baby|toddler|newborn|neonate|adult|adolescent|teenager|elderly)\\b")
+    private val LINKS = ("a an the is are was and with no not but or of he she his her it its him patient pt my our old otherwise healthy well known years year about around only just for in on has have " +
+        "m f to this that they yes ok okay so i think approximately approx roughly").split(' ').toSet()
+    /** [q] only gives the patient's details: it goes with the question before. */
+    fun details(q: String): Boolean {
+        if ('?' in q) return false
+        val left = q.replace(CLEAR, " \u0001 ").replace(BODY, " \u0001 ").replace(STATE, " \u0001 ")
+        return '\u0001' in left && Regex("[\\p{L}\\d]+").findAll(left.lowercase()).all { it.value in LINKS }
+    }
+    private val ASKS = Regex("(?i)\\?|\\b(?:what|how|why|when|where|which|who|should|can|could|does|do|give|calculate|compute|dose|treat(?:ment)?)\\b")
+    /** [q] starts with the patient's age or weight and asks nothing ("7 years old, 24 kg, with vomiting"). */
+    private fun gives(q: String) = details(q) || BODY.find(q)?.let { m -> q.take(m.range.first).all { !it.isLetterOrDigit() } } == true && !ASKS.containsMatchIn(q)
+    /** The words of [q] worth looking for: without "no kidney problems", "not pregnant" (their pages would come up instead). */
+    fun sought(q: String): String = q.replace(CLEAR, " ").replace(Regex("\\s*,(?:\\s*,)+"), ",").replace(Regex("[,\\s]+(?=\\(follow-up|$)"), " ").replace(Regex("\\s{2,}"), " ").trim().trimStart(',', ' ').ifEmpty { q }
+    /** What to search with: the question, with the one before when it goes on from it. [few]: it has few words of its own. */
+    fun search(q: String, before: String?, last: String?, few: Boolean): String = when {
+        before == null -> q
+        gives(q) -> sought("$before $q").replace(Regex("(?i)(?<![\\d.])$N\\s*(?:kgs?|kilos?|kilograms?|lbs?|pounds?|cm)\\b"), " ").replace(Regex("\\s*,(?=\\s*(?:,|$))"), "").replace(Regex("\\s{2,}"), " ").trim()
+        open(q) -> "$q $before"
+        few -> "$q ${last ?: before}"
+        else -> q
+    }
+    /** The line that asks for the patient's details starts with this. */
+    const val ASKED = "To work out the exact dose for your patient"
+    /** The question of the last message of [chat] (user or not, text), joined to the one before when it goes on from it. */
+    fun case(chat: List<Pair<Boolean, String>>): String {
+        val i = chat.indexOfLast { it.first }; if (i < 0) return ""
+        val q = chat[i].second
+        return followUp(q, before(q, chat.take(i).filter { it.first }.map { it.second }, chat.take(i).lastOrNull { !it.first }?.second?.contains(ASKED) == true))
+    }
+
     /** [q] leaves its subject to the question before: "What are the common symptoms?", "Does it cause liver damage?". Not "What is TB?" or "What is dengue and how is it treated?". */
     fun open(q: String): Boolean {
         val name = named(q) ?: return true
+        if (details(q)) return true
         if (WORD.findAll(q.lowercase()).count { it.value.let { w -> w !in COMMON && w !in SMALL && w !in ANY && !asks(w) } } > 2) return false
         REFERS.find(q)?.let { if (it.range.first < name) return true }
         return OBJECT.find(q, name)?.let { !CLAUSE.containsMatchIn(q.substring(name, it.range.first)) } == true
@@ -793,19 +836,21 @@ Rules:
     private val GOES_ON = Regex("(?i)^\\s*(?:and|also|or|but|then|what about|how about|same|in|for|with|if)\\b")
 
     /**
+     * [wanted]: the last answer asked for the patient's details.
      * The question before, when [q] goes on from it (null: [q] stands alone). For one that names no subject, the last question that
      * did, so "how is it treated?" still knows what "it" is; a patient's values stay with the next short questions.
      */
-    fun before(q: String, asked: List<String>): String? {
+    fun before(q: String, asked: List<String>, wanted: Boolean = false): String? {
         val last = asked.lastOrNull() ?: return null
         fun value(s: String) = SearchKit.words(s).size < 5 && s.any { it.isDigit() }
-        if (open(q)) {
-            val i = asked.indexOfLast { !open(it) }
-            if (i >= 0) return if (i > 0 && value(asked[i])) asked[i] + ", " + asked[i - 1] else asked[i]
+        if (open(q) || wanted && gives(q)) {
+            val i = asked.indexOfLast { !open(it) && !gives(it) }
+            // the patient's details given since then belong to it too
+            if (i >= 0) return (asked.drop(i + 1).filter(::gives).asReversed() + asked[i] + (if (i > 0 && value(asked[i])) listOf(asked[i - 1]) else emptyList())).joinToString(", ")
         }
         val goesOn = open(q) || GOES_ON.containsMatchIn(q) || SearchKit.words(q).size < 5 && SearchKit.term(q) == null && (q.any { it.isDigit() } || last.any { it.isDigit() })
         if (!goesOn) return null
-        return if (asked.size >= 2) followUp(last, asked[asked.size - 2]) else last
+        return asked.getOrNull(asked.size - 2)?.takeIf { followUp(last, it) != last }?.let { "$last, $it" } ?: last
     }
 
     /** The text has the word stem. */
@@ -896,7 +941,7 @@ Rules:
      * For a dose question: what the books' dose depends on that the question doesn't say (the weight, child or adult,
      * kidney problems, pregnancy), as one line asking for it. Null when nothing is missing.
      */
-    fun askBack(q: String, texts: List<String>): String? {
+    fun askBack(q: String, texts: List<String>, box: Boolean = false): String? {
         if (SearchKit.qtype(q) != SearchKit.QType.DOSE) return null
         val all = texts.joinToString("\n")
         // the books don't have this drug or topic at all: nothing to ask
@@ -907,14 +952,21 @@ Rules:
         val young = Regex("\\b(child|children|kid|infant|baby|newborn|neonat|toddler|pediatric|paediatric|adolescent|boy|girl)").containsMatchIn(low)
         val age = adult || young || Regex("\\b\\d+\\s*-?\\s*(years?|yrs?|months?|mos?|weeks?|y/?o)\\b|\\belderly\\b").containsMatchIn(low)
         val need = ArrayList<String>()
+        val years = Regex("\\b(\\d{1,3})\\s*-?\\s*(?:years?|yrs?|y/?o)\\b").find(low)?.groupValues?.get(1)?.toIntOrNull()
+        val small = years?.let { it < 10 } ?: (young && !Regex("adolescent|girl").containsMatchIn(low) || Regex("\\b\\d+\\s*-?\\s*(?:months?|mos?|weeks?|days?)\\s*-?\\s*old").containsMatchIn(low))
         if (Calc.weight(q) == null && !adult && Calc.perKgFor(q, texts)) need += "the weight"
         if (!age && Regex("(?i)\\bchild").containsMatchIn(all) && Regex("(?i)\\badult").containsMatchIn(all)) need += "whether it's for a child or an adult"
+        // "under 2 years: 50–100 mL after each stool"
+        if (young && years == null && !Regex("\\b\\d+\\s*-?\\s*(?:months?|mos?|weeks?|days?)\\b").containsMatchIn(low) && Regex("(?i)(?:under|below|younger than|less than|older than|over|<|>|≥|≤)\\s*\\d+\\s*(?:years?|yrs?|months?|mos?)\\b").containsMatchIn(all)) need += "the age"
+        if (Regex("diarrh|gastroent|dehydrat|rehydrat|\\bors\\b|vomit").containsMatchIn(low) && !Regex("(?:no|some|mild|moderate|severe|minimal)\\s+dehydrat").containsMatchIn(low) &&
+            Regex("(?i)\\b(some|mild|moderate|severe|minimal)\\b[^.|\\n]{0,20}dehydrat").findAll(all).map { it.groupValues[1].lowercase() }.distinct().count() >= 2) need += "how dehydrated (none, some or severe)"
         if (!Regex("kidney|renal|crcl|creatinine|egfr").containsMatchIn(low) && Regex("(?i)renal (impairment|failure|function)|kidney (function|problems?|disease)|creatinine clearance|\\bCrCl\\b|\\beGFR\\b").containsMatchIn(all))
             need += "any kidney problems"
-        if (!Regex("pregnan|breastfe|lactat").containsMatchIn(low) && Regex("(?i)pregnan|breastfe|lactat").containsMatchIn(all)) need += "pregnancy or breastfeeding, if either applies"
+        if (!small && !Regex("pregnan|breastfe|lactat").containsMatchIn(low) && Regex("(?i)pregnan|breastfe|lactat").containsMatchIn(all)) need += "pregnancy or breastfeeding, if either applies"
         if (need.isEmpty()) return null
         val list = if (need.size == 1) need[0] else need.dropLast(1).joinToString(", ") + " and " + need.last()
-        return "_To work out the exact dose for your patient, tell me $list" + (if ("the weight" in need) " (for example “… for a 20 kg child”)" else "") + "._"
+        return "_$ASKED, " + (if (box) "fill in the calculator below, or reply with " else "tell me ") + list +
+            (if ("the weight" in need) (if (box) " (for example “7 years old, 24 kg, no kidney problems”)" else " (for example “… for a 20 kg child”)") else "") + "._"
     }
 
     /** "Not found" though passages were found: the answer to retry with a more careful look. */

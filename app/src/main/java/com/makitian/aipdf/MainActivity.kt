@@ -615,6 +615,11 @@ fun Messages(vm: MainVM, modifier: Modifier, onSource: (Hit, List<String>) -> Un
                         Toast.makeText(ctx, "Copied", Toast.LENGTH_SHORT).show()
                     }
                 }
+                // the calculator this question needs, to fill in right here
+                if (m.done && vm.calcOn && !m.compare && m.sources.isNotEmpty() && !m.text.startsWith("Not found") && "Calculated by the app" !in m.text) {
+                    val case = remember(m) { AnswerKit.case(vm.msgs.take(vm.msgs.indexOf(m)).map { it.user to it.text }) }
+                    AnswerCalculator(case, remember(m.sources) { m.sources.map { it.text } }, m.calc, vm.medical, vm::usedCalc)
+                }
                 // Qwen light mode writes no "Ask next" by itself: on request
                 if (m.done && m.followUps.isEmpty() && m.sources.isNotEmpty() && vm.light && !m.text.startsWith("Not found"))
                     TextButton({ vm.suggestNext(m) }, enabled = !vm.generating) { Text("Suggest next questions") }

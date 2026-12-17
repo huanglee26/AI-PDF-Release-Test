@@ -60,6 +60,15 @@ class ToolShots {
     @Test fun researchSample() = shot("calc-sample", "Expected proportion", "385", "464",
         content = panel("Sample size: one proportion", mapOf("cl" to "95%", "p" to "50", "d" to "5", "N" to "1,000", "de" to "1.5", "nr" to "10")))
     @Test fun steroidMenu() = shot("calc-steroid", "Prednisone", "Dexamethasone", content = panel("Steroid equivalents", mapOf("d" to "Prednisone", "mg" to "20")))
+    @Test fun calculatorInChat() = shot("calc-in-chat", "Amount for your patient", "1,800 mL over 3-4 hr", "Severe dehydration", "check it on the source page", "Glasgow Coma Scale", "Hide") {
+        androidx.compose.material3.Surface(androidx.compose.ui.Modifier.fillMaxSize()) {
+            androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.padding(16.dp), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)) {
+                val page = "| Degree: Some dehydration | Rehydration: Children: ORS 75 mL/kg over 3-4 hr |\n| Degree: Severe dehydration | Rehydration: Children: Ringer lactate 20 mL/kg over 30 min, then ORS 100 mL/kg over 4 hr |"
+                AnswerCalculator("how many ml of ORS should be given to children for watery diarrhea?", listOf(page), androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateMapOf("w" to "24") }, true)
+                AnswerCalculator("What is the Glasgow coma scale?", emptyList(), androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateMapOf() }, true)
+            }
+        }
+    }
     @Test fun readingBar() = shot("reading-bar", "Reading your books: 3 of 9 done", "page 400/4000", "6 books not read yet", "Reading stopped before it finished.", "Continue") {
         androidx.compose.material3.Surface(androidx.compose.ui.Modifier.fillMaxSize()) {
             androidx.compose.foundation.layout.Column {

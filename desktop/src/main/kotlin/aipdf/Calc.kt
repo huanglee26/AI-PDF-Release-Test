@@ -63,8 +63,13 @@ object Calc {
         "syrup", "suspension", "liquid", "drops", "elixir", "lbs", "pounds", "form", "volume", "weighing", "weighs", "old", "year", "years",
         "weight", "body", "follow-up", "follow", "male", "female", "man", "woman", "boy", "girl", "patient's", "child's")
 
+    // what is said about the patient isn't what the amount is for ("no kidney problems": not the line on urine output per kg)
+    private val PATIENT = Regex("\\b(?:(?:no|not|without|normal|with|has)\\s+)?(?:known\\s+|any\\s+)?(?:kidneys?|renal|liver|hepatic)\\s+(?:problems?|disease|function|failure|impairment|issues?)\\b|\\b(?:not\\s+)?(?:pregnant|breast-?feeding|lactating)\\b")
+    private val SEVERITY = Regex("(?i)\\b(?:mild|moderate|severe|some|minimal)\\b")
+    private val OVER = Regex("(?i)^[^.;|\\d]{0,30}?\\b(over\\s+(?:the\\s+(?:first|next)\\s+)?\\d+(?:\\s*(?:-|–|to)\\s*\\d+)?\\s*(?:hours?|hrs?|h|min(?:ute)?s?))\\b")
+
     /** The question's own subject words ("paracetamol", "bolus", "moderate"…), with short stems. */
-    private fun subject(q: String) = Regex("[\\p{L}][\\p{L}-]+").findAll(q.lowercase()).map { it.value }
+    private fun subject(q: String) = Regex("[\\p{L}][\\p{L}-]+").findAll(q.lowercase().replace(PATIENT, " ")).map { it.value }
         .filter { it.length >= 3 && it !in GENERIC }.map { if (it.length > 6) it.take(it.length - 2) else it }.distinct().toList()
 
     /** A passage gives a per-kg amount (mg/kg, mL/kg) for what the question asks about: the dose then needs the weight. */
@@ -78,8 +83,14 @@ object Calc {
      * asked about, and the mg/kg or mL/kg value in it closest to that name (or in its Maximum column when the maximum was asked).
      */
     fun perKg(q: String, w: Double, sources: List<String>): List<Line> {
+        val all = perKgLines(q, w, sources)
+        // fluids: when the pages give different amounts ("some" and "severe" dehydration) and the question doesn't say which, all of them
+        return if (all.size > 1 && all.map { it.first().working }.distinct().size > 1) all.flatten() else all.firstOrNull().orEmpty()
+    }
+    private fun perKgLines(q: String, w: Double, sources: List<String>): List<List<Line>> {
         val subj = subject(q)
         if (subj.isEmpty()) return emptyList()
+        val urine = Regex("(?i)urin|oligur").containsMatchIn(q)
         val wantMax = Regex("(?i)\\bmax(imum)?\\b").containsMatchIn(q)
         data class Cand(val src: Int, val line: String, val hits: Int)
         val cands = sources.flatMapIndexed { i, s ->
@@ -87,7 +98,15 @@ object Calc {
                 val low = l.lowercase(); Cand(i + 1, l.trim(), subj.count { low.contains(it) })
             }
         }.filter { it.hits > 0 }
-        val best = cands.maxByOrNull { it.hits } ?: return emptyList()
+            .filter { urine || !Regex("(?i)urine output|urinary output|oliguria").containsMatchIn(it.line) || !Regex("(?i)\\bml/kg").containsMatchIn(it.line.replace(" ", "")) }
+        val top = cands.maxByOrNull { it.hits } ?: return emptyList()
+        fun volume(c: Cand) = PER_KG.find(c.line)?.let { it.groupValues[3].equals("ml", true) && it.groupValues[4].isEmpty() } == true
+        val ties = if (!volume(top) || wantMax || SEVERITY.containsMatchIn(q)) listOf(top) else cands.filter { it.hits == top.hits && volume(it) }.distinctBy { it.line }.take(4)
+        return ties.map { best -> perKgLine(q, w, sources, subj, wantMax, best.src, best.line, ties.size > 1) }.filter { it.isNotEmpty() }.distinctBy { it.first().let { l -> l.what + l.working } }
+    }
+    private fun perKgLine(q: String, w: Double, sources: List<String>, subj: List<String>, wantMax: Boolean, from: Int, text: String, several: Boolean): List<Line> {
+        class Best(val src: Int, val line: String)
+        val best = Best(from, text)
         val low = best.line.lowercase()
         val at = subj.mapNotNull { s -> low.indexOf(s).takeIf { it >= 0 } }
         val ms = PER_KG.findAll(best.line).toList()
@@ -106,8 +125,13 @@ object Calc {
         val lead = best.line.substringBefore(':', "").trim().takeIf { it.length in 3..40 && it.none { c -> c.isDigit() } && !it.startsWith("|") }
         val name = (cells.firstOrNull()?.substringAfter(':')?.trim()?.takeIf { it.length in 2..40 } ?: lead ?: column(chosen) ?: "From the source")
             .let { if (wantMax) "$it (maximum)" else it }
+            // several amounts: say what each one is for
+            .let { n -> if (!several) n else {
+                val pre = best.line.substring(0, chosen.range.first).substringAfterLast('|').takeLast(60).let { if (it.length == 60) it.substringAfter(' ') else it }.substringAfterLast(';').trim().trimEnd(',', ':', ' ')
+                val post = best.line.substring(chosen.range.last + 1).substringBefore('|').take(50).let { if (it.length == 50) it.substringBeforeLast(' ') + "…" else it }.trimEnd('.', ' ')
+                (if (cells.isNotEmpty()) "$n: " else "") + "“$pre …$post”" } }
         val rate = chosen.value.replace(Regex("\\s+"), " ")
-        val perText = if (per.isNotEmpty()) " per $per" else ""
+        val perText = if (per.isNotEmpty()) " per $per" else if (unit == "mL") OVER.find(best.line.substring(chosen.range.last + 1))?.let { " " + it.groupValues[1].replace(Regex("(\\d)(?=h|m)"), "$1 ") } ?: "" else ""
         // the book's maximum in the same row or sentence ("max 500 mg/dose", "Maximum: 2 g per dose"): the dose never goes above it
         val cap = if (wantMax) null else maxCap(best.line.substring(chosen.range.last + 1), unit, per)
         var a = lo * w; var b = hi?.times(w)
@@ -1472,4 +1496,55 @@ object ResearchCalc {
         },
     )
     val NAMES: Set<String> by lazy { ALL.map { it.name }.toSet() }
+}
+
+/** The calculator a question needs, shown in the chat under its answer. */
+object CalcPick {
+    /** [fromBooks]: the amounts come from the pages of the answer, not from a standard formula. */
+    class Pick(val calc: Calc.Calculator, val filled: Map<String, String>, val fromBooks: Boolean)
+
+    private val NAMED = listOf(
+        "\\bbmi\\b|body mass index" to "BMI", "\\bbsa\\b|body surface area" to "Body surface area", "maintenance (?:iv )?fluid|holliday|4-2-1" to "Maintenance fluids",
+        "parkland|fluids? (?:for|in) (?:a )?burn|burns? fluid" to "Burns fluid (Parkland)", "fluid deficit|dehydration deficit" to "Fluid deficit",
+        "schwartz|(?:\\be?gfr\\b|creatinine clearance).*\\b(?:child|infant|pediatric|paediatric)|\\b(?:child|infant|pediatric|paediatric).*\\be?gfr\\b" to "eGFR in children (Schwartz)",
+        "\\be?gfr\\b|creatinine clearance|cockcroft|\\bcrcl\\b" to "eGFR and creatinine clearance", "glasgow coma|\\bgcs\\b" to "Glasgow Coma Scale", "\\bcurb-?\\s?65" to "CURB-65",
+        "anion gap.*albumin|albumin.*anion gap" to "Anion gap corrected for albumin", "anion gap" to "Anion gap", "corrected calcium" to "Corrected calcium", "corrected (?:sodium|na)\\b" to "Corrected sodium",
+        "osmol(?:al|ar) gap" to "Osmolal gap", "serum osmol" to "Serum osmolality", "free water deficit" to "Free water deficit", "adrogu" to "Sodium change per litre (Adrogué–Madias)",
+        "mean arterial pressure" to "Mean arterial pressure", "\\bqtc\\b|corrected qt" to "QTc", "\\ba.a gradient|alveolar.arterial" to "A–a gradient", "cha[2₂]ds[2₂]|chads" to "CHA₂DS₂-VASc", "\\bcentor\\b|mcisaac" to "Centor (McIsaac)",
+        "\\bapgar\\b" to "APGAR", "child.pugh" to "Child-Pugh", "\\bmeld\\b" to "MELD", "\\bnews ?2\\b|national early warning" to "NEWS2", "\\bperc rule" to "PERC rule", "\\bbisap\\b" to "BISAP", "\\bheart score" to "HEART score",
+        "\\babcd ?[2²]" to "ABCD²", "blatchford" to "Glasgow-Blatchford", "\\bsaag\\b" to "SAAG", "\\bdue date\\b|n[ae]+gele|age of gestation" to "Due date and age of gestation", "\\bfib-?4\\b" to "FIB-4", "\\bapri\\b" to "APRI",
+        "winter.?s formula" to "Winter's formula", "delta (?:ratio|gap)" to "Delta ratio", "\\bfena\\b|excretion of sodium" to "FENa", "\\bfeurea\\b|excretion of urea" to "FEUrea", "(?:ideal|adjusted) body weight" to "Ideal and adjusted body weight",
+        "absolute neutrophil" to "Absolute neutrophil count", "reticulocyte (?:production )?index" to "Reticulocyte index", "friedewald" to "LDL cholesterol (Friedewald)", "pack.years?\\b" to "Pack-years",
+        "steroid equivalen|equivalent dose of (?:prednis|dexameth|hydrocort|methylpred)" to "Steroid equivalents", "\\bqsofa\\b" to "qSOFA", "\\bsofa\\b" to "SOFA", "\\bwells\\b.*(?:dvt|deep vein)" to "Wells (DVT)", "\\bwells\\b.*(?:\\bpe\\b|pulmonary emb)" to "Wells (PE)",
+        "\\bhas-?bled\\b" to "HAS-BLED", "\\balvarado\\b" to "Alvarado", "\\bbishop score" to "Bishop score", "\\blight.?s criteria" to "Light's criteria", "\\bphq-?9" to "PHQ-9", "\\bgad-?7" to "GAD-7",
+        "\\bslovin" to "Sample size: Slovin's formula", "sample size.*(?:two|2|compar\\w*) (?:means|averages)" to "Sample size: compare two means", "sample size.*(?:two|2|compar\\w*) (?:proportions|percentages|groups)" to "Sample size: compare two proportions",
+        "sample size.*\\b(?:mean|average)\\b" to "Sample size: one mean", "sample size" to "Sample size: one proportion", "odds ratio|relative risk|risk ratio" to "Odds ratio and relative risk (2×2 table)",
+        "sensitivity and specificity|predictive values?|likelihood ratio" to "Diagnostic test accuracy", "cronbach" to "Cronbach's alpha", "\\bkappa\\b" to "Cohen's kappa", "\\blikert\\b" to "Weighted mean (Likert scale)",
+        "confidence interval.*\\bmean\\b" to "Confidence interval: mean", "confidence interval" to "Confidence interval: proportion", "\\bt.test\\b" to "Compare two means (t-test)", "\\bpearson|correlation coefficient" to "Correlation and regression",
+    ).map { (p, n) -> Regex("(?i)$p") to n }
+    internal val NAMES get() = NAMED.map { it.second }
+
+    private val ABOUT_IT = Regex("(?i)\\bcalculat|\\bcomput|\\bformula|\\bscor|\\bestimat")
+
+    /** The calculator for question [q] (joined to the one before when it goes on from it), from a name in it or from a per-kg amount on the pages [texts]. */
+    fun forQuestion(q: String, texts: List<String>, medical: Boolean): Pick? {
+        NAMED.firstOrNull { it.first.containsMatchIn(q) }?.let { (_, n) -> Calc.CALCULATORS.firstOrNull { it.name == n } }?.let { c ->
+            val side = SearchKit.qtype(q).let { it == SearchKit.QType.TREAT || it == SearchKit.QType.CAUSE || it == SearchKit.QType.SIGNS }
+            if ((medical || !Calc.isMedical(c)) && (!side || ABOUT_IT.containsMatchIn(q))) return Pick(c, filled(c, q), false)
+        }
+        if (!medical || SearchKit.qtype(q) != SearchKit.QType.DOSE || !Calc.perKgFor(q, texts)) return null
+        val c = Calc.Calculator("Amount for your patient", "Worked out from the pages above", listOf(Calc.Field("w", "Weight", "kg"))) { v ->
+            val w = Calc.typed(v["w"]); if (w == null || w !in 0.3..250.0) emptyList() else Calc.perKg(q, w, texts).map { l -> l.copy(note = listOf(l.note, "source ${l.source}").filter { it.isNotEmpty() }.joinToString("; ")) }
+        }
+        // nothing on the pages the app can multiply: no empty box
+        return if (c.run(mapOf("w" to "10")).isEmpty()) null else Pick(c, filled(c, q), true)
+    }
+
+    private fun filled(c: Calc.Calculator, q: String): Map<String, String> = buildMap {
+        c.fields.forEach { f ->
+            val v = if (f.choices.isNotEmpty() || f.text) null else if (f.label.startsWith("Weight") && f.unit == "kg") Calc.weight(q)
+                else if (f.label == "Age" && f.unit == "years") Regex("(?i)\\b(\\d{1,3})\\s*-?\\s*(?:years?|yrs?|y/?o)\\b").find(q)?.groupValues?.get(1)?.toDoubleOrNull() else null
+            if (v != null) put(f.key, if (v % 1.0 == 0.0) v.toInt().toString() else v.toString())
+        }
+    }
 }

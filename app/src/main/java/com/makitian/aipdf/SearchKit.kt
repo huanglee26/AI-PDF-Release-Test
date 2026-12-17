@@ -124,7 +124,7 @@ object SearchKit {
      * question before ([whole] = both), or any page with "common" and "symptoms" would do.
      */
     fun focus(question: String, whole: String): String =
-        if (whole == question || !AnswerKit.open(question)) question else whole.replace(VAGUE, " ").trim().ifEmpty { question }
+        if (whole == question || !AnswerKit.open(question) && !AnswerKit.details(question)) question else whole.replace(VAGUE, " ").trim().ifEmpty { question }
 
     // ---------------- section titles ----------------
 

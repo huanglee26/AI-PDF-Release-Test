@@ -55,6 +55,7 @@ private val GUIDE = listOf(
         "Use the book's words (\"STEMI\" finds more than \"heart attack\"), and pick the books with Choose books.",
         "Tap 💡 Tips above the question box for more."),
     "Calculators and algorithms" to listOf(
+        "A question about a dose, a score or a sample size brings its calculator under the answer: fill it in right in the chat.",
         "Open the Calculators tab: BMI, eGFR, doses by weight, fluids, GCS, CURB-65 and more, with what the result means.",
         "Questions with values (\"maintenance fluid for 37 kg\") get the app's own sum at the top of the answer.",
         "Also: Winter's formula, delta ratio, FENa, FEUrea, osmolal gap, ideal body weight, ANC, reticulocyte index, LDL, pack-years, steroid equivalents, " +

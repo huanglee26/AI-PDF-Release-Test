@@ -125,6 +125,8 @@ class AnswerFlow(
     /** Writes the answer into [view] and returns the passages it uses. */
     suspend fun write(a: Ask, first: List<Src>, reserve0: List<Src>, view: AnswerView): List<Src> {
         val q = a.question
+        // what to look for in the pages: "no kidney problems" isn't
+        val look = AnswerKit.sought(q)
         val careful = careful(a.style) && !a.compare
         val srcs = first.toMutableList()
         val reserve = ArrayDeque(reserve0)
@@ -144,7 +146,7 @@ class AnswerFlow(
         fun publish() { view.showSources(srcs.toList()); view.figure = keep?.let { k -> srcs.indexOfFirst { it === k } } ?: -1 }
 
         // 1. passages that don't help are swapped for the next best ones
-        var swaps = if (a.compare) 0 else screen(q, srcs, reserve, keep)
+        var swaps = if (a.compare) 0 else screen(look, srcs, reserve, keep)
         // "what is …?" and no page says what it is: the next best pages or one more search may
         val term = if (a.compare) null else SearchKit.term(q)
         var undefined = term != null && srcs.none { SearchKit.defines(term, it.text) }
@@ -166,18 +168,18 @@ class AnswerFlow(
         val room = maxOf(a.max, 900)
         if (careful) {
             view.status = "Picking the lines that answer it…"
-            val picks = pick(q, srcs, room).toMutableList()
+            val picks = pick(look, srcs, room).toMutableList()
             if (picks.any { it != null }) {
                 var round = 0
                 while (round < 2 && swaps < MAX_SWAPS) {
                     val none = srcs.indices.filter { picks[it]?.isEmpty() == true && srcs[it] !== keep }
                     if (none.isEmpty()) break
                     val repl = ArrayList<Pair<Int, Src>>()
-                    for (i in none) { if (swaps >= MAX_SWAPS) break; next(q, reserve, srcs + repl.map { it.second })?.let { repl += i to it; swaps++ } }
+                    for (i in none) { if (swaps >= MAX_SWAPS) break; next(look, reserve, srcs + repl.map { it.second })?.let { repl += i to it; swaps++ } }
                     if (repl.isEmpty()) break
                     view.status = "Reading the next best page…"
                     repl.forEach { (i, r) -> srcs[i] = r }
-                    val again = pick(q, repl.map { it.second }, room)
+                    val again = pick(look, repl.map { it.second }, room)
                     repl.forEachIndexed { k, (i, _) -> picks[i] = again[k] }
                     round++
                 }
@@ -304,7 +306,7 @@ class AnswerFlow(
         // the patient the answer talks about is the one asked about ("a 70 kg child" for a 65-year-old man → "a 70 kg patient")
         text = AnswerKit.samePatient(text, q)
         if (notFound) text = text.trim() + "\n\nThe closest passages are linked below. Open one to check it yourself."
-        else if (!a.compare && a.medical) AnswerKit.askBack(a.typed, srcs.map { it.text })?.takeIf { calcLines.isEmpty() }?.let { text += "\n\n$it" }
+        else if (!a.compare && a.medical) AnswerKit.askBack(a.typed, srcs.map { it.text }, box = a.calcOn && CalcPick.forQuestion(a.typed, srcs.map { it.text }, true) != null)?.takeIf { calcLines.isEmpty() }?.let { text += "\n\n$it" }
         // a cited page that's a badly read scan: say so, so its numbers are checked on the page
         if (!notFound) srcs.indices.filter { i -> Regex("\\[(?:\\d+\\s*,\\s*)*${i + 1}(?:\\s*,\\s*\\d+)*\\]").containsMatchIn(text) && AnswerKit.damaged(srcs[i].text) }
             .takeIf { it.isNotEmpty() }?.let { text += "\n\n" + AnswerKit.scanNote(it.map { i -> i + 1 }) }

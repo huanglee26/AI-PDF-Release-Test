@@ -45,7 +45,7 @@ fun CalculatorsDialog(start: String? = null, filled: Map<String, String> = empty
 /** The picker's list, or one calculator's values and result. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun CalculatorsPanel(pick: Calc.Calculator?, values: MutableMap<String, String>, medical: Boolean = true, onPick: (Calc.Calculator) -> Unit) {
+fun CalculatorsPanel(pick: Calc.Calculator?, values: MutableMap<String, String>, medical: Boolean = true, check: String = "Standard formula; check it against your books.", onPick: (Calc.Calculator) -> Unit) {
     val clip = LocalClipboardManager.current
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (pick == null) {
@@ -85,13 +85,36 @@ fun CalculatorsPanel(pick: Calc.Calculator?, values: MutableMap<String, String>,
             Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Calc.shown(lines).lines().forEach { l -> Text(boldText(l), style = MaterialTheme.typography.bodyMedium) }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Standard formula; check it against your books.", Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
+                    Text(check, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
                     TextButton({ clip.setText(AnnotatedString(pick.name + "\n" + Calc.shown(lines).replace("**", ""))) }) { Text("Copy") }
                 }
             }
         }
     }
 }
+
+/**
+ * The calculator a question needs, under its answer in the chat: fill it in there, nothing opens on top. Long ones start folded.
+ * [q]: the question (with the one before when it goes on from it); [texts]: the pages of the answer, in citation order.
+ */
+@Composable
+fun AnswerCalculator(q: String, texts: List<String>, values: MutableMap<String, String>, medical: Boolean, onUsed: (String) -> Unit = {}) {
+    val p = remember(q, texts, medical) { runCatching { CalcPick.forQuestion(q, texts, medical) }.getOrNull() } ?: return
+    LaunchedEffect(p) { p.filled.forEach { (k, v) -> if (k !in values) values[k] = v } }
+    val open = (values[FOLD] ?: if (p.calc.fields.size <= 4) "open" else "") == "open"
+    val has = open && runCatching { p.calc.run(values.toMap()) }.getOrDefault(emptyList()).isNotEmpty()
+    LaunchedEffect(has) { if (has && !p.fromBooks) onUsed(p.calc.name) }
+    Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = MaterialTheme.shapes.large) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("🧮 " + p.calc.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                TextButton({ values[FOLD] = if (open) "folded" else "open" }) { Text(if (open) "Hide" else "Fill in") }
+            }
+            if (open) CalculatorsPanel(p.calc, values, medical, if (p.fromBooks) "From your books; check it on the source page." else "Standard formula; check it against your books.") {}
+        }
+    }
+}
+private const val FOLD = "_fold"
 
 /** The chosen option on a button; tap it to pick another from a menu. */
 @Composable

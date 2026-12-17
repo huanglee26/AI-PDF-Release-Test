@@ -73,6 +73,8 @@ class Msg(val user: Boolean, text: String) : AnswerView {
     override var figure by mutableStateOf(-1)
     override fun showSources(used: List<Src>) { sources = used.mapNotNull { it.ref as? Hit } }
     var done by mutableStateOf(true)
+    /** What was filled in in the calculator under this answer. */
+    val calc = mutableStateMapOf<String, String>()
     var savedId by mutableStateOf<Long?>(null)
     var compare = false
     var terms = emptyList<String>()
@@ -753,7 +755,7 @@ class AppState(private val scope: CoroutineScope) {
         val question = q.trim(); val st = style; val compare = compareMode
         val prevQ = msgs.lastOrNull { it.user }?.text
         // the question before, itself joined to the one before it when it was a short follow-up (for "the weight is 70kg")
-        val prevCase = AnswerKit.before(question, msgs.filter { it.user }.map { it.text })
+        val prevCase = AnswerKit.before(question, msgs.filter { it.user }.map { it.text }, wanted = msgs.lastOrNull { !it.user }?.text?.contains(AnswerKit.ASKED) == true)
         // (search results without an AI model aren't an answer to build on)
         val prevA = msgs.lastOrNull { !it.user }?.text?.takeIf { ai != null && it.isNotBlank() && !ResultKit.isResults(it) }
         // "quiz me on …", "make flashcards on …", or the Quiz / Flashcards answer styles: make a study deck
@@ -785,7 +787,7 @@ class AppState(private val scope: CoroutineScope) {
                 // what was typed, for weights and doses (spelling fixes never touch numbers, but sums use the original anyway)
                 val typed = question
                 val question = TextUtil.applyFixes(question, fixes)
-                val rq = if (prevCase != null && (TextUtil.terms(question).size < 4 || AnswerKit.open(question))) "$question " + (if (AnswerKit.open(question)) prevCase else prevQ ?: prevCase) else question
+                val rq = AnswerKit.search(question, prevCase, prevQ, few = TextUtil.terms(question).size < 4)
                 // widen the search: built-in synonyms, plus the AI's own keywords when a model is loaded
                 if (model != null) reply.status = "Finding related terms…"
                 var aiWords = ""
@@ -806,7 +808,7 @@ class AppState(private val scope: CoroutineScope) {
                 // two-part questions ("treatment ... and its dose") are searched part by part, then merged
                 val parts = question.split(Regex("(?i)\\s+(?:and|&|as well as|plus)\\s+(?:its |their |the |what |how )?"), limit = 2)
                     .map { it.trim() }.filter { TextUtil.terms(it).isNotEmpty() }
-                val split = !compare && parts.size == 2 && (TextUtil.terms(parts[1]) - TextUtil.terms(parts[0]).toSet()).isNotEmpty()
+                val split = !compare && rq.startsWith(question) && parts.size == 2 && (TextUtil.terms(parts[1]) - TextUtil.terms(parts[0]).toSet()).isNotEmpty()
                 // the passages for the AI, and the next best ones in reserve (used when one of them doesn't help)
                 val spare = if (compare) 0 else 4
                 val found = when {
@@ -1471,6 +1473,11 @@ fun AskScreen(s: AppState, open: (Hit, List<String>) -> Unit) {
                                 }
                             }
                         }
+                        // the calculator this question needs, to fill in right here
+                        if (m.done && s.calcOn && !m.compare && m.sources.isNotEmpty() && !m.text.startsWith("Not found") && "Calculated by the app" !in m.text) {
+                    val case = remember(m) { AnswerKit.case(s.msgs.take(s.msgs.indexOf(m)).map { it.user to it.text }) }
+                    AnswerCalculator(case, remember(m.sources) { m.sources.map { it.text } }, m.calc, s.medical, s::usedCalc)
+                }
                         // Qwen light mode writes no "Ask next" by itself: on request
                         if (m.done && m.followUps.isEmpty() && m.sources.isNotEmpty() && s.light && !m.text.startsWith("Not found"))
                             TextButton({ s.suggestNext(m) }, enabled = !s.generating) { Text("Suggest next questions") }
