@@ -287,6 +287,11 @@ Rules:
         val all = texts.joinToString(" ") + " " + (given + results + MathCheck.CONSTANTS).joinToString(" ") + " " + norm(extra)
         var flagged = false
         var repaired = 0
+        var respelled = 0
+        // the words of the pages: an unknown word 1 letter off one of them is the AI's typo of it (a word the question uses is left alone)
+        val pageWords = HashMap<String, String>()
+        (texts + norm(extra)).forEach { t -> WORD.findAll(t).forEach { pageWords.putIfAbsent(it.value.lowercase(), it.value) } }
+        val asked = WORD.findAll(norm(question)).map { it.value.lowercase() }.toSet()
         val fixed = answer.replace(Regex("\\[(\\d+(?:\\s*,\\s*\\d+)*)\\]")) { m ->
             val ok = m.groupValues[1].split(',').mapNotNull { it.trim().toIntOrNull() }.filter { it in 1..sources.size }
             if (ok.isEmpty()) "" else "[" + ok.joinToString(", ") + "]"
@@ -308,6 +313,12 @@ Rules:
                 bad += n
             }
             var out = line
+            // a misspelt term first (so a number after it finds its words on the page) ("Clopidogral", "altepase"): put back the page's spelling
+            out = WORD.replace(out) { w ->
+                if (w.value.lowercase() in asked) return@replace w.value
+                val good = respell(w.value, pageWords) ?: return@replace w.value
+                respelled++; good
+            }
             // a slipped digit ("248 to 488 hours" for the book's "24-48 hours", "750 mg" for "75 mg"): put back the book's number
             // when the same words stand on both sides of it in the cited page and only extra digits differ
             for (n in bad.toList()) {
@@ -326,8 +337,80 @@ Rules:
                 .map { it.value.trim() }.toList()
         val warned = if (missing.isEmpty()) fixed else
             "_⚠️ This answer doesn't use the value you gave (${missing.joinToString(", ")}). Check it before using it._\n\n$fixed"
-        val noted = if (repaired > 0 && whole) "$warned\n\n_🔧 ${if (repaired == 1) "1 number the AI mistyped was" else "$repaired numbers the AI mistyped were"} corrected to match the cited page._" else warned
+        val what = listOfNotNull(if (repaired == 1) "1 number" else if (repaired > 1) "$repaired numbers" else null,
+            if (respelled == 1) "1 word" else if (respelled > 1) "$respelled words" else null).joinToString(" and ")
+        val noted = if (what.isNotEmpty() && whole) "$warned\n\n_🔧 Corrected $what the AI mistyped, to match the cited page._" else warned
         return if (flagged) "$noted\n\n_⚠️ marks a number that isn't in the book page it cites. Check the original page before using it._" else noted
+    }
+
+    private val WORD = Regex("(?<![A-Za-z0-9\\-/.])[A-Za-z][A-Za-z]{3,}(?![A-Za-z0-9\\-/])")
+
+    /** English words of 5+ letters (Hunspell en_US / SCOWL), to tell a real word from a typo; null if it couldn't be read. */
+    val english: Set<String>? by lazy {
+        runCatching {
+            AnswerKit::class.java.getResourceAsStream("/english.txt.gz")!!.use { s ->
+                java.util.zip.GZIPInputStream(s).bufferedReader().readLines().toHashSet()
+            }
+        }.getOrNull()
+    }
+
+    private val ENDINGS = listOf("ities" to "ity", "ies" to "y", "ied" to "y", "ings" to "", "ing" to "", "ing" to "e", "ed" to "", "ed" to "e", "es" to "", "s" to "",
+        "ers" to "", "er" to "", "er" to "e", "est" to "", "ly" to "", "ally" to "", "ions" to "", "ion" to "", "ion" to "e", "ments" to "", "ment" to "", "ness" to "",
+        "ity" to "", "ive" to "", "ive" to "e", "ic" to "", "al" to "", "ical" to "", "ism" to "", "ist" to "", "ists" to "", "ise" to "", "ize" to "", "ized" to "", "ised" to "")
+
+    /** A real English word (with a common ending taken off, also a doubled consonant: "stopped"). */
+    fun isEnglish(w: String): Boolean {
+        val d = english ?: return true
+        val l = w.lowercase()
+        if (l.length < 5 || l in d) return true
+        for ((end, put) in ENDINGS) if (l.endsWith(end)) {
+            val stem = l.dropLast(end.length)
+            val base = stem + put
+            if (base.length >= 4 && (base in d || (base.length >= 5 && base.dropLast(1) in d && stem.length >= 2 && stem.last() == stem[stem.length - 2]))) return true
+            if (base.length == 4) return true
+        }
+        return false
+    }
+
+    /** Edit distance with swapped neighbours counting as one (Damerau, optimal string alignment). */
+    private fun dist(a: String, b: String): Int {
+        val d = Array(a.length + 1) { IntArray(b.length + 1) }
+        for (i in 0..a.length) d[i][0] = i
+        for (j in 0..b.length) d[0][j] = j
+        for (i in 1..a.length) for (j in 1..b.length) {
+            val c = if (a[i - 1] == b[j - 1]) 0 else 1
+            d[i][j] = minOf(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + c)
+            if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) d[i][j] = minOf(d[i][j], d[i - 2][j - 2] + 1)
+        }
+        return d[a.length][b.length]
+    }
+
+    /**
+     * The page's spelling for a mistyped word: [w] is not an English word and not on the pages, and exactly one page word is
+     * 1 letter off (a wrong, missing, extra or swapped letter), starting with the same letter. Null: leave it as written.
+     */
+    fun respell(w: String, pageWords: Map<String, String>): String? {
+        if (w.length < 5) return null
+        val l = w.lowercase()
+        if (l in pageWords || isEnglish(l)) return null
+        // only 1 letter off: drug names 2 letters apart are often different drugs (prednisone, prednisolone)
+        val most = 1
+        var best = Int.MAX_VALUE; val found = HashSet<String>()
+        for ((k, v) in pageWords) {
+            if (k.length < 5 || k[0] != l[0] || kotlin.math.abs(k.length - l.length) > most) continue
+            val e = dist(l, k)
+            if (e > most || e > best) continue
+            if (e < best) { best = e; found.clear() }
+            found += v
+        }
+        val m = found.map { it.lowercase() }.toSet().singleOrNull() ?: return null
+        val page = found.first { it.lowercase() == m }
+        return when {
+            page.drop(1).any { it.isUpperCase() } -> page
+            w.all { it.isUpperCase() } -> page.uppercase()
+            w[0].isUpperCase() -> page.lowercase().replaceFirstChar { it.uppercase() }
+            else -> page.lowercase()
+        }
     }
 
     /** The words just before and just after a number ("~range" for "24-" or "to 48"), to find the same spot in a book page. */

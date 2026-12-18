@@ -107,6 +107,7 @@ fun selfTest(args: List<String>) {
         check("search by meaning finds it", hits.any { it.text.contains("Myocardial infarction") }, hits.map { it.text.take(60) })
         check("words alone don't find it", st.search("heart attack", null, 3).none { it.text.contains("Myocardial infarction") })
     }
+    check("word list for typo fixes packed", (AnswerKit.english?.size ?: 0) > 50000 && AnswerKit.respell("Clopidogral", mapOf("clopidogrel" to "Clopidogrel")) == "Clopidogrel")
     check("subfolder becomes a category", lib.any { it.category == "Science" }, lib.map { it.category }.distinct())
     val pdf = lib.firstOrNull { it.kind == "pdf" }
     check("PDF has 2 pages", pdf?.pages == 2, pdf?.pages)

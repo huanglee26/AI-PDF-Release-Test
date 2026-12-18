@@ -527,7 +527,7 @@ class AnswerFlowTest {
         check("BP fixed", g.contains("SBP >220 or"), g)
         check("days fixed", g.contains("up to 21 days"), g)
         check("a number with no match on the page stays marked", g.contains("3250⚠️"), g)
-        check("note says how many", g.contains("6 numbers the AI mistyped were corrected"), g)
+        check("note says how many", g.contains("Corrected 6 numbers the AI mistyped"), g)
         // live view: fixed on screen line by line
         val live = AnswerKit.LiveFix(listOf(src)).apply("- Clopidogrel 750 mg OD [1].\n")
         check("live fix", live.contains("Clopidogrel 75 mg"), live)
@@ -536,6 +536,23 @@ class AnswerFlowTest {
         check("unclear match kept", AnswerKit.repairNumber("2410", "- within 2410 hours [1]", "within 24 hours, within 21 hours, within 10 hours") == null)
         val ok = AnswerKit.guard("- Clopidogrel 75 mg OD [1].", listOf(src))
         check("a right answer is unchanged", ok == "- Clopidogrel 75 mg OD [1].", ok)
+    }
+
+    @Test fun misspeltTermsAreRespelled() {
+        check("word list loads", (AnswerKit.english?.size ?: 0) > 50000)
+        val src = "Aspirin within 24-48 hours after stroke onset (delayed until 24 hours in those given IV alteplase). Clopidogrel 75 mg OD, " +
+            "Cilostazol 100 mg BID. Methylprednisolone for the chance of relapse. Hemorrhagic transformation."
+        val ans = "- Clopidogral 750 mg OD or Cilostzaol 100 mg BID [1].\n- Hold aspirin for 24 hours after altepase [1].\n" +
+            "- Hemorrhagic transformation may change the plan [1].\n- Labetalol or nicardipine if BP is high; prednisone is not used [1]."
+        val g = AnswerKit.guard(ans, listOf(src), "management of ischemik stroke")
+        check("drug names respelled", g.contains("Clopidogrel 75 mg OD or Cilostazol 100 mg BID") && g.contains("after alteplase"), g)
+        check("a real word is never changed", g.contains("may change the plan"), g)
+        check("names not on the page stay", g.contains("Labetalol or nicardipine") && g.contains("prednisone"), g)
+        check("note counts both", g.contains("Corrected 1 number and 3 words the AI mistyped"), g)
+        check("a word the question uses is kept", AnswerKit.guard("- ischemik stroke [1].", listOf("ischemic stroke"), "ischemik stroke").contains("ischemik"))
+        check("two letters off is left alone", AnswerKit.respell("prednisone", mapOf("prednisolone" to "prednisolone")) == null)
+        check("unclear: two page words fit", AnswerKit.respell("Cefazolin", mapOf("cefazolim" to "cefazolim", "cefazolix" to "cefazolix")) == null)
+        check("English endings", AnswerKit.isEnglish("stopped") && AnswerKit.isEnglish("recommended") && AnswerKit.isEnglish("treatments") && !AnswerKit.isEnglish("clopidogral"))
     }
 
     @Test fun eightMoreCalculators() {
