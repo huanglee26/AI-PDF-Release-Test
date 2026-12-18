@@ -736,6 +736,66 @@ object Calc {
             means = when { v > 2 -> "over 2: cirrhosis likely (WHO)"; v < 0.5 -> "under 0.5: significant fibrosis unlikely"; else -> "0.5–2: in between" })
     }
 
+    // ---------------- added in 1.10 ----------------
+
+    /** Shock index: pulse ÷ systolic BP. */
+    fun shockIndex(hr: Double, sbp: Double): Line = (hr / sbp).let { v ->
+        Line("Shock index", "${plain(hr)} ÷ ${plain(sbp)}", num(v), 0,
+            means = when { v < 0.7 -> "under 0.7: normal"; v < 1.0 -> "0.7–0.99: borderline; watch closely"; else -> "1 or more: likely shock or major blood loss" })
+    }
+
+    /** IV drip: mL per hour and drops per minute. */
+    fun dripRate(ml: Double, hours: Double, dropFactor: Int): List<Line> = listOf(
+        Line("Rate", "${plain(ml)} mL ÷ ${plain(hours)} h", "${num(ml / hours)} mL/hr", 0),
+        Line("Drops", "${plain(ml)} mL × $dropFactor gtt/mL ÷ (${plain(hours)} × 60 min)", "${Math.round(ml * dropFactor / (hours * 60))} gtt/min", 0))
+
+    /** Infusion pump rate for a dose in mcg/kg/min. */
+    fun doseRate(dose: Double, kg: Double, mg: Double, ml: Double): List<Line> {
+        val conc = mg * 1000 / ml
+        val rate = dose * kg * 60 / conc
+        return listOf(Line("Concentration", "${plain(mg)} mg × 1000 ÷ ${plain(ml)} mL", "${num(conc)} mcg/mL", 0),
+            Line("Pump rate", "${plain(dose)} mcg/kg/min × ${plain(kg)} kg × 60 ÷ ${num(conc).replace(",", "")}", "${num(rate)} mL/hr", 0))
+    }
+
+    /** Mentzer index: MCV ÷ RBC count. */
+    fun mentzer(mcv: Double, rbc: Double): Line = (mcv / rbc).let { v ->
+        Line("Mentzer index", "${plain(mcv)} ÷ ${plain(rbc)}", num(r1(v)), 0,
+            means = if (v < 13) "under 13: thalassaemia trait more likely" else "13 or more: iron deficiency more likely")
+    }
+
+    /** PaO₂/FiO₂ ratio; FiO₂ as a fraction or a percent. */
+    fun pfRatio(pao2: Double, fio2: Double): Line {
+        val f = if (fio2 > 1) fio2 / 100 else fio2
+        val v = pao2 / f
+        return Line("PaO₂/FiO₂", "${plain(pao2)} ÷ ${plain(f)}", num(Math.round(v).toDouble()), 0,
+            means = when { v > 300 -> "over 300: not in the ARDS range"; v > 200 -> "201–300: mild ARDS range (Berlin, with PEEP 5 or more)"
+                v > 100 -> "101–200: moderate ARDS range"; else -> "100 or less: severe ARDS range" })
+    }
+
+    /** Maddrey discriminant function for alcoholic hepatitis. */
+    fun maddrey(pt: Double, control: Double, bili: Double, umol: Boolean): Line {
+        val b = if (umol) bili / 17.1 else bili
+        val v = 4.6 * (pt - control) + b
+        return Line("Maddrey DF", "4.6 × (${plain(pt)} − ${plain(control)}) + ${plain(r1(b))}" + if (umol) " (bilirubin ÷ 17.1 to mg/dL)" else "", num(r1(v)), 0,
+            means = if (v >= 32) "32 or more: severe alcoholic hepatitis; steroids may help" else "under 32: not severe")
+    }
+
+    /** ROSIER: stroke or mimic in the emergency room. */
+    fun rosier(items: List<Boolean>): Line {
+        val pts = listOf(-1, -1, 1, 1, 1, 1, 1)
+        val t = items.indices.sumOf { if (items[it]) pts[it] else 0 }
+        return Line("ROSIER", items.indices.filter { items[it] }.joinToString(" ") { (if (pts[it] > 0) "+" else "−") + "1" }.ifEmpty { "0" }, "$t", 0,
+            means = if (t > 0) "above 0: stroke likely" else "0 or less: stroke less likely (a mimic), but not ruled out")
+    }
+
+    /** The score needed in the final exam to reach a target grade. */
+    fun examNeeded(current: Double, weight: Double, target: Double): Line {
+        val w = weight / 100
+        val need = (target - current * (1 - w)) / w
+        return Line("Score needed", "(${fmt(target)} − ${fmt(current)} × ${fmt(1 - w)}) ÷ ${fmt(w)}", fmt(need) + "%", 0,
+            means = when { need > 100 -> "over 100%: the target can't be reached with this exam alone"; need <= 0 -> "already reached, whatever the exam score"; else -> "the score needed in the exam" })
+    }
+
     // ---------------- general calculators (any course) ----------------
 
     private fun fmt(v: Double, dp: Int = 2): String {
@@ -813,19 +873,19 @@ object Calc {
     }
 
     /** Calculators any course can use; the rest are medical (Settings → Medical tools). */
-    val GENERAL = setOf("Percentage", "Unit converter", "Average and spread", "Weighted average (GWA)", "Proportion", "Days between dates", "Interest")
+    val GENERAL = setOf("Percentage", "Unit converter", "Average and spread", "Weighted average (GWA)", "Proportion", "Days between dates", "Interest", "Exam score needed")
     fun isMedical(c: Calculator) = c.name !in GENERAL
 
     /** The groups shown in the Calculators tab. */
     fun group(c: Calculator): String = when (c.name) {
         in GENERAL -> "General"
-        "BMI", "Body surface area", "Ideal and adjusted body weight", "Dose by weight", "Steroid equivalents", "Pack-years" -> "Body and doses"
+        "BMI", "Body surface area", "Ideal and adjusted body weight", "Dose by weight", "IV drip rate", "Infusion rate (mcg/kg/min)", "Steroid equivalents", "Pack-years" -> "Body and doses"
         "Maintenance fluids", "Burns fluid (Parkland)", "Fluid deficit", "Corrected sodium", "Corrected calcium", "Anion gap", "Delta ratio", "Winter's formula",
         "Serum osmolality", "Osmolal gap", "Free water deficit", "Sodium change per litre (Adrogué–Madias)", "Anion gap corrected for albumin" -> "Fluids and electrolytes"
-        "eGFR and creatinine clearance", "FENa", "FEUrea", "Child-Pugh", "MELD", "FIB-4", "APRI", "SAAG", "Glasgow-Blatchford", "BISAP", "Alvarado" -> "Kidney, liver and gut"
-        "Mean arterial pressure", "QTc", "A–a gradient", "CHA₂DS₂-VASc", "HAS-BLED", "Wells (PE)", "Wells (DVT)", "PERC rule", "HEART score", "Absolute neutrophil count",
+        "eGFR and creatinine clearance", "FENa", "FEUrea", "Child-Pugh", "MELD", "FIB-4", "APRI", "Maddrey DF", "SAAG", "Glasgow-Blatchford", "BISAP", "Alvarado" -> "Kidney, liver and gut"
+        "Mean arterial pressure", "Shock index", "PaO₂/FiO₂ ratio", "Mentzer index", "QTc", "A–a gradient", "CHA₂DS₂-VASc", "HAS-BLED", "Wells (PE)", "Wells (DVT)", "PERC rule", "HEART score", "Absolute neutrophil count",
         "Reticulocyte index", "LDL cholesterol (Friedewald)", "Light's criteria", "CURB-65" -> "Heart, lungs and blood"
-        "Glasgow Coma Scale", "qSOFA", "NEWS2", "ABCD²", "Centor (McIsaac)" -> "Scores and triage"
+        "Glasgow Coma Scale", "qSOFA", "NEWS2", "ABCD²", "ROSIER (stroke)", "Centor (McIsaac)" -> "Scores and triage"
         "APGAR", "Bishop score", "Child by age", "Due date and age of gestation" -> "Women and children"
         "PHQ-9", "GAD-7" -> "Mental health"
         else -> "Other"
@@ -857,6 +917,9 @@ object Calc {
     private val ABCD = mapOf("c" to listOf("Other", "Speech problem without weakness", "One-sided weakness"),
         "d" to listOf("Under 10 minutes", "10–59 minutes", "60 minutes or more"))
     private val GBS = listOf("p" to "Pulse 100 or more", "m" to "Melaena", "sy" to "Fainted (syncope)", "l" to "Liver disease", "hf" to "Heart failure")
+    private val ROSIER = listOf("Loss of consciousness or fainting", "Seizure", "Face weakness on one side", "Arm weakness on one side", "Leg weakness on one side",
+        "Speech problem", "Loss of part of the visual field")
+    private val DROPS = listOf("10", "15", "20", "60")
     private val OFTEN = listOf("0 Not at all", "1 Several days", "2 More than half the days", "3 Nearly every day")
     private val PHQ9 = listOf("Little interest or pleasure in doing things", "Feeling down, depressed or hopeless", "Trouble sleeping, or sleeping too much",
         "Feeling tired or having little energy", "Poor appetite or overeating", "Feeling bad about yourself, or a failure",
@@ -1138,6 +1201,30 @@ object Calc {
         Calculator("Corrected sodium", "For a high glucose",
             listOf(Field("na", "Sodium", "mmol/L"), Field("g", "Glucose"), Field("gu", "Glucose unit", choices = listOf("mg/dL", "mmol/L")))) { v ->
             val na = v.n("na"); val g = v.n("g"); if (na != null && g != null && v["gu"] != null) listOf(correctedSodium(na, g, v["gu"] == "mmol/L")) else emptyList()
+        },
+        Calculator("Shock index", "Pulse ÷ systolic BP: hidden shock",
+            listOf(Field("hr", "Pulse", "/min"), Field("bp", "Systolic BP", "mmHg"))) { v -> val h = v.n("hr"); val b = v.n("bp"); if (h != null && b != null && b > 0) listOf(shockIndex(h, b)) else emptyList() },
+        Calculator("IV drip rate", "mL per hour and drops per minute",
+            listOf(Field("v", "Volume", "mL"), Field("h", "Over", "hours"), Field("d", "Drop factor (gtt/mL)", choices = DROPS))) { v ->
+            val ml = v.n("v"); val h = v.n("h"); val d = v["d"]?.toIntOrNull(); if (ml != null && h != null && h > 0 && d != null) dripRate(ml, h, d) else emptyList()
+        },
+        Calculator("Infusion rate (mcg/kg/min)", "Pump rate in mL/hr for a dose by weight",
+            listOf(Field("d", "Dose", "mcg/kg/min"), Field("w", "Weight", "kg"), Field("mg", "Drug in the bag", "mg"), Field("ml", "Bag volume", "mL"))) { v ->
+            val d = v.n("d"); val w = v.n("w"); val mg = v.n("mg"); val ml = v.n("ml"); if (d != null && w != null && mg != null && ml != null && mg > 0 && ml > 0) doseRate(d, w, mg, ml) else emptyList()
+        },
+        Calculator("Mentzer index", "Microcytic anaemia: thalassaemia trait or iron deficiency",
+            listOf(Field("mcv", "MCV", "fL"), Field("rbc", "RBC count", "× 10¹²/L"))) { v -> val m = v.n("mcv"); val r = v.n("rbc"); if (m != null && r != null && r > 0) listOf(mentzer(m, r)) else emptyList() },
+        Calculator("PaO₂/FiO₂ ratio", "Oxygenation; ARDS severity (Berlin)",
+            listOf(Field("p", "PaO₂", "mmHg"), Field("f", "FiO₂", "0.21–1 or %"))) { v -> val p0 = v.n("p"); val f = v.n("f"); if (p0 != null && f != null && f > 0) listOf(pfRatio(p0, f)) else emptyList() },
+        Calculator("Maddrey DF", "Alcoholic hepatitis: is it severe?",
+            listOf(Field("pt", "Prothrombin time", "s"), Field("c", "Control PT", "s"), Field("b", "Bilirubin"), Field("bu", "Bilirubin unit", choices = listOf("mg/dL", "µmol/L")))) { v ->
+            val pt = v.n("pt"); val c = v.n("c"); val b = v.n("b"); if (pt != null && c != null && b != null && v["bu"] != null) listOf(maddrey(pt, c, b, v["bu"] == "µmol/L")) else emptyList()
+        },
+        Calculator("ROSIER (stroke)", "Stroke or a mimic, in the emergency room",
+            ROSIER.mapIndexed { i, l -> Field("r$i", l, choices = listOf("No", "Yes")) }) { v -> if (ROSIER.indices.any { v["r$it"] == null }) emptyList() else listOf(rosier(ROSIER.indices.map { v["r$it"] == "Yes" })) },
+        Calculator("Exam score needed", "The final exam score needed for a target grade",
+            listOf(Field("c", "Grade so far", "%"), Field("w", "Final exam weight", "%"), Field("t", "Target grade", "%"))) { v ->
+            val c = v.n("c"); val w = v.n("w"); val t = v.n("t"); if (c != null && w != null && t != null && w > 0 && w <= 100) listOf(examNeeded(c, w, t)) else emptyList()
         },
     )
 

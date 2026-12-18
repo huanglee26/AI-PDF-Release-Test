@@ -513,6 +513,47 @@ class AnswerFlowTest {
         check("every calculator waits for its values", Calc.CALCULATORS.all { c -> runCatching { c.run(emptyMap()) }.getOrNull()?.isEmpty() == true })
     }
 
+    @Test fun slippedDigitsAreRepaired() {
+        // what Gemma wrote for a stroke table (book: 24-48 hours, until 24 hours, Clopidogrel 75 mg, SBP >220)
+        val src = "Aspirin within 24-48 hours after stroke onset is recommended (but generally delayed until 24 hours later from those given IV alteplase). " +
+            "Anti platelet ° Clopidogrel 75 mg OD therapy ° Cilostazol 100 mg BID 0 Triflusal 300 mg BID. If Severe HPN (SBP >220 or DBP >120 mmHg), then. " +
+            "Dual antiplatelet therapy within 24 hours and continued up to 21 days"
+        val ans = "- Aspirin within 248 to 488 hours after stroke onset (but generally delayed until 2488 hours later from those given IV alteplase) [1].\n" +
+            "- Acceptable options: Clopidogrel 750 mg OD [1].\n- If Severe HPN (SBP >2220 or DBP >120 mmHg), give labetalol [1].\n" +
+            "- Aspirin 3250 mg daily [1].\n- Continue up to 210 days [1]."
+        val g = AnswerKit.guard(ans, listOf(src), "stroke management")
+        check("range fixed", g.contains("within 24 to 48 hours") && g.contains("until 24 hours"), g)
+        check("dose fixed", g.contains("Clopidogrel 75 mg OD"), g)
+        check("BP fixed", g.contains("SBP >220 or"), g)
+        check("days fixed", g.contains("up to 21 days"), g)
+        check("a number with no match on the page stays marked", g.contains("3250⚠️"), g)
+        check("note says how many", g.contains("6 numbers the AI mistyped were corrected"), g)
+        // live view: fixed on screen line by line
+        val live = AnswerKit.LiveFix(listOf(src)).apply("- Clopidogrel 750 mg OD [1].\n")
+        check("live fix", live.contains("Clopidogrel 75 mg"), live)
+        // never: a different number with other words around it, or a short number
+        check("other context kept", AnswerKit.repairNumber("750", "- Paracetamol 750 mg [1].", src) == null)
+        check("unclear match kept", AnswerKit.repairNumber("2410", "- within 2410 hours [1]", "within 24 hours, within 21 hours, within 10 hours") == null)
+        val ok = AnswerKit.guard("- Clopidogrel 75 mg OD [1].", listOf(src))
+        check("a right answer is unchanged", ok == "- Clopidogrel 75 mg OD [1].", ok)
+    }
+
+    @Test fun eightMoreCalculators() {
+        fun run(name: String, v: Map<String, String>) = Calc.shown(Calc.CALCULATORS.first { it.name == name }.run(v))
+        fun has(r: String, vararg s: String) = check(s.first(), s.all { r.contains(it) }, r)
+        has(run("Shock index", mapOf("hr" to "120", "bp" to "100")), "= **1.2**", "shock")
+        has(run("IV drip rate", mapOf("v" to "1000", "h" to "8", "d" to "20")), "**125 mL/hr**", "**42 gtt/min**")
+        has(run("Infusion rate (mcg/kg/min)", mapOf("d" to "5", "w" to "70", "mg" to "400", "ml" to "250")), "**1,600 mcg/mL**", "**13.13 mL/hr**")
+        has(run("Mentzer index", mapOf("mcv" to "65", "rbc" to "6")), "**10.8**", "thalassaemia")
+        has(run("PaO₂/FiO₂ ratio", mapOf("p" to "90", "f" to "60")), "= **150**", "moderate")
+        has(run("Maddrey DF", mapOf("pt" to "20", "c" to "12", "b" to "5", "bu" to "mg/dL")), "**41.8**", "severe")
+        has(run("ROSIER (stroke)", (0..6).associate { "r$it" to if (it in setOf(2, 3, 5)) "Yes" else "No" }), "= **3**", "stroke likely")
+        has(run("Exam score needed", mapOf("c" to "80", "w" to "40", "t" to "85")), "**92.5%**")
+        has(run("Exam score needed", mapOf("c" to "60", "w" to "20", "t" to "90")), "can't be reached")
+        check("every calculator has a group", Calc.CALCULATORS.none { Calc.group(it) == "Other" }, Calc.CALCULATORS.filter { Calc.group(it) == "Other" }.map { it.name }.toString())
+        check("every calculator waits for its values", Calc.CALCULATORS.all { c -> runCatching { c.run(emptyMap()) }.getOrNull()?.isEmpty() == true })
+    }
+
     @Test fun generalCalculators() {
         fun run(name: String, v: Map<String, String>) = Calc.shown(Calc.CALCULATORS.first { it.name == name }.run(v))
         fun has(r: String, vararg s: String) = check(s.first(), s.all { r.contains(it) }, r)
@@ -528,7 +569,7 @@ class AnswerFlowTest {
         has(run("Days between dates", mapOf("a" to "1/1/2026", "b" to "15/3/2026")), "**73 days**", "10 weeks 3 days")
         has(run("Interest", mapOf("p" to "10000", "r" to "5", "y" to "2", "k" to "Compounded yearly")), "**11,025**", "**1,025**")
         has(run("Interest", mapOf("p" to "10000", "r" to "5", "y" to "2", "k" to "Simple")), "**11,000**")
-        check("general set", Calc.CALCULATORS.count { !Calc.isMedical(it) } == 7)
+        check("general set", Calc.CALCULATORS.count { !Calc.isMedical(it) } == 8)
         check("every calculator has a group", Calc.CALCULATORS.none { Calc.group(it) == "Other" }, Calc.CALCULATORS.filter { Calc.group(it) == "Other" }.map { it.name }.toString())
         check("numbers keep 1,000 style", Calc.num(1000.0) == "1,000")
         check("every calculator waits for its values", Calc.CALCULATORS.all { c -> runCatching { c.run(emptyMap()) }.getOrNull()?.isEmpty() == true })

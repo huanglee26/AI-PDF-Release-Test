@@ -278,6 +278,7 @@ Rules:
         // the arithmetic in the answer is redone in code first; its results (and the question's own values) count as checked
         // checked once already (while it was written): take off the old notes so they aren't added twice
         val clean = answer0.replace(Regex("\\n*_⚠️ marks a number that isn't in the book page it cites\\. Check the original page before using it\\._"), "")
+            .replace(Regex("\\n*_🔧 [^\\n]*mistyped[^\\n]*_"), "")
             .replace(Regex("^_⚠️ This answer doesn't use the value you gave \\([^)]*\\)\\. Check it before using it\\._\\n*"), "")
         val (answer, results) = MathCheck.fix(delatex(clean))
         val given = NUM_UNIT.findAll(norm(question)).map { it.groupValues[1] }.toSet()
@@ -285,6 +286,7 @@ Rules:
         // also the app's own calculation (Calc), whose numbers are right by construction
         val all = texts.joinToString(" ") + " " + (given + results + MathCheck.CONSTANTS).joinToString(" ") + " " + norm(extra)
         var flagged = false
+        var repaired = 0
         val fixed = answer.replace(Regex("\\[(\\d+(?:\\s*,\\s*\\d+)*)\\]")) { m ->
             val ok = m.groupValues[1].split(',').mapNotNull { it.trim().toIntOrNull() }.filter { it in 1..sources.size }
             if (ok.isEmpty()) "" else "[" + ok.joinToString(", ") + "]"
@@ -306,10 +308,16 @@ Rules:
                 bad += n
             }
             var out = line
+            // a slipped digit ("248 to 488 hours" for the book's "24-48 hours", "750 mg" for "75 mg"): put back the book's number
+            // when the same words stand on both sides of it in the cited page and only extra digits differ
+            for (n in bad.toList()) {
+                val m = repairNumber(n, out, src) ?: continue
+                out = out.replace(Regex("(?<![\\d./])${Regex.escape(n)}(?![\\d])(?!\\.\\d)(?!/\\d)"), m); bad -= n; repaired++
+            }
             if (bad.isNotEmpty()) flagged = true
             // mark the number itself, so it's clear which one to check
             out = bad.fold(out) { acc, n -> acc.replace(Regex("(?<![\\d./])${Regex.escape(n)}(?![\\d])(?!\\.\\d)(?!/\\d)(?!\\s*\\**⚠)"), "$n⚠️") }
-            if (bad.isEmpty()) raw else out
+            if (bad.isEmpty() && out == line) raw else out
         }
         // the answer should be about the patient asked about: warn if a weight or age from the question is missing
         val missing = if (!whole || fixed.trimStart().startsWith("Not found", true)) emptyList() else
@@ -318,7 +326,36 @@ Rules:
                 .map { it.value.trim() }.toList()
         val warned = if (missing.isEmpty()) fixed else
             "_⚠️ This answer doesn't use the value you gave (${missing.joinToString(", ")}). Check it before using it._\n\n$fixed"
-        return if (flagged) "$warned\n\n_⚠️ marks a number that isn't in the book page it cites. Check the original page before using it._" else warned
+        val noted = if (repaired > 0 && whole) "$warned\n\n_🔧 ${if (repaired == 1) "1 number the AI mistyped was" else "$repaired numbers the AI mistyped were"} corrected to match the cited page._" else warned
+        return if (flagged) "$noted\n\n_⚠️ marks a number that isn't in the book page it cites. Check the original page before using it._" else noted
+    }
+
+    /** The words just before and just after a number ("~range" for "24-" or "to 48"), to find the same spot in a book page. */
+    private fun around(t: String, start: Int, end: Int): Pair<String?, String?> {
+        val pre = t.substring(maxOf(0, start - 40), start)
+        val l = Regex("(\\d+\\s*(?:-|–|to)|[A-Za-z]+)[\\s>≥<≤=~(:*]*$").find(pre)?.groupValues?.get(1)
+        val left = l?.let { if (it.first().isDigit() || it.equals("to", true)) "~range" else it.lowercase() }
+        val post = t.substring(end, minOf(t.length, end + 40))
+        val r = Regex("^[\\s)*]*((?:-|–|to)\\s*\\d|[A-Za-zµ%]+(?:/[A-Za-z0-9]+)?)").find(post)?.groupValues?.get(1)
+        val right = r?.let { if (it.last().isDigit()) "~range" else it.lowercase() }
+        return left to right
+    }
+
+    /**
+     * The book's number for a slipped one: [n] in [line] has the same word before and after it as a number in [src], and that
+     * number is [n] with 1 or 2 digits fewer (the rest in the same order). Only when exactly one such number fits; null otherwise.
+     */
+    fun repairNumber(n: String, line: String, src: String): String? {
+        if (!n.all { it.isDigit() } || n.length < 3) return null
+        val at = Regex("(?<![\\d./])${Regex.escape(n)}(?![\\d])").find(line) ?: return null
+        val (l, r) = around(line, at.range.first, at.range.last + 1)
+        if (l == null || r == null) return null
+        fun sub(m: String): Boolean { var i = 0; for (c in n) if (i < m.length && c == m[i]) i++; return i == m.length }
+        val fits = Regex("(?<![\\d.,/])\\d+(?![\\d.,/])").findAll(src).filter { m ->
+            val v = m.value
+            v.length in (n.length - 2) until n.length && v.isNotEmpty() && sub(v) && around(src, m.range.first, m.range.last + 1) == (l to r)
+        }.map { it.value }.toSet()
+        return fits.singleOrNull()
     }
 
     /**
