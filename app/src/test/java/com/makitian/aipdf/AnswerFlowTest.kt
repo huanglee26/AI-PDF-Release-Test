@@ -642,6 +642,21 @@ class AnswerFlowTest {
         check("English endings", AnswerKit.isEnglish("stopped") && AnswerKit.isEnglish("recommended") && AnswerKit.isEnglish("treatments") && !AnswerKit.isEnglish("clopidogral"))
     }
 
+    @Test fun sixMoreCalculators() {
+        fun run(name: String, v: Map<String, String>) = Calc.shown(Calc.CALCULATORS.first { it.name == name }.run(v))
+        fun has(r: String, vararg s: String) = check(s.first(), s.all { r.contains(it) }, r)
+        has(run("Burns: rule of nines", (0..7).associate { "b$it" to if (it == 0 || it == 3) "Yes" else "No" }), "**27%**", "IV fluids")
+        has(run("Corrected phenytoin", mapOf("l" to "8", "a" to "2", "k" to "No")), "**16 mg/L**", "usual range")
+        has(run("Corrected phenytoin", mapOf("l" to "8", "a" to "2", "k" to "Yes")), "**26.7 mg/L**", "toxicity")
+        has(run("Glucose infusion rate", mapOf("d" to "10", "r" to "5", "w" to "3")), "**2.8 mg/kg/min**", "low")
+        has(run("Packed red cells to give", mapOf("w" to "10", "hb" to "7", "t" to "10")), "**120 mL**", "12 mL/kg", "estimate")
+        has(run("RCRI (surgery heart risk)", (0..5).associate { "r$it" to if (it < 2) "Yes" else "No" }), "= **2**", "class III")
+        has(run("Speed, distance and time", mapOf("m" to "Speed from distance and time", "x" to "120", "y" to "2")), "**60 per unit of time**")
+        has(run("Speed, distance and time", mapOf("m" to "Time from distance and speed", "x" to "150", "y" to "60")), "**2.5**")
+        check("every calculator has a group", Calc.CALCULATORS.none { Calc.group(it) == "Other" }, Calc.CALCULATORS.filter { Calc.group(it) == "Other" }.map { it.name }.toString())
+        check("every calculator waits for its values", Calc.CALCULATORS.all { c -> runCatching { c.run(emptyMap()) }.getOrNull()?.isEmpty() == true })
+    }
+
     @Test fun eightMoreCalculators() {
         fun run(name: String, v: Map<String, String>) = Calc.shown(Calc.CALCULATORS.first { it.name == name }.run(v))
         fun has(r: String, vararg s: String) = check(s.first(), s.all { r.contains(it) }, r)
@@ -673,7 +688,7 @@ class AnswerFlowTest {
         has(run("Days between dates", mapOf("a" to "1/1/2026", "b" to "15/3/2026")), "**73 days**", "10 weeks 3 days")
         has(run("Interest", mapOf("p" to "10000", "r" to "5", "y" to "2", "k" to "Compounded yearly")), "**11,025**", "**1,025**")
         has(run("Interest", mapOf("p" to "10000", "r" to "5", "y" to "2", "k" to "Simple")), "**11,000**")
-        check("general set", Calc.CALCULATORS.count { !Calc.isMedical(it) } == 8)
+        check("general set", Calc.CALCULATORS.count { !Calc.isMedical(it) } == 9)
         check("every calculator has a group", Calc.CALCULATORS.none { Calc.group(it) == "Other" }, Calc.CALCULATORS.filter { Calc.group(it) == "Other" }.map { it.name }.toString())
         check("numbers keep 1,000 style", Calc.num(1000.0) == "1,000")
         check("every calculator waits for its values", Calc.CALCULATORS.all { c -> runCatching { c.run(emptyMap()) }.getOrNull()?.isEmpty() == true })

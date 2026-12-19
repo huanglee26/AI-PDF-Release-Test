@@ -736,6 +736,57 @@ object Calc {
             means = when { v > 2 -> "over 2: cirrhosis likely (WHO)"; v < 0.5 -> "under 0.5: significant fibrosis unlikely"; else -> "0.5–2: in between" })
     }
 
+    // ---------------- added in 1.11 ----------------
+
+    private val NINES = listOf("Head and neck" to 9, "Right arm" to 9, "Left arm" to 9, "Chest and abdomen" to 18, "Back" to 18,
+        "Right leg" to 18, "Left leg" to 18, "Genitals (perineum)" to 1)
+
+    /** Burns: % of body surface by the rule of nines (adult). */
+    fun ruleOfNines(burnt: List<Boolean>): Line {
+        val parts = NINES.indices.filter { burnt[it] }
+        val t = parts.sumOf { NINES[it].second }
+        return Line("Burnt body surface (rule of nines)", parts.joinToString(" + ") { "${NINES[it].second}" }.ifEmpty { "0" }, "$t%", 0,
+            means = if (t >= 20) "20% or more in an adult: IV fluids (see Burns fluid, Parkland); count only partial and full thickness burns" else "count only partial and full thickness burns; children's heads are bigger (use a Lund–Browder chart)")
+    }
+
+    /** Phenytoin level corrected for a low albumin (Sheiner–Tozer). */
+    fun phenytoin(level: Double, alb: Double, kidney: Boolean): Line {
+        val k = if (kidney) 0.1 else 0.2
+        val v = level / (k * alb + 0.1)
+        return Line("Corrected phenytoin", "${plain(level)} ÷ (${plain(k)} × ${plain(alb)} + 0.1)", "${num(r1(v))} mg/L", 0,
+            means = when { v < 10 -> "under 10: below the usual range (10–20 mg/L)"; v <= 20 -> "10–20: in the usual range"; else -> "over 20: above the usual range; watch for toxicity" })
+    }
+
+    /** Glucose infusion rate for a baby or child. */
+    fun gir(dextrose: Double, rate: Double, kg: Double): Line = (dextrose * rate / (6 * kg)).let { v ->
+        Line("Glucose infusion rate", "${plain(dextrose)}% × ${plain(rate)} mL/hr ÷ (6 × ${plain(kg)} kg)", "${num(r1(v))} mg/kg/min", 0,
+            means = when { v < 4 -> "under 4: low for a newborn (usual start 4–8)"; v <= 8 -> "4–8: usual for a newborn"; else -> "over 8: high; check the glucose and the line" })
+    }
+
+    /** Packed red cells to give: weight × rise in Hb wanted × 4 (an estimate). */
+    fun transfusion(kg: Double, hb: Double, target: Double): Line = (kg * (target - hb) * 4).let { v ->
+        Line("Packed red cells", "${plain(kg)} kg × (${plain(target)} − ${plain(hb)}) g/dL × 4", "${Math.round(v)} mL", 0,
+            note = "estimate: some units use 3 to 5 instead of 4",
+            means = if (target <= hb) "the target is not above the current Hb" else "about ${Math.round(v / kg)} mL/kg; follow your unit's protocol for the rate and the most to give at once")
+    }
+
+    private val RCRI = listOf("High-risk surgery (inside the chest or abdomen, or major vessels)", "Ischaemic heart disease", "Heart failure",
+        "Stroke or TIA", "Diabetes on insulin", "Creatinine over 2 mg/dL (177 µmol/L)")
+
+    /** Revised Cardiac Risk Index (Lee): heart risk of non-cardiac surgery. */
+    fun rcri(items: List<Boolean>): Line {
+        val n = items.count { it }
+        return Line("RCRI", "$n of 6", "$n", 0,
+            means = when (n) { 0 -> "class I: lowest risk"; 1 -> "class II: low risk"; 2 -> "class III: moderate risk"; else -> "class IV: high risk of a major heart event" })
+    }
+
+    /** Speed, distance and time: any one from the other two. */
+    fun speed(mode: Int, x: Double, y: Double): Line? = when (mode) {
+        0 -> if (y == 0.0) null else Line("Speed", "${fmt(x)} ÷ ${fmt(y)}", fmt(x / y) + " per unit of time", 0)
+        1 -> Line("Distance", "${fmt(x)} × ${fmt(y)}", fmt(x * y), 0)
+        else -> if (y == 0.0) null else Line("Time", "${fmt(x)} ÷ ${fmt(y)}", fmt(x / y), 0)
+    }
+
     // ---------------- added in 1.10 ----------------
 
     /** Shock index: pulse ÷ systolic BP. */
@@ -873,20 +924,20 @@ object Calc {
     }
 
     /** Calculators any course can use; the rest are medical (Settings → Medical tools). */
-    val GENERAL = setOf("Percentage", "Unit converter", "Average and spread", "Weighted average (GWA)", "Proportion", "Days between dates", "Interest", "Exam score needed")
+    val GENERAL = setOf("Percentage", "Unit converter", "Average and spread", "Weighted average (GWA)", "Proportion", "Days between dates", "Interest", "Exam score needed", "Speed, distance and time")
     fun isMedical(c: Calculator) = c.name !in GENERAL
 
     /** The groups shown in the Calculators tab. */
     fun group(c: Calculator): String = when (c.name) {
         in GENERAL -> "General"
-        "BMI", "Body surface area", "Ideal and adjusted body weight", "Dose by weight", "IV drip rate", "Infusion rate (mcg/kg/min)", "Steroid equivalents", "Pack-years" -> "Body and doses"
-        "Maintenance fluids", "Burns fluid (Parkland)", "Fluid deficit", "Corrected sodium", "Corrected calcium", "Anion gap", "Delta ratio", "Winter's formula",
+        "BMI", "Body surface area", "Ideal and adjusted body weight", "Dose by weight", "Corrected phenytoin", "IV drip rate", "Infusion rate (mcg/kg/min)", "Steroid equivalents", "Pack-years" -> "Body and doses"
+        "Maintenance fluids", "Burns fluid (Parkland)", "Burns: rule of nines", "Fluid deficit", "Corrected sodium", "Corrected calcium", "Anion gap", "Delta ratio", "Winter's formula",
         "Serum osmolality", "Osmolal gap", "Free water deficit", "Sodium change per litre (Adrogué–Madias)", "Anion gap corrected for albumin" -> "Fluids and electrolytes"
         "eGFR and creatinine clearance", "FENa", "FEUrea", "Child-Pugh", "MELD", "FIB-4", "APRI", "Maddrey DF", "SAAG", "Glasgow-Blatchford", "BISAP", "Alvarado" -> "Kidney, liver and gut"
-        "Mean arterial pressure", "Shock index", "PaO₂/FiO₂ ratio", "Mentzer index", "QTc", "A–a gradient", "CHA₂DS₂-VASc", "HAS-BLED", "Wells (PE)", "Wells (DVT)", "PERC rule", "HEART score", "Absolute neutrophil count",
+        "Mean arterial pressure", "Shock index", "RCRI (surgery heart risk)", "Packed red cells to give", "PaO₂/FiO₂ ratio", "Mentzer index", "QTc", "A–a gradient", "CHA₂DS₂-VASc", "HAS-BLED", "Wells (PE)", "Wells (DVT)", "PERC rule", "HEART score", "Absolute neutrophil count",
         "Reticulocyte index", "LDL cholesterol (Friedewald)", "Light's criteria", "CURB-65" -> "Heart, lungs and blood"
         "Glasgow Coma Scale", "qSOFA", "NEWS2", "ABCD²", "ROSIER (stroke)", "Centor (McIsaac)" -> "Scores and triage"
-        "APGAR", "Bishop score", "Child by age", "Due date and age of gestation" -> "Women and children"
+        "APGAR", "Bishop score", "Glucose infusion rate", "Child by age", "Due date and age of gestation" -> "Women and children"
         "PHQ-9", "GAD-7" -> "Mental health"
         else -> "Other"
     }
@@ -919,6 +970,7 @@ object Calc {
     private val GBS = listOf("p" to "Pulse 100 or more", "m" to "Melaena", "sy" to "Fainted (syncope)", "l" to "Liver disease", "hf" to "Heart failure")
     private val ROSIER = listOf("Loss of consciousness or fainting", "Seizure", "Face weakness on one side", "Arm weakness on one side", "Leg weakness on one side",
         "Speech problem", "Loss of part of the visual field")
+    private val SPEED = listOf("Speed from distance and time", "Distance from speed and time", "Time from distance and speed")
     private val DROPS = listOf("10", "15", "20", "60")
     private val OFTEN = listOf("0 Not at all", "1 Several days", "2 More than half the days", "3 Nearly every day")
     private val PHQ9 = listOf("Little interest or pleasure in doing things", "Feeling down, depressed or hopeless", "Trouble sleeping, or sleeping too much",
@@ -1225,6 +1277,28 @@ object Calc {
         Calculator("Exam score needed", "The final exam score needed for a target grade",
             listOf(Field("c", "Grade so far", "%"), Field("w", "Final exam weight", "%"), Field("t", "Target grade", "%"))) { v ->
             val c = v.n("c"); val w = v.n("w"); val t = v.n("t"); if (c != null && w != null && t != null && w > 0 && w <= 100) listOf(examNeeded(c, w, t)) else emptyList()
+        },
+        Calculator("Burns: rule of nines", "Burnt body surface in an adult (%)",
+            NINES.mapIndexed { i, (l, pct) -> Field("b$i", "$l ($pct%)", choices = listOf("No", "Yes")) }) { v ->
+            if (NINES.indices.any { v["b$it"] == null }) emptyList() else listOf(ruleOfNines(NINES.indices.map { v["b$it"] == "Yes" }))
+        },
+        Calculator("Corrected phenytoin", "Phenytoin level for a low albumin (Sheiner–Tozer)",
+            listOf(Field("l", "Phenytoin level", "mg/L"), Field("a", "Albumin", "g/dL"), Field("k", "Kidney failure (CrCl under 20)", choices = listOf("No", "Yes")))) { v ->
+            val l = v.n("l"); val a = v.n("a"); if (l != null && a != null && a > 0 && v["k"] != null) listOf(phenytoin(l, a, v["k"] == "Yes")) else emptyList()
+        },
+        Calculator("Glucose infusion rate", "GIR in mg/kg/min for a baby or child",
+            listOf(Field("d", "Dextrose", "%"), Field("r", "Rate", "mL/hr"), Field("w", "Weight", "kg"))) { v ->
+            val d = v.n("d"); val r = v.n("r"); val w = v.n("w"); if (d != null && r != null && w != null && w > 0) listOf(gir(d, r, w)) else emptyList()
+        },
+        Calculator("Packed red cells to give", "Volume for a target haemoglobin (estimate)",
+            listOf(Field("w", "Weight", "kg"), Field("hb", "Haemoglobin now", "g/dL"), Field("t", "Target haemoglobin", "g/dL"))) { v ->
+            val w = v.n("w"); val hb = v.n("hb"); val t = v.n("t"); if (w != null && hb != null && t != null && w > 0) listOf(transfusion(w, hb, t)) else emptyList()
+        },
+        Calculator("RCRI (surgery heart risk)", "Revised Cardiac Risk Index before non-cardiac surgery",
+            RCRI.mapIndexed { i, l -> Field("r$i", l, choices = listOf("No", "Yes")) }) { v -> if (RCRI.indices.any { v["r$it"] == null }) emptyList() else listOf(rcri(RCRI.indices.map { v["r$it"] == "Yes" })) },
+        Calculator("Speed, distance and time", "Any one from the other two",
+            listOf(Field("m", "Find", choices = SPEED), Field("x", "Distance (speed, when finding the distance)"), Field("y", "Time (speed, when finding the time)"))) { v ->
+            val m = SPEED.indexOf(v["m"]); val x = v.n("x"); val y = v.n("y"); if (m < 0 || x == null || y == null) emptyList() else listOfNotNull(speed(m, x, y))
         },
     )
 
