@@ -92,6 +92,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         // the last start closed the app while it opened: say so (with a report to share) before anything else, and open safely
         val crash = CrashLog.openingCrash()
+        android.util.Log.i("AIPDF", "start: crash while opening last time = ${crash != null}, restarted = ${savedInstanceState != null}")
         CrashLog.markStart()
         if (crash == null) { show(); return }
         CrashLog.safeStart = true
