@@ -774,6 +774,9 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
     /** Sums the app works out itself (maintenance fluids, mg/kg and mL/kg amounts), shown above the AI's answer. */
     var calcOn by mutableStateOf(prefs.getBoolean("calc", true)); private set
     fun changeCalc(on: Boolean) { calcOn = on; prefs.edit().putBoolean("calc", on).apply() }
+    /** Settings → Book words: doses, numbers and criteria answered with the book's own lines (the AI picks them). */
+    var bookWords by mutableStateOf(prefs.getBoolean("book_words", true)); private set
+    fun changeBookWords(on: Boolean) { bookWords = on; prefs.edit().putBoolean("book_words", on).apply() }
     /** Settings → Use the AI for answers: off answers with search results only (as on a phone without a model), to test the indexing. */
     var aiAnswers by mutableStateOf(prefs.getBoolean("ai_answers", true)); private set
     fun changeAiAnswers(on: Boolean) { aiAnswers = on; prefs.edit().putBoolean("ai_answers", on).apply() }
@@ -1131,7 +1134,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                         )
                         val used = flow.write(Ask(AnswerKit.followUp(question, prevCase), AnswerKit.followUp(typed, prevCase), prevQ, prevA,
                             if (hot != null && st != "careful") "quick" else st, freedom, compare, max, if (discuss && !safe && !lite) max * 2 else max, cap,
-                            if (seeFig) figFile?.path else null, calcOn && medical, light = lite, medical = medical), hits.map(::src), reserve.map(::src), reply)
+                            if (seeFig) figFile?.path else null, calcOn && medical, light = lite, medical = medical, bookWords = bookWords), hits.map(::src), reserve.map(::src), reply)
                         if (hot != null) reply.text += "\n\n_The phone is warm (${hot.toInt()} °C), so this answer is shorter and uses fewer pages (Qwen light mode)._"
                         hits = used.mapNotNull { it.ref as? Hit }
                     }

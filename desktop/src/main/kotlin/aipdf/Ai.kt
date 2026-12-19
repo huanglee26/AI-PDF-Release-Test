@@ -71,7 +71,7 @@ class LiteAi(path: String, gpu: Boolean, cacheDir: File, maxTokens: Int? = null)
         val sb = StringBuilder()
         var looped = false
         // a short list of next-word choices: far fewer slipped digits; the repeat check handles loops
-        engine.createConversation(ConversationConfig(samplerConfig = SamplerConfig(topK = 5, topP = 0.8, temperature = temp ?: 0.25))).use { conv ->
+        engine.createConversation(ConversationConfig(samplerConfig = SamplerConfig(topK = if ((temp ?: 0.25) <= 0.15) 1 else 5, topP = 0.8, temperature = temp ?: 0.25))).use { conv ->
             // (emoji and other rare characters crash the engine: left out)
             val text = AnswerKit.forEngine(content)
             val flow = if (image != null && vision) conv.sendMessageAsync(Contents.of(Content.ImageFile(image), Content.Text(text)))
@@ -132,7 +132,7 @@ class LlamaAi(model: File, gpu: Boolean, progress: (String) -> Unit) : Ai {
     }
 
     override suspend fun generate(content: String, image: String?, temp: Double?, maxChars: Int, onText: (String) -> Unit): Boolean {
-        val body = JSONObject().put("stream", true).put("temperature", temp ?: 0.25).put("top_p", 0.8).put("top_k", 5).put("max_tokens", 2500)
+        val body = JSONObject().put("stream", true).put("temperature", temp ?: 0.25).put("top_p", 0.8).put("top_k", if ((temp ?: 0.25) <= 0.15) 1 else 5).put("max_tokens", 2500)
             .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", content))).toString()
         val req = HttpRequest.newBuilder(URI("http://127.0.0.1:$port/v1/chat/completions"))
             .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body)).build()

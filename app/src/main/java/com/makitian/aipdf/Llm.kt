@@ -50,7 +50,7 @@ class Llm(private val ctx: Context) {
         var looped = false
         lm?.let { engine ->
             // a short list of next-word choices: far fewer slipped digits ("4000" for "400"); the loop guard handles repeats
-            engine.createConversation(ConversationConfig(samplerConfig = SamplerConfig(topK = 5, topP = 0.8, temperature = temp ?: 0.25))).use { conv ->
+            engine.createConversation(ConversationConfig(samplerConfig = SamplerConfig(topK = if ((temp ?: 0.25) <= 0.15) 1 else 5, topP = 0.8, temperature = temp ?: 0.25))).use { conv ->
                 // (emoji and other rare characters crash the engine: left out)
                 val text = AnswerKit.forEngine(content)
                 val flow = if (image != null && vision) conv.sendMessageAsync(Contents.of(Content.ImageFile(image), Content.Text(text)))

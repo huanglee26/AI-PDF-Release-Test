@@ -575,6 +575,42 @@ class AnswerFlowTest {
         check("text around kept", ai.startsWith("Stroke care\n") && ai.endsWith("\nNext section"), ai)
     }
 
+    @Test fun bookWordsCopiesTheBooksLines() = runBlocking {
+        val stroke = Src("IM Platinum", "p.", 617, "Acute ischemic stroke. Aspirin within 24-48 hours after stroke onset is recommended " +
+            "(but generally delayed until 24 hours later from those given IV alteplase). Anti platelet ° Clopidogrel 75 mg OD therapy ° Cilostazol 100 mg BID " +
+            "0 Triflusal 300 mg BID. Dual antiplatelet therapy within 24 hours and continued up to 21 days.", ref = "s")
+        val other = Src("Peds", "p.", 12, "Fever in children. Paracetamol 15 mg/kg every 6 hours.", ref = "p")
+        val q = "When should aspirin be given in ischemic stroke and what antiplatelet doses are used?"
+        check("a number question", AnswerKit.numberQuestion(q) && !AnswerKit.numberQuestion("dose for a 20 kg child") && !AnswerKit.numberQuestion("What is leprosy?"))
+        val lines = AnswerKit.bookLines(q, listOf(stroke, other), 900)
+        check("lines are cleaned", lines.any { it.second.contains("within 24 to 48 hours") } && lines.any { it.second.startsWith("- Clopidogrel 75 mg OD") }, lines)
+        val prompts = ArrayList<String>()
+        val pick = { k: String -> "S" + (lines.indexOfFirst { it.second.contains(k) } + 1) }
+        val v = V()
+        AnswerFlow({ p, _, t, _, on -> prompts += p
+            on(when {
+                p.startsWith("Pick the lines") -> "SUMMARY: Aspirin is given within 248 to 488 hours; Clopidogral 750 mg OD is an option.\nPICK: ${pick("Clopidogrel")}, ${pick("Aspirin within")}, ${pick("Cilostazol")}"
+                p.contains("follow-up") -> ""
+                else -> "should not be used"
+            }); false
+        }).write(Ask(q, q, null, null, "detailed", "strict", false, 900, 900, 5400), listOf(stroke, other), emptyList(), v)
+        check("no AI-written body", prompts.none { it.contains("should not be used") } && !v.text.contains("should not be used"), v.text)
+        check("book lines word for word, in the book's order", v.text.contains("**From your books, word for word:**\n- Aspirin within 24 to 48 hours after stroke onset is recommended (but generally delayed until 24 hours later from those given IV alteplase). [1]\n- Clopidogrel 75 mg OD therapy [1]\n- Cilostazol 100 mg BID [1]"), v.text)
+        check("summary fixed to the page", v.text.startsWith("Aspirin is given within 24 to 48 hours; Clopidogrel 75 mg OD is an option [1]."), v.text)
+        check("no double-check rewrite", prompts.none { it.startsWith("You are checking a DRAFT") })
+        // the AI doesn't pick in the asked form: answered as usual
+        val v2 = V()
+        AnswerFlow({ p, _, _, _, on -> on(if (p.startsWith("Pick the lines")) "I think aspirin." else if (p.contains("follow-up")) "" else "Aspirin within 24 to 48 hours [1]."); false })
+            .write(Ask(q, q, null, null, "quick", "strict", false, 900, 900, 5400), listOf(stroke), emptyList(), v2)
+        check("fallback to a written answer", v2.text.startsWith("Aspirin within 24 to 48 hours [1]") && !v2.text.contains("word for word"), v2.text)
+        // Settings → Book words off
+        val ps3 = ArrayList<String>()
+        AnswerFlow({ p, _, _, _, on -> ps3 += p; on(if (p.contains("follow-up")) "" else "Aspirin within 24 to 48 hours [1]."); false })
+            .write(Ask(q, q, null, null, "quick", "strict", false, 900, 900, 5400, bookWords = false), listOf(stroke), emptyList(), V())
+        check("off: no picking", ps3.none { it.startsWith("Pick the lines") })
+        check("the page reaches the AI cleaned", ps3.any { it.contains("within 24 to 48 hours") && it.contains("- Clopidogrel 75 mg OD") })
+    }
+
     @Test fun misspeltTermsAreRespelled() {
         check("word list loads", (AnswerKit.english?.size ?: 0) > 50000)
         val src = "Aspirin within 24-48 hours after stroke onset (delayed until 24 hours in those given IV alteplase). Clopidogrel 75 mg OD, " +

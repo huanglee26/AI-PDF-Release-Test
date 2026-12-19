@@ -326,6 +326,9 @@ class AppState(private val scope: CoroutineScope) {
     /** Sums the app works out itself (maintenance fluids, mg/kg and mL/kg amounts), shown above the AI's answer. */
     var calcOn by mutableStateOf(prefs.getBoolean("calc", true)); private set
     fun changeCalc(on: Boolean) { calcOn = on; prefs.putBoolean("calc", on) }
+    /** Settings → Book words: doses, numbers and criteria answered with the book's own lines (the AI picks them). */
+    var bookWords by mutableStateOf(prefs.getBoolean("bookWords", true)); private set
+    fun changeBookWords(on: Boolean) { bookWords = on; prefs.putBoolean("bookWords", on) }
     /** Settings → Use the AI for answers: off answers with search results only (as without a model), to test the indexing. */
     var aiAnswers by mutableStateOf(prefs.getBoolean("aiAnswers", true)); private set
     fun changeAiAnswers(on: Boolean) { aiAnswers = on; prefs.putBoolean("aiAnswers", on) }
@@ -859,7 +862,7 @@ class AppState(private val scope: CoroutineScope) {
                             more = { s -> withTables(store.search(TextUtil.expand(s), category, 3, TextUtil.terms(s), picked, meaningOf(s), question = s)).let(::srcs) },
                         )
                         val used = flow.write(Ask(AnswerKit.followUp(question, prevCase), AnswerKit.followUp(typed, prevCase), prevQ, prevA, st, freedom, compare, max,
-                            if (discuss && !lite) max * 2 else max, if (lite) 3200 else if (image != null) 3800 else 5400, image, calcOn && medical, light = lite, medical = medical), srcs(hits), srcs(reserve), reply)
+                            if (discuss && !lite) max * 2 else max, if (lite) 3200 else if (image != null) 3800 else 5400, image, calcOn && medical, light = lite, medical = medical, bookWords = bookWords), srcs(hits), srcs(reserve), reply)
                         hits = used.mapNotNull { it.ref as? Hit }
                     }
                 }

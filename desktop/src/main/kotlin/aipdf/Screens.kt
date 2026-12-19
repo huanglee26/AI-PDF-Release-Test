@@ -203,6 +203,14 @@ fun AnswerSettings(s: AppState) {
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
+            Text("Book words for doses and numbers")
+            Text("Doses, numbers, timing and criteria are answered with the lines of your books, copied word for word (the AI picks them and writes one summary line). No mistyped numbers. Off: the AI writes the whole answer.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(s.bookWords, { s.changeBookWords(it) })
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
             Text("Use the AI for answers")
             Text("Off: questions are answered with search results only, the way a PC without an AI model sees them. Use it to test how well your books are indexed. The model stays downloaded.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
