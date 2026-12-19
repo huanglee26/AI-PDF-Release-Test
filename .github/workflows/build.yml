@@ -60,6 +60,12 @@ jobs:
     steps:
       - uses: actions/download-artifact@v6
         with: { name: AI-PDF-apk, path: apk }
+      - name: The last release's APK, to test an update over its data
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          mkdir -p old
+          gh release download v1.9 -R "$GITHUB_REPOSITORY" -p "*.apk" -D old || true
+          ls -la old apk
       - name: Let the emulator use the CPU's virtualisation
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -73,6 +79,7 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: |
+            if ls old/*.apk >/dev/null 2>&1; then adb install old/*.apk && adb shell monkey -p com.makitian.aipdf -c android.intent.category.LAUNCHER 1 && sleep 45 && adb shell input keyevent KEYCODE_BACK; sleep 3; adb shell am force-stop com.makitian.aipdf; fi
             adb install -r apk/app-debug.apk
             adb logcat -c
             adb shell monkey -p com.makitian.aipdf -c android.intent.category.LAUNCHER 1
