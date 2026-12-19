@@ -52,3 +52,33 @@ jobs:
         run: |
           cp app/build/outputs/apk/debug/app-debug.apk "AI-PDF-$GITHUB_REF_NAME.apk"
           gh release upload "$GITHUB_REF_NAME" "AI-PDF-$GITHUB_REF_NAME.apk" --clobber
+  launch:
+    # the APK opens on an Android phone (an emulator): a crash on start shows here with its cause
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v6
+        with: { name: AI-PDF-apk, path: apk }
+      - name: Let the emulator use the CPU's virtualisation
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Open the app on Android 14
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: |
+            adb install -r apk/app-debug.apk
+            adb logcat -c
+            adb shell monkey -p com.makitian.aipdf -c android.intent.category.LAUNCHER 1
+            sleep 30
+            adb logcat -d -b crash > crash.txt || true
+            adb logcat -d | grep -E "AndroidRuntime|FATAL|aipdf" | tail -200 > log.txt || true
+            echo "---- crash buffer ----"; cat crash.txt; echo "---- app log ----"; tail -80 log.txt
+            adb shell pidof com.makitian.aipdf && echo "APP IS RUNNING" || { echo "APP IS NOT RUNNING"; exit 1; }
+            ! grep -q "FATAL EXCEPTION" crash.txt
