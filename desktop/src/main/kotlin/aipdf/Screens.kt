@@ -79,7 +79,7 @@ fun SavedScreen(s: AppState, open: (Hit, List<String>) -> Unit) {
                             Text(java.text.DateFormat.getDateInstance().format(java.util.Date(item.created)), style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                             if (openIt) {
-                                SelectionContainer { MarkdownText(item.answer) { n -> item.sources.getOrNull(n - 1)?.let { open(it, emptyList()) } } }
+                                SelectionContainer { MarkdownText(item.answer, onLine = { n, l -> item.sources.getOrNull(n - 1)?.let { h -> openCited(h, l, n, emptyList(), open) } }) { n -> item.sources.getOrNull(n - 1)?.let { open(it, emptyList()) } } }
                                 item.sources.forEachIndexed { i, h -> SourceRow(i + 1, h, true) { open(h, emptyList()) } }
                             } else Text(Markdown.plain(item.answer).take(220), Modifier.clickable { openIt = true }, style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)

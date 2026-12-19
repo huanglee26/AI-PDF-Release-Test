@@ -446,6 +446,12 @@ fun FigureCard(h: Hit, onOpenPage: () -> Unit) {
 }
 
 @OptIn(ExperimentalLayoutApi::class)
+/** A citation tapped in an answer: the book opens at that page with the book's own sentence for the line shown and marked on the page. */
+fun openCited(h: Hit, line: String, n: Int, terms: List<String>, onSource: (Hit, List<String>) -> Unit) {
+    val sen = runCatching { AnswerKit.bookSentence(AnswerKit.citedPart(line, n), h.text) }.getOrNull()
+    if (sen == null) onSource(h, terms) else onSource(h.copy(text = "📖 Book says: $sen"), AnswerKit.markTerms(sen))
+}
+
 @Composable
 fun Messages(vm: MainVM, modifier: Modifier, onSource: (Hit, List<String>) -> Unit) {
     val ctx = LocalContext.current
@@ -513,9 +519,9 @@ fun Messages(vm: MainVM, modifier: Modifier, onSource: (Hit, List<String>) -> Un
                         Row(Modifier.padding(12.dp)) {
                             Icon(Icons.Outlined.Info, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             Spacer(Modifier.width(10.dp))
-                            SelectionContainer { MarkdownText(m.text) { n -> m.sources.getOrNull(n - 1)?.let { onSource(it, m.terms) } } }
+                            SelectionContainer { MarkdownText(m.text, onLine = { n, l -> m.sources.getOrNull(n - 1)?.let { h -> openCited(h, l, n, m.terms, onSource) } }) { n -> m.sources.getOrNull(n - 1)?.let { onSource(it, m.terms) } } }
                         }
-                    } else SelectionContainer { MarkdownText(m.text) { n -> m.sources.getOrNull(n - 1)?.let { onSource(it, m.terms) } } }
+                    } else SelectionContainer { MarkdownText(m.text, onLine = { n, l -> m.sources.getOrNull(n - 1)?.let { h -> openCited(h, l, n, m.terms, onSource) } }) { n -> m.sources.getOrNull(n - 1)?.let { onSource(it, m.terms) } } }
                 }
                 m.sources.getOrNull(m.figure)?.let { h -> if (m.done || m.text.isNotEmpty()) FigureCard(h) { onSource(h, m.terms) } }
                 if (m.compare && m.sources.isNotEmpty()) {
@@ -780,7 +786,7 @@ private fun SavedAnswers(vm: MainVM, modifier: Modifier, onSource: (Hit, List<St
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (s.question.isNotBlank()) Text(s.question, fontWeight = FontWeight.SemiBold)
-                        SelectionContainer { MarkdownText(s.answer) { n -> s.sources.getOrNull(n - 1)?.let { onSource(it, Db.terms(s.question)) } } }
+                        SelectionContainer { MarkdownText(s.answer, onLine = { n, l -> s.sources.getOrNull(n - 1)?.let { h -> openCited(h, l, n, Db.terms(s.question), onSource) } }) { n -> s.sources.getOrNull(n - 1)?.let { onSource(it, Db.terms(s.question)) } } }
                         s.sources.getOrNull(s.figure)?.let { h -> FigureCard(h) { onSource(h, Db.terms(s.question)) } }
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             s.sources.forEachIndexed { i, h ->

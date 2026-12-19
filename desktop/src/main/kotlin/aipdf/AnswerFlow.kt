@@ -29,6 +29,8 @@ class Ask(
     val light: Boolean = false,
     /** Medical tools on (Settings): asking back for a weight, and adding a drug's maximum dose. */
     val medical: Boolean = true,
+    /** Settings → Book words: for doses, numbers and criteria the AI picks the book's lines and the app copies them word for word. */
+    val bookWords: Boolean = true,
 )
 
 /**
@@ -119,6 +121,21 @@ class AnswerFlow(
         }
     }
 
+    /** Book words: the AI picks the lines that answer [q]; the answer is its one-line summary and those lines as written. Null: answer as usual. */
+    private suspend fun bookWords(q: String, srcs: List<Src>, a: Ask): String? {
+        val lines = AnswerKit.bookLines(q, srcs, a.max, a.firstMax)
+        if (lines.size < 2) return null
+        var out = ""
+        runCatching { gen(AnswerKit.bookPrompt(q, srcs, lines), null, 0.1, 700) { out = it } }.onFailure { if (it is CancellationException) throw it }
+        val (sum, ids0) = AnswerKit.parseBook(out, lines.size) ?: return null
+        // a small AI can miss the one line that answers: the line sharing most words with the question (with a number) goes in too
+        val w = AnswerKit.meaning(q)
+        val best = lines.indices.maxByOrNull { k -> val l = lines[k].second; w.count { l.lowercase().contains(it) } * 10 + (if (l.any(Char::isDigit)) 1 else 0) }
+        val ids = if (best != null && best !in ids0 && ids0.size < 3 && w.count { lines[best].second.lowercase().contains(it) } >= 2 && lines[best].second.any(Char::isDigit))
+            ids0 + best else ids0
+        return AnswerKit.bookAnswer(sum, lines, ids)
+    }
+
     /** Writes the answer into [view] and returns the passages it uses. */
     suspend fun write(a: Ask, first: List<Src>, reserve0: List<Src>, view: AnswerView): List<Src> {
         val q = a.question
@@ -136,7 +153,9 @@ class AnswerFlow(
         // 2. Careful: pick the lines that answer the question; a passage with none is swapped (a few times at most)
         var factSrcs: List<Src>? = null
         val room = maxOf(a.max, 900)
-        if (careful) {
+        val bookOk = a.bookWords && !a.compare && a.style != "notes" && a.style != "simple" && (a.image == null || view.figure < 0) && AnswerKit.numberQuestion(q)
+        // (Book words picks the lines itself)
+        if (careful && !bookOk) {
             view.status = "Picking the lines that answer it…"
             val picks = pick(q, srcs, room).toMutableList()
             if (picks.any { it != null }) {
@@ -171,7 +190,15 @@ class AnswerFlow(
         val calcLines = if (a.calcOn && !a.compare) runCatching { Calc.work(a.typed, texts0) }.getOrDefault(emptyList()) else emptyList()
         val calcText = Calc.block(calcLines)
 
-        // 4. write
+        // 4. write (Book words: doses, numbers and criteria come as the book's own lines, picked by the AI)
+        var plain = ""
+        var notFound = false
+        var corrected = false
+        val book = if (bookOk) {
+            view.status = "Picking the book's lines…"
+            bookWords(q, srcs, a)
+        } else null
+        if (book != null) { plain = book; view.text = book } else {
         val figure = view.figure
         var image = if (figure >= 0) a.image else null
         fun prompt(): String = if (a.compare) AnswerKit.comparePrompt(q, srcs, a.max)
@@ -181,7 +208,6 @@ class AnswerFlow(
         val plans = !a.compare && AnswerKit.plans(a.style)
         // the answer as the AI wrote it (the screen shows it with the numbers checked); every later step works on this clean copy,
         // so the AI never sees, copies or jumbles the app's ⚠️ marks
-        var plain = ""
         var raw = ""
         fun shown(t: String) { plain = t; view.text = live.apply(t) }
         val show: (String) -> Unit = { t ->
@@ -190,7 +216,8 @@ class AnswerFlow(
             else { view.status = ""; shown(t) }
         }
         val budget = AnswerKit.budget(a.style) + if (plans) 800 else 0
-        val t = temp(a.freedom)
+        // doses and numbers: the AI's surest words (a slipped digit is less likely)
+        val t = if (a.freedom == "strict" && AnswerKit.numberQuestion(q)) 0.1 else temp(a.freedom)
         suspend fun write(extra: String = "", tt: Double = t): Boolean = try {
             gen(prompt() + extra, image, tt, budget, show)
         } catch (e: CancellationException) { throw e } catch (e: Throwable) {
@@ -224,7 +251,7 @@ class AnswerFlow(
             plain = plain.lines().filterNot { Regex("(?i)^\\s*_?not found in your library\\.?_?\\s*$").matches(it) }.joinToString("\n").trim()
         // the app worked the sum out itself: its box is the working, so the AI's own (often garbled) working goes
         if (calcLines.isNotEmpty()) plain = AnswerKit.dropSums(AnswerKit.dropWorking(plain))
-        val notFound = plain.trim().startsWith("Not found", true)
+        notFound = plain.trim().startsWith("Not found", true)
 
         // 5. check
         // the AI re-reads its draft against the passages (Detailed, Study notes, Explain simply; Careful checks each sentence below instead)
@@ -246,7 +273,6 @@ class AnswerFlow(
             if (redone.trim().length >= plain.length * 0.4 && MathCheck.errors(redone).size < wrong.size) plain = redone.trim()
         }
         // a result the AI states differently from the app's exact sum gets the app's number
-        var corrected = false
         val formulas = calcLines.filter { it.source == 0 && it.what != "Dose" }.map { it.result }
         if (formulas.isNotEmpty()) AnswerKit.toApp(plain, formulas, a.typed).let { (t2, c) -> plain = t2; corrected = c }
         // "the books don't cover …" for something a passage does mention: one more look at that part (light mode: the claim goes)
@@ -263,9 +289,10 @@ class AnswerFlow(
                 plain = AnswerKit.fillGaps(plain, found)
             }
         }
+        }
         var text = AnswerKit.tidy(plain)
         // Careful: each sentence against the page it cites (others, the next best pages, one more search; else ⚠️)
-        if (careful && !notFound) {
+        if (careful && !notFound && book == null) {
             view.status = "Checking each line against your books…"
             text = support(q, text, srcs, reserve)
             publish()

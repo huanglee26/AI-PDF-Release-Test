@@ -63,13 +63,14 @@ object Markdown {
 }
 
 @Composable
-fun MarkdownText(md: String, onCite: (Int) -> Unit) {
+fun MarkdownText(md: String, onLine: ((Int, String) -> Unit)? = null, onCite: (Int) -> Unit) {
     val cite = MaterialTheme.colorScheme.onPrimaryContainer
     val citeBg = MaterialTheme.colorScheme.primaryContainer
-    fun inl(s: String) = Markdown.inline(s, cite, citeBg, onCite)
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         var blank = false
         Markdown.clean(md).lines().forEach { line ->
+            // a citation tapped: with the line it's on, so the book's own sentence for it can be shown
+            fun inl(s: String) = Markdown.inline(s, cite, citeBg) { n -> if (onLine != null) onLine(n, line) else onCite(n) }
             val t = line.trimStart()
             val indent = ((line.length - t.length) / 2).coerceIn(0, 3)
             if (t.isBlank()) { if (!blank) Spacer(Modifier.height(4.dp)); blank = true; return@forEach }

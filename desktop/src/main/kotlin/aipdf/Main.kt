@@ -1115,12 +1115,19 @@ object Markdown {
     }
 }
 
+/** A citation clicked in an answer: the book opens at that page with the book's own sentence for the line shown and marked on the page. */
+fun openCited(h: Hit, line: String, n: Int, terms: List<String>, open: (Hit, List<String>) -> Unit) {
+    val sen = runCatching { AnswerKit.bookSentence(AnswerKit.citedPart(line, n), h.text) }.getOrNull()
+    if (sen == null) open(h, terms) else open(h.copy(text = "📖 Book says: $sen"), AnswerKit.markTerms(sen))
+}
+
 @Composable
-fun MarkdownText(md: String, onCite: (Int) -> Unit) {
+fun MarkdownText(md: String, onLine: ((Int, String) -> Unit)? = null, onCite: (Int) -> Unit) {
     val cite = MaterialTheme.colorScheme.onPrimaryContainer; val citeBg = MaterialTheme.colorScheme.primaryContainer
-    fun inl(s: String) = Markdown.inline(s, cite, citeBg, onCite)
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Markdown.clean(md).lines().forEach { line ->
+            // a citation clicked: with the line it's on, so the book's own sentence for it can be shown
+            fun inl(s: String) = Markdown.inline(s, cite, citeBg) { n -> if (onLine != null) onLine(n, line) else onCite(n) }
             val t = line.trimStart(); val indent = ((line.length - t.length) / 2).coerceIn(0, 3)
             if (t.isBlank()) { Spacer(Modifier.height(4.dp)); return@forEach }
             val bullet = Regex("^[-*•+]\\s+(.*)").find(t); val number = Regex("^(\\d+)[.)]\\s+(.*)").find(t)
@@ -1383,9 +1390,9 @@ fun AskScreen(s: AppState, open: (Hit, List<String>) -> Unit) {
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
                                 Row(Modifier.padding(12.dp)) {
                                     Icon(Icons.Outlined.Info, null, Modifier.size(18.dp)); Spacer(Modifier.width(10.dp))
-                                    SelectionContainer { MarkdownText(m.text) { n -> m.sources.getOrNull(n - 1)?.let { open(it, m.terms) } } }
+                                    SelectionContainer { MarkdownText(m.text, onLine = { n, l -> m.sources.getOrNull(n - 1)?.let { h -> openCited(h, l, n, m.terms, open) } }) { n -> m.sources.getOrNull(n - 1)?.let { open(it, m.terms) } } }
                                 }
-                            } else SelectionContainer { MarkdownText(m.text) { n -> m.sources.getOrNull(n - 1)?.let { open(it, m.terms) } } }
+                            } else SelectionContainer { MarkdownText(m.text, onLine = { n, l -> m.sources.getOrNull(n - 1)?.let { h -> openCited(h, l, n, m.terms, open) } }) { n -> m.sources.getOrNull(n - 1)?.let { open(it, m.terms) } } }
                         }
                         m.sources.getOrNull(m.figure)?.let { h ->
                             val img by produceState<ImageBitmap?>(null, h.fileId, h.page) { value = withContext(Dispatchers.IO) { Figures.file(h)?.let { ImageIO.read(it)?.toComposeImageBitmap() } } }

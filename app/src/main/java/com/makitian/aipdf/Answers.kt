@@ -852,6 +852,37 @@ Rules:
         ids.sorted().forEach { k -> val (i, l) = lines[k]; append("- ").append(rowLine(l).trim().trimStart('-', ' ')).append(" [${i + 1}]\n") }
     }.trimEnd()
 
+    // ---------------- tap a citation: the book's own sentence for that line ----------------
+
+    /** The part of an answer [line] that citation [n] belongs to: from the previous citation or sentence end up to the first [n]. */
+    fun citedPart(line: String, n: Int): String {
+        val m = Regex("\\[(\\d+(?:\\s*,\\s*\\d+)*)\\]").findAll(line).firstOrNull { c -> c.groupValues[1].split(',').any { it.trim().toIntOrNull() == n } }
+            ?: return line
+        val before = line.substring(0, m.range.first)
+        val start = maxOf(Regex("\\]").findAll(before).lastOrNull()?.range?.last ?: -1,
+            Regex("(?<=[a-z\\)%][.!?])\\s+(?=[A-Z(])").findAll(before).lastOrNull()?.range?.first ?: -1)
+        return before.substring(start + 1).replace("**", "").trim().trimStart('-', '*', '•', '.', ';', ',', ' ')
+    }
+
+    /** The sentence (or table row, or list item) of the book passage [src] that best matches [part]; null if none shares a word with it. */
+    fun bookSentence(part: String, src: String): String? {
+        val w = meaning(part)
+        val nums = Regex("\\d+(?:\\.\\d+)?").findAll(part).map { it.value }.toSet()
+        if (w.isEmpty() && nums.isEmpty()) return null
+        val cands = bookSplit(readable(src).replace(LABEL, ""))
+        val best = cands.maxByOrNull { c ->
+            val k = keys(c); val cn = Regex("\\d+(?:\\.\\d+)?").findAll(c).map { it.value }.toSet()
+            w.count { it in k } * 2 + nums.count { it in cn } * 3
+        } ?: return null
+        val k = keys(best); val cn = Regex("\\d+(?:\\.\\d+)?").findAll(best).map { it.value }.toSet()
+        return best.takeIf { w.count { it in k } + nums.count { it in cn } >= 2 || (w.size <= 1 && (w.any { it in k } || nums.any { it in cn })) }?.let(::rowLine)
+    }
+
+    /** The words of a book sentence to mark on its page: its meaning words and numbers. */
+    fun markTerms(sentence: String): List<String> =
+        (Regex("[\\p{L}][\\p{L}-]{3,}").findAll(sentence.lowercase()).map { it.value }.filter { it !in COMMON } +
+            Regex("\\d+(?:\\.\\d+)?").findAll(sentence).map { it.value }).distinct().take(14).toList()
+
     // ---------------- does the book back up each sentence? ----------------
 
     private val COMMON = setOf("should", "would", "could", "also", "used", "uses", "given", "give", "include", "includes", "including", "such", "these",

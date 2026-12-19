@@ -779,6 +779,110 @@ Rules:
         return s.with(listOfNotNull(label).plus(keep.map { ls[it - 1] }).joinToString("\n"))
     }
 
+    // ---------------- Book words: the AI picks the book's lines, the app copies them ----------------
+
+    private val NUMBER_Q = Regex("(?i)\\b(doses?|dosage|dosing|how (much|many|long|often|fast|soon)|mg|mcg|units?|rate|criteria|cut-?offs?|thresholds?|" +
+        "targets?|levels?|range|normal values?|values?|duration|maximum|minimum|max|interval|frequency|timing|within|hours?|days?|weeks?|scores?|" +
+        "grades?|stages?|classification|blood pressure|bp|regimen|schedule|when (to|should|is|are|do))\\b")
+
+    /** A question answered by the book's own lines: doses, numbers, criteria, timing (not one with the patient's numbers to work out). */
+    fun numberQuestion(q: String) = NUMBER_Q.containsMatchIn(q) && q.none { it.isDigit() }
+
+    /** The book lines the AI chooses from: each source's part about the question, cleaned and split into lines (S1, S2, … in order). */
+    fun bookLines(q: String, srcs: List<Src>, max: Int, firstMax: Int = max): List<Pair<Int, String>> {
+        val words = SearchKit.words(q)
+        return srcs.flatMapIndexed { i, s ->
+            val room = if (i == 0) firstMax else max
+            val page = readable(s.text)
+            val part = if (page.length > room) SearchKit.trim(page, words, room) else page
+            bookSplit(part.replace(LABEL, "").take(room + 200)).map { i to it }
+        }.take(70)
+    }
+
+    /** A page's part as lines to pick: table rows, list items and sentences each on their own (a tiny scrap goes with the line before). */
+    private fun bookSplit(t: String): List<String> {
+        val out = ArrayList<String>()
+        t.lines().map { it.trim() }.filter { it.isNotEmpty() }.forEach { l ->
+            if (l.startsWith("| ") || l.startsWith("- ")) { out += l; return@forEach }
+            Regex("(?<=[a-z\\)%][.!?])\\s+(?=[A-Z(])").split(l).map { it.trim() }.filter { it.isNotEmpty() }.forEach { p ->
+                if (p.count { it.isLetterOrDigit() } < 12 && out.isNotEmpty() && !out.last().startsWith("| ") && !out.last().startsWith("- ")) out[out.lastIndex] = out.last() + " " + p
+                else out += p
+            }
+        }
+        return out.filter { l -> l.count { it.isLetterOrDigit() } >= 8 }
+    }
+
+    fun bookPrompt(q: String, srcs: List<Src>, lines: List<Pair<Int, String>>) = buildString {
+        append("Pick the lines from a student's books that answer a QUESTION. Each line has a number (S1, S2, …) and comes from a SOURCE.\n")
+        append("Reply in exactly this form:\nSUMMARY: one short sentence that answers the question\nPICK: S2, S5, S9\n\n")
+        append("Rules:\n- PICK the lines that answer the question (doses, numbers, timing, criteria, steps, warnings), at most 8, best first.\n")
+        append("- A line about another disease, drug, age group or topic than the one asked about does not help.\n")
+        append("- In SUMMARY, copy names and numbers exactly as they are written in the lines you picked. Don't add anything they don't say.\n")
+        append("- If no line answers the question, reply: PICK: NONE\n\n")
+        var last = -1
+        lines.forEachIndexed { k, (i, l) ->
+            if (i != last) { append("SOURCE [${i + 1}] (${srcs[i].book}, ${srcs[i].unit} ${srcs[i].page})\n"); last = i }
+            append("S${k + 1}: ").append(l).append("\n")
+        }
+        append("\nQUESTION: ${Calc.spaced(q)}")
+    }
+
+    /** The AI's reply: its summary (may be blank) and the lines it picked (0-based, in its order); null if it didn't pick in the asked form. */
+    fun parseBook(out: String, count: Int): Pair<String, List<Int>>? {
+        val pick = Regex("(?im)^\\s*\\**\\s*PICK\\s*\\**\\s*:?\\s*\\**\\s*(.*)$").findAll(out).lastOrNull()?.groupValues?.get(1) ?: return null
+        if (Regex("(?i)^\\s*none\\b").containsMatchIn(pick)) return null
+        val ids = Regex("(?i)\\bS?\\s*(\\d+)").findAll(pick).map { it.groupValues[1].toInt() - 1 }.filter { it in 0 until count }.distinct().take(8).toList()
+        if (ids.isEmpty()) return null
+        val sum = Regex("(?im)^\\s*\\**\\s*SUMMARY\\s*\\**\\s*:?\\s*\\**\\s*(.*)$").find(out)?.groupValues?.get(1)?.trim()?.trim('*', ' ').orEmpty()
+        return delatex(sum).take(400) to ids
+    }
+
+    /** A table row "| Drug: X | Dose: Y |" as one line "Drug: X · Dose: Y". */
+    private fun rowLine(l: String) = if (l.trimStart().startsWith("| ")) l.trim().trim('|').split(" | ").map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" · ") else l
+
+    /**
+     * The answer from the picked lines: the AI's summary (citing the first picked line's source), then the lines word for word
+     * in the book's order, each with its source. The summary is checked like any answer (numbers against the pages).
+     */
+    fun bookAnswer(summary: String, lines: List<Pair<Int, String>>, ids: List<Int>): String = buildString {
+        val firstSrc = lines[ids.first()].first + 1
+        val sum = summary.replace(Regex("\\s*\\[\\d+(?:\\s*,\\s*\\d+)*\\]"), "").trim()
+        if (sum.isNotEmpty() && !sum.startsWith("PICK", true)) append(sum.trimEnd('.')).append(" [$firstSrc].\n\n")
+        append("**From your books, word for word:**\n")
+        ids.sorted().forEach { k -> val (i, l) = lines[k]; append("- ").append(rowLine(l).trim().trimStart('-', ' ')).append(" [${i + 1}]\n") }
+    }.trimEnd()
+
+    // ---------------- tap a citation: the book's own sentence for that line ----------------
+
+    /** The part of an answer [line] that citation [n] belongs to: from the previous citation or sentence end up to the first [n]. */
+    fun citedPart(line: String, n: Int): String {
+        val m = Regex("\\[(\\d+(?:\\s*,\\s*\\d+)*)\\]").findAll(line).firstOrNull { c -> c.groupValues[1].split(',').any { it.trim().toIntOrNull() == n } }
+            ?: return line
+        val before = line.substring(0, m.range.first)
+        val start = maxOf(Regex("\\]").findAll(before).lastOrNull()?.range?.last ?: -1,
+            Regex("(?<=[a-z\\)%][.!?])\\s+(?=[A-Z(])").findAll(before).lastOrNull()?.range?.first ?: -1)
+        return before.substring(start + 1).replace("**", "").trim().trimStart('-', '*', '•', '.', ';', ',', ' ')
+    }
+
+    /** The sentence (or table row, or list item) of the book passage [src] that best matches [part]; null if none shares a word with it. */
+    fun bookSentence(part: String, src: String): String? {
+        val w = meaning(part)
+        val nums = Regex("\\d+(?:\\.\\d+)?").findAll(part).map { it.value }.toSet()
+        if (w.isEmpty() && nums.isEmpty()) return null
+        val cands = bookSplit(readable(src).replace(LABEL, ""))
+        val best = cands.maxByOrNull { c ->
+            val k = keys(c); val cn = Regex("\\d+(?:\\.\\d+)?").findAll(c).map { it.value }.toSet()
+            w.count { it in k } * 2 + nums.count { it in cn } * 3
+        } ?: return null
+        val k = keys(best); val cn = Regex("\\d+(?:\\.\\d+)?").findAll(best).map { it.value }.toSet()
+        return best.takeIf { w.count { it in k } + nums.count { it in cn } >= 2 || (w.size <= 1 && (w.any { it in k } || nums.any { it in cn })) }?.let(::rowLine)
+    }
+
+    /** The words of a book sentence to mark on its page: its meaning words and numbers. */
+    fun markTerms(sentence: String): List<String> =
+        (Regex("[\\p{L}][\\p{L}-]{3,}").findAll(sentence.lowercase()).map { it.value }.filter { it !in COMMON } +
+            Regex("\\d+(?:\\.\\d+)?").findAll(sentence).map { it.value }).distinct().take(14).toList()
+
     // ---------------- does the book back up each sentence? ----------------
 
     private val COMMON = setOf("should", "would", "could", "also", "used", "uses", "given", "give", "include", "includes", "including", "such", "these",

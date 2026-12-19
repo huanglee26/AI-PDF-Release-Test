@@ -611,6 +611,20 @@ class AnswerFlowTest {
         check("the page reaches the AI cleaned", ps3.any { it.contains("within 24 to 48 hours") && it.contains("- Clopidogrel 75 mg OD") })
     }
 
+    @Test fun aCitationOpensTheBooksSentence() {
+        val line = "Give aspirin within 24 to 48 hours [1]. Clopidogrel 75 mg once daily is an option [2], or cilostazol [2]."
+        check("part for [1]", AnswerKit.citedPart(line, 1) == "Give aspirin within 24 to 48 hours", AnswerKit.citedPart(line, 1))
+        check("part for [2]", AnswerKit.citedPart(line, 2) == "Clopidogrel 75 mg once daily is an option", AnswerKit.citedPart(line, 2))
+        check("part in a bullet", AnswerKit.citedPart("- **Dose:** Clopidogrel 75 mg OD [1, 2]", 2) == "Dose: Clopidogrel 75 mg OD", AnswerKit.citedPart("- **Dose:** Clopidogrel 75 mg OD [1, 2]", 2))
+        val page = "[Stroke › Treatment] Acute ischemic stroke. Aspirin within 24-48 hours after stroke onset is recommended. " +
+            "Anti platelet ° Clopidogrel 75 mg OD therapy ° Cilostazol 100 mg BID\n| Drug: Triflusal | Dose: 300 mg BID |"
+        check("sentence for aspirin", AnswerKit.bookSentence("Give aspirin within 24 to 48 hours", page) == "Aspirin within 24 to 48 hours after stroke onset is recommended.", AnswerKit.bookSentence("Give aspirin within 24 to 48 hours", page))
+        check("list item for clopidogrel", AnswerKit.bookSentence("Clopidogrel 75 mg once daily is an option", page) == "- Clopidogrel 75 mg OD therapy", AnswerKit.bookSentence("Clopidogrel 75 mg once daily is an option", page))
+        check("table row as a line", AnswerKit.bookSentence("Triflusal 300 mg twice daily", page) == "Drug: Triflusal · Dose: 300 mg BID", AnswerKit.bookSentence("Triflusal 300 mg twice daily", page))
+        check("nothing alike: none", AnswerKit.bookSentence("Paracetamol for fever", page) == null)
+        check("terms to mark", AnswerKit.markTerms("Clopidogrel 75 mg OD therapy").containsAll(listOf("clopidogrel", "75")))
+    }
+
     @Test fun misspeltTermsAreRespelled() {
         check("word list loads", (AnswerKit.english?.size ?: 0) > 50000)
         val src = "Aspirin within 24-48 hours after stroke onset (delayed until 24 hours in those given IV alteplase). Clopidogrel 75 mg OD, " +
