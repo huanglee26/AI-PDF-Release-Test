@@ -101,3 +101,10 @@ jobs:
             adb shell pidof com.makitian.aipdf >/dev/null || ! grep -q . crash.txt || { echo "THE APP CRASHED ON START"; exit 1; }
             ! grep -q "FATAL EXCEPTION" crash.txt
             grep -q "^OK (" checks.txt
+            adb shell am force-stop com.makitian.aipdf
+            adb shell "run-as com.makitian.aipdf sh -c 'mkdir -p files/crash && echo 1 > files/crash/opening && echo Test-crash-report > files/crash/crash_app.txt'"
+            adb shell monkey -p com.makitian.aipdf -c android.intent.category.LAUNCHER 1
+            sleep 10
+            adb shell uiautomator dump /sdcard/ui.xml >/dev/null; adb shell cat /sdcard/ui.xml > ui.xml
+            grep -o 'text="[^"]*"' ui.xml | head -20
+            grep -q "closed while opening" ui.xml && grep -q "Test-crash-report" ui.xml && echo "OPENING CRASH REPORT SHOWN" || { echo "THE OPENING CRASH REPORT DID NOT SHOW"; exit 1; }
