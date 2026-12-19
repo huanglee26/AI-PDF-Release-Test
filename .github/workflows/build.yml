@@ -32,7 +32,11 @@ jobs:
       - name: Shared code is the same in the phone and PC apps
         shell: bash
         run: for f in RichDoc Answers AnswerFlow StudyCore PenKit SearchKit SampleLibrary Rerank SearchCheckUi NoteKit Calc PdfTables FlowKit CalcUi TitleKit ResultKit ResultsUi PicStore; do diff <(tail -n +2 app/src/main/java/com/makitian/aipdf/$f.kt) <(tail -n +2 desktop/src/main/kotlin/aipdf/$f.kt) || exit 1; done
-      - run: gradle assembleDebug testDebugUnitTest --no-daemon --stacktrace -PndkVer=$NDK_VER -PcmakeVer=$CMAKE_VER
+      - name: List every pattern for the check on Android
+        run: python3 .github/regex_literals.py app/src/androidTest/java/com/makitian/aipdf/RegexLiterals.kt
+      - run: gradle assembleDebug assembleDebugAndroidTest testDebugUnitTest --no-daemon --stacktrace -PndkVer=$NDK_VER -PcmakeVer=$CMAKE_VER
+      - uses: actions/upload-artifact@v6
+        with: { name: android-checks, path: app/build/outputs/apk/androidTest/debug/*.apk }
       - uses: actions/upload-artifact@v6
         if: always()
         with: { name: screens, path: app/build/shots, if-no-files-found: ignore }
@@ -60,6 +64,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@v6
         with: { name: AI-PDF-apk, path: apk }
+      - uses: actions/download-artifact@v6
+        with: { name: android-checks, path: checks }
       - name: The last release's APK, to test an update over its data
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
@@ -87,5 +93,11 @@ jobs:
             adb logcat -d -b crash > crash.txt || true
             adb logcat -d | grep -E "AndroidRuntime|FATAL|aipdf" | tail -200 > log.txt || true
             echo "---- crash buffer ----"; cat crash.txt; echo "---- app log ----"; tail -80 log.txt
-            adb shell pidof com.makitian.aipdf && echo "APP IS RUNNING" || { echo "APP IS NOT RUNNING"; exit 1; }
+            adb shell pidof com.makitian.aipdf && echo "APP IS RUNNING" || echo "APP IS NOT RUNNING"
+            adb install -r checks/*.apk
+            adb shell am instrument -w -r com.makitian.aipdf.test/androidx.test.runner.AndroidJUnitRunner > checks.txt || true
+            grep -v -E "^INSTRUMENTATION_STATUS: (class|current|id|numtests|stream)=|^INSTRUMENTATION_STATUS_CODE" checks.txt | head -150
+            adb logcat -d | grep ONANDROID | head -60 || true
+            adb shell pidof com.makitian.aipdf >/dev/null || ! grep -q . crash.txt || { echo "THE APP CRASHED ON START"; exit 1; }
             ! grep -q "FATAL EXCEPTION" crash.txt
+            grep -q "^OK (" checks.txt

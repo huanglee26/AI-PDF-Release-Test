@@ -14,6 +14,8 @@ android {
         versionName = "1.11"
         // phones today are 64-bit ARM: shipping only that halves the download
         ndk { abiFilters += "arm64-v8a" }
+        // checks that run on an Android phone (an emulator in the GitHub workflow): Android's own regex engine and classes
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     // the build machine's installed NDK / CMake (set by the GitHub workflow)
     providers.gradleProperty("ndkVer").orNull?.takeIf { it.isNotBlank() }?.let { ndkVersion = it }
@@ -51,6 +53,9 @@ android {
 }
 
 dependencies {
+    androidTestImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.18.1")
     testImplementation("androidx.test.ext:junit:1.3.0")
