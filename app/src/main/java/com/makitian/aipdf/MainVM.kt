@@ -774,6 +774,12 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
     /** Sums the app works out itself (maintenance fluids, mg/kg and mL/kg amounts), shown above the AI's answer. */
     var calcOn by mutableStateOf(prefs.getBoolean("calc", true)); private set
     fun changeCalc(on: Boolean) { calcOn = on; prefs.edit().putBoolean("calc", on).apply() }
+    /** Settings → Use the AI for answers: off answers with search results only (as on a phone without a model), to test the indexing. */
+    var aiAnswers by mutableStateOf(prefs.getBoolean("ai_answers", true)); private set
+    fun changeAiAnswers(on: Boolean) { aiAnswers = on; prefs.edit().putBoolean("ai_answers", on).apply() }
+    /** A model is loaded and answers may use it. */
+    private val aiOn get() = aiAnswers && llm.ready
+
     /** Settings → Medical tools: off hides the medical calculators, dose sums and medical shortcuts (the app suits any course). */
     var medical by mutableStateOf(prefs.getBoolean("medical", true)); private set
     fun changeMedical(on: Boolean) { medical = on; prefs.edit().putBoolean("medical", on).apply() }
@@ -992,7 +998,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
         // the question before, itself joined to the one before it when it was a short follow-up (for "the weight is 70kg")
         val prevCase = msgs.filter { it.user }.map { it.text }.takeLast(2).let { if (it.size == 2) AnswerKit.followUp(it[1], it[0]) else it.lastOrNull() }
         // (search results without an AI model aren't an answer to build on)
-        val prevA = msgs.lastOrNull { !it.user }?.text?.takeIf { llm.ready && it.isNotBlank() && !ResultKit.isResults(it) }
+        val prevA = msgs.lastOrNull { !it.user }?.text?.takeIf { aiOn && it.isNotBlank() && !ResultKit.isResults(it) }
         if (!compare && (st == "quiz" || st == "cards" || StudyMaker.isRequest(question))) {
             val base = StudyMaker.fromQuestion(question, studyMax)
             val r = when (st) {
@@ -1012,7 +1018,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
         genJob = viewModelScope.launch(Dispatchers.IO) {
             // the model may still be loading (app just opened), or was let go to save memory: wait for it
             idleJob?.cancel()
-            if ((loadJob?.isActive == true) || (asleep && !llm.ready)) { reply.status = "Getting the AI model ready…"; wake() }
+            if (aiAnswers && ((loadJob?.isActive == true) || (asleep && !llm.ready))) { reply.status = "Getting the AI model ready…"; wake() }
             val t0 = System.currentTimeMillis()
             val lite = light
             // light mode: a hot phone gets a shorter answer from fewer passages; low memory frees the app's caches first
@@ -1026,10 +1032,10 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                 val question = Db.applyFixes(question, fixes)
                 val rq = if (prevQ != null && Db.terms(question).size < 4) "$question $prevQ" else question
                 // widen the search: built-in synonyms, plus the AI's own keywords when a model is loaded
-                if (llm.ready) reply.status = "Finding related terms…"
+                if (aiOn) reply.status = "Finding related terms…"
                 // the AI's extra words, minus everyday ones ("household", "years old") it may add
                 // (light mode skips this AI pass: the built-in synonyms still widen the search)
-                val aiWords = if (llm.ready && !lite) runCatching { SearchKit.keepKeywords(llm.keywords(rq), rq) }.getOrDefault("") else ""
+                val aiWords = if (aiOn && !lite) runCatching { SearchKit.keepKeywords(llm.keywords(rq), rq) }.getOrDefault("") else ""
                 reply.status = "Searching your library…"
                 // ages become age groups ("5 years old" → child): "years" and "old" are on almost every page
                 val srq = SearchKit.ageless(rq)
@@ -1069,7 +1075,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                 if (own.isNotEmpty() && hits.none { h -> own.any { t -> Regex("\\b${Regex.escape(t.take(maxOf(4, t.length - 2)))}", RegexOption.IGNORE_CASE).containsMatchIn(h.text) } })
                     hits = emptyList()
                 // no AI model: the results are the answer, so look wider (up to 30 passages across books; filters narrow them later)
-                if (!llm.ready && !compare && hits.isNotEmpty()) {
+                if (!aiOn && !compare && hits.isNotEmpty()) {
                     reply.status = "Reading the pages…"
                     val wide = runCatching { db.search(sq, qv, category, 30, core = Db.terms(SearchKit.ageless(question)), only = picked, question = rq,
                         rerank = rerankFor(rq), opts = SearchKit.Opts(focus = false)) }.getOrDefault(hits)
@@ -1078,7 +1084,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                 // "discuss / explain / overview" questions: also read the rest of the best section (next page)
                 val discuss = Regex("(?i)^\\s*(discuss|explain|describe|overview|summari[sz]e|tell me about|what (is|are)|approach to|management of|how (do|to) (manage|treat))\\b").containsMatchIn(question)
                 // tables on PDF pages, row by row; the best passages with the rest of their section from the pages around them
-                if (!compare && hits.isNotEmpty() && llm.ready) {
+                if (!compare && hits.isNotEmpty() && aiOn) {
                     reply.status = "Reading the pages…"
                     hits = withTables(hits).mapIndexed { i, h ->
                         if (i >= 3) h
@@ -1113,7 +1119,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                 val seeFig = llm.vision && figFile != null
                 when {
                     hits.isEmpty() -> reply.text = "Not found in your library. Try other words or a key term from the book."
-                    !llm.ready -> reply.text = if (compare) "No AI model loaded. Here is what each book says:"
+                    !aiOn -> reply.text = if (compare) (if (llm.ready) "AI answers are off (Settings). Here is what each book says:" else "No AI model loaded. Here is what each book says:")
                         else ResultKit.markdown(ResultKit.group(question, reply.terms, resultsIn(hits)), reply.terms, Formats::unit)
                     else -> {
                         // keep the whole request inside the model's memory: a page picture takes room too
@@ -1164,7 +1170,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
                     generating = false
                     CrashLog.crumb(null)
                     // Settings → Recent answers: how long it took, with which model, and the memory and heat at the end
-                    if (llm.ready && reply.text.isNotBlank()) runCatching {
+                    if (aiOn && reply.text.isNotBlank()) runCatching {
                         val secs = (System.currentTimeMillis() - t0) / 1000
                         logTiming("${secs}s · ${modelPath?.let { File(it).name.substringBefore('.').replace("-it", "") } ?: "-"}${if (lite) " (light)" else ""} · " +
                             "%.1f GB free".format(freeGb()) + (batteryC()?.let { " · ${it.toInt()} °C" } ?: "") + " · " + question.take(40))

@@ -40,7 +40,8 @@ fun boldTerms(text: String, terms: List<String>): AnnotatedString = buildAnnotat
 @Composable
 fun SearchResultsView(question: String, terms: List<String>, ins: List<ResultKit.In>, unit: (String) -> String, alsoSearched: List<String>,
                       onOpen: (ResultKit.In) -> Unit, onSearch: (String) -> Unit, onCalc: (() -> Unit)? = null, onSharper: (() -> Unit)? = null,
-                      onShare: ((String, List<ResultKit.In>) -> Unit)? = null, picture: (suspend (ResultKit.In) -> androidx.compose.ui.graphics.ImageBitmap?)? = null) {
+                      onShare: ((String, List<ResultKit.In>) -> Unit)? = null, picture: (suspend (ResultKit.In) -> androidx.compose.ui.graphics.ImageBitmap?)? = null,
+                      aiOff: Boolean = false) {
     val groups = remember(ins, question) { ResultKit.group(question, terms, ins) }
     var folder by remember { mutableStateOf<String?>(null) }
     var bookIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
@@ -58,7 +59,7 @@ fun SearchResultsView(question: String, terms: List<String>, ins: List<ResultKit
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("🔎 Search results", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-        Text("No AI model is loaded, so these are the best lines from your books. Tap a line to open the book at that page.",
+        Text((if (aiOff) "AI answers are off (Settings → Use the AI for answers)" else "No AI model is loaded") + ", so these are the best lines from your books. Tap a line to open the book at that page.",
             style = MaterialTheme.typography.bodySmall, color = muted)
         // filters (only those that would change something)
         val folders = groups.map { it.folder }.filter { it.isNotBlank() }.distinct()

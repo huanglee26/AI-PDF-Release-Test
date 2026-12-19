@@ -504,7 +504,8 @@ fun Messages(vm: MainVM, modifier: Modifier, onSource: (Hit, List<String>) -> Un
                             val note = if (pics.isEmpty()) "" else "\n\nPictures of these pages are attached: " + pics.joinToString(", ") { (p, _) -> "${p.book}, p. ${p.page}" } + "."
                             Figures.shareMany(ctx, t + note, pics.map { it.second })
                         } },
-                        picture = { r -> vm.pagePicture(r.fileId, r.page)?.let { f -> android.graphics.BitmapFactory.decodeFile(f.path)?.asImageBitmap() } })
+                        picture = { r -> vm.pagePicture(r.fileId, r.page)?.let { f -> android.graphics.BitmapFactory.decodeFile(f.path)?.asImageBitmap() } },
+                        aiOff = vm.modelReady && !vm.aiAnswers)
                     if (calcOpen) CalculatorsDialog(medical = vm.medical, onDismiss = { calcOpen = false })
                 } else if (m.text.isNotEmpty()) {
                     if (notFound) OutlinedCard(colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),

@@ -326,6 +326,9 @@ class AppState(private val scope: CoroutineScope) {
     /** Sums the app works out itself (maintenance fluids, mg/kg and mL/kg amounts), shown above the AI's answer. */
     var calcOn by mutableStateOf(prefs.getBoolean("calc", true)); private set
     fun changeCalc(on: Boolean) { calcOn = on; prefs.putBoolean("calc", on) }
+    /** Settings → Use the AI for answers: off answers with search results only (as without a model), to test the indexing. */
+    var aiAnswers by mutableStateOf(prefs.getBoolean("aiAnswers", true)); private set
+    fun changeAiAnswers(on: Boolean) { aiAnswers = on; prefs.putBoolean("aiAnswers", on) }
     /** Settings → Medical tools: off hides the medical calculators, dose sums and medical shortcuts (the app suits any course). */
     var medical by mutableStateOf(prefs.getBoolean("medical", true)); private set
     fun changeMedical(on: Boolean) { medical = on; prefs.putBoolean("medical", on) }
@@ -728,7 +731,7 @@ class AppState(private val scope: CoroutineScope) {
         // the question before, itself joined to the one before it when it was a short follow-up (for "the weight is 70kg")
         val prevCase = msgs.filter { it.user }.map { it.text }.takeLast(2).let { if (it.size == 2) AnswerKit.followUp(it[1], it[0]) else it.lastOrNull() }
         // (search results without an AI model aren't an answer to build on)
-        val prevA = msgs.lastOrNull { !it.user }?.text?.takeIf { ai != null && it.isNotBlank() && !ResultKit.isResults(it) }
+        val prevA = msgs.lastOrNull { !it.user }?.text?.takeIf { ai != null && aiAnswers && it.isNotBlank() && !ResultKit.isResults(it) }
         // "quiz me on …", "make flashcards on …", or the Quiz / Flashcards answer styles: make a study deck
         if (!compare && (st == "quiz" || st == "cards" || StudyMaker.isRequest(question))) {
             val base = StudyMaker.fromQuestion(question, studyMax)
@@ -747,9 +750,10 @@ class AppState(private val scope: CoroutineScope) {
         generating = true
         genJob = scope.launch(Dispatchers.IO) {
             // the model was let go to free memory (or is still loading): load it and wait
-            if (resting && ai == null) { reply.status = "Getting the AI model ready…"; modelPath?.let { if (File(it).exists()) loadModel(it) } }
-            loadJob?.let { if (it.isActive) { reply.status = "Getting the AI model ready…"; it.join() } }
-            val model = ai
+            if (aiAnswers && resting && ai == null) { reply.status = "Getting the AI model ready…"; modelPath?.let { if (File(it).exists()) loadModel(it) } }
+            if (aiAnswers) loadJob?.let { if (it.isActive) { reply.status = "Getting the AI model ready…"; it.join() } }
+            // Settings → Use the AI for answers off: answered as without a model (search results)
+            val model = if (aiAnswers) ai else null
             val t0 = System.currentTimeMillis()
             val lite = light && model != null
             try {
@@ -844,7 +848,7 @@ class AppState(private val scope: CoroutineScope) {
                 val see = model?.vision == true && fig != null
                 when {
                     hits.isEmpty() -> reply.text = "Not found in your library. Try other words or a key term from the book."
-                    model == null -> reply.text = if (compare) "No AI model loaded. Here is what each book says:\n\n" +
+                    model == null -> reply.text = if (compare) (if (ai != null) "AI answers are off (Settings). Here is what each book says:\n\n" else "No AI model loaded. Here is what each book says:\n\n") +
                             hits.mapIndexed { i, h -> "**[${i + 1}] ${h.book}, ${Formats.unit(h.kind)} ${h.page}**\n${h.text.take(600)}" }.joinToString("\n\n")
                         else ResultKit.markdown(ResultKit.group(question, reply.terms, resultsIn(hits)), reply.terms, Formats::unit)
                     else -> {
@@ -1368,7 +1372,8 @@ fun AskScreen(s: AppState, open: (Hit, List<String>) -> Unit) {
                                         f.writeText(t + if (pics.isEmpty()) "" else "\n\nPictures of these pages are attached: " + pics.joinToString(", ") { (r, _) -> "${r.book}, p. ${r.page}" } + ".")
                                     } }
                                 } },
-                                picture = { r -> s.pagePicture(r.fileId, r.page)?.let { pf -> org.jetbrains.skia.Image.makeFromEncoded(pf.readBytes()).toComposeImageBitmap() } })
+                                picture = { r -> s.pagePicture(r.fileId, r.page)?.let { pf -> org.jetbrains.skia.Image.makeFromEncoded(pf.readBytes()).toComposeImageBitmap() } },
+                                aiOff = s.modelReady && !s.aiAnswers)
                             if (calcOpen) CalculatorsDialog(medical = s.medical) { calcOpen = false }
                         } else if (m.text.isNotEmpty()) {
                             if (notFound) OutlinedCard(colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),

@@ -203,6 +203,14 @@ fun AnswerSettings(s: AppState) {
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
+            Text("Use the AI for answers")
+            Text("Off: questions are answered with search results only, the way a PC without an AI model sees them. Use it to test how well your books are indexed. The model stays downloaded.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(s.aiAnswers, { s.changeAiAnswers(it) })
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
             Text("Medical tools")
             Text("Medical calculators, dose sums, asking for the weight, and medical examples. Turn off to use the app for any course: " +
                 "search, answers, quizzes and the general calculators (percent, units, averages, GWA…) stay.",
