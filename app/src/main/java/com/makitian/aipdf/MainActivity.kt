@@ -90,8 +90,21 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         CrashLog.install(this)
         enableEdgeToEdge()
-        setContent { App(viewModel<MainVM>().also { vm = it }) }
+        // the last start closed the app while it opened: say so (with a report to share) before anything else, and open safely
+        val crash = CrashLog.openingCrash()
+        CrashLog.markStart()
+        if (crash == null) { show(); return }
+        CrashLog.safeStart = true
+        android.app.AlertDialog.Builder(this)
+            .setTitle("AI-PDF closed while opening")
+            .setMessage("Sorry about that. Please share this report so it can be fixed. This time the app opens without loading the AI model " +
+                "(it loads with your first question).\n\n" + crash.take(1200))
+            .setPositiveButton("Share report") { _, _ -> show(); shareText(this, crash) }
+            .setNegativeButton("Open the app") { _, _ -> show() }
+            .setCancelable(false)
+            .show()
     }
+    private fun show() { setContent { App(viewModel<MainVM>().also { vm = it }) } }
     // the AI model is released after a while in the background (frees memory) and ready again on return
     override fun onStart() { super.onStart(); vm?.onAppShown() }
     override fun onStop() { vm?.onAppHidden(); super.onStop() }

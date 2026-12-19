@@ -145,7 +145,8 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
         PDFBoxResourceLoader.init(app)
         viewModelScope.launch(Dispatchers.IO) { books = db.books(); db.loadLearned() }
         // the AI model loads a moment after the app opens, so the first screen appears smoothly
-        modelPath?.let { if (File(it).exists()) loadModel(it, delayMs = 1500) }
+        // (after a crash while opening: it loads with the first question)
+        modelPath?.let { if (File(it).exists()) { if (CrashLog.safeStart) { asleep = true; modelInfo = "Resting (loads again with your next question)" } else loadModel(it, delayMs = 1500) } }
         refreshDownloaded()
         // resume watching a download that was running when the app closed
         val id = prefs.getLong("dl", -1)
@@ -154,7 +155,7 @@ class MainVM(private val app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch(Dispatchers.IO) { refreshLists() }
         // picks up new / changed / deleted books on every start, but only starts the reader if something changed
-        startupSync()
+        if (!CrashLog.safeStart) startupSync()
         // follow the background reader (it runs in its own process)
         viewModelScope.launch(Dispatchers.IO) {
             var wasBusy = false

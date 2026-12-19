@@ -71,6 +71,27 @@ object CrashLog {
         return "Android says: $why. ${e.description ?: ""} (memory in use: ${e.pss / 1024} MB)"
     }
 
+    // ---- a crash while the app opens: reported before the screens are drawn, and the next start is a safe one ----
+
+    /** This start follows a crash while opening: the AI model and the library check wait (they load when needed). */
+    @Volatile var safeStart = false
+
+    /** The app is opening: marked until it has run for 20 seconds. */
+    fun markStart() {
+        runCatching { f("opening").writeText(System.currentTimeMillis().toString()) }
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ runCatching { f("opening").delete() } }, 20_000)
+    }
+
+    /** The report when the last run closed within 20 seconds of opening (not swiped away by the person); null otherwise. Cleared once read. */
+    fun openingCrash(): String? {
+        if (read("opening") == null) return null
+        runCatching { f("opening").delete() }
+        if (read("crash_app.txt") == null && closedByUser("app")) return null
+        val text = read("crash_app.txt") ?: (header() + "\nThe app closed while opening.\n" + (exitReason("app") ?: "(no error details)"))
+        runCatching { f("crash_app.txt").delete(); f("crumb_app").delete() }
+        return text
+    }
+
     /** A report from the last run of the app or the background reader, if one crashed. Cleared once read. */
     /** True when the last report was only about background reading, which recovers by itself. */
     @Volatile var backgroundOnly = false; private set
