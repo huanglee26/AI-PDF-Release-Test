@@ -571,7 +571,8 @@ class AnswerFlowTest {
         val ai = AnswerKit.readable(rebuilt!!)
         check("wrapped label and bullets in one row", ai.contains("| Treatment: Anti platelet therapy | Recommendation: Clopidogrel 75 mg OD; Cilostazol 100 mg BID; Triflusal 300 mg BID |"), ai)
         check("wrapped text stays in its row", ai.contains("| Treatment: Severe HPN | Recommendation: If SBP >220 or DBP >120 mmHg, then lower the BP by 15% within the first 24 hours |"), ai)
-        check("range in a row", ai.contains("Aspirin within 24 to 48 hours after stroke onset is recommended (but delayed until 24 hours after IV alteplase)"), ai)
+        check("a row keeps its ranges as written", ai.contains("Aspirin within 24-48 hours after stroke onset is recommended (but delayed until 24 hours after IV alteplase)"), ai)
+        check("a row's range label kept", AnswerKit.readable("| Weight (kg): 10-20 kg | Hourly: 40 mL |") == "| Weight (kg): 10-20 kg | Hourly: 40 mL |")
         check("text around kept", ai.startsWith("Stroke care\n") && ai.endsWith("\nNext section"), ai)
     }
 

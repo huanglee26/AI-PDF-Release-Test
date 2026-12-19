@@ -62,7 +62,7 @@ object AnswerCheck {
         Probe("What is the algorithm for fever in a young infant?", listOf(n("admit"), n("culture")), Kind.ALGORITHM),
     )
 
-    private val NOT_FOUND = Regex("(?i)not found in your library|(?:books?|sources?|library) (?:do(?:es)?n['’]t|do(?:es)? not) (?:cover|mention|include|contain|say|specify|provide|give|state|address)|not covered|no information")
+    private val NOT_FOUND = Regex("(?i)not found in your library|(?:books?|sources?|library) (?:do(?:es)?n['’]t|do(?:es)? not) (?:cover|mention|include|contain|say|specify|provide|give|state|address)|not covered|no information|(?:is|are) not (?:provided|given|mentioned|covered|stated) in (?:the |your )?(?:sources?|books?|library)|no source (?:provides|gives|mentions|says))")
 
     /** The answer's facts are right (for "not found" questions: it says so instead of answering). */
     fun right(p: Probe, answer: String): Boolean {

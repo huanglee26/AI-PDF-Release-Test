@@ -120,8 +120,8 @@ Rules:
 
     /**
      * A book page as the AI should read it: list bullets (•, ▪, a lone ° or a stray "0" used as a bullet) become "; " in a table row
-     * and new lines elsewhere, and ranges are written out ("24-48 hours" → "24 to 48 hours"): a small AI that reads "24-48" can
-     * write "2448" or "248 to 488". No number is changed.
+     * and new lines elsewhere, and ranges outside table rows are written out ("24-48 hours" → "24 to 48 hours"): a small AI that
+     * reads "24-48" can write "2448" or "248 to 488". No number is changed.
      */
     fun readable(t: String): String {
         val bullets = BULLET.containsMatchIn(t)
@@ -133,7 +133,8 @@ Rules:
                 // "BID 0 Triflusal 300 mg": a "0" between list items where the page also has real bullets
                 l = LONE_BULLET.replace(l) { if (row) "; " else "\n- " }
             }
-            RANGE.replace(l) { m -> "${m.groupValues[1]} to ${m.groupValues[2]}" }.replace(Regex("(:|\\|)\\s*;\\s*"), "$1 ")
+            // (not in a table row: there "10-20 kg" is the row's label, which a small AI reads best as it is)
+            (if (row) l else RANGE.replace(l) { m -> "${m.groupValues[1]} to ${m.groupValues[2]}" }).replace(Regex("(:|\\|)\\s*;\\s*"), "$1 ")
         }.replace(Regex("\n{3,}"), "\n\n")
     }
 
