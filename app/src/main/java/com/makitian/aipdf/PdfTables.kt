@@ -53,7 +53,8 @@ object PdfTables {
     }
 
     /** A block of lines laid out in columns: at least a header and 2 rows, short cells, numbers in the rows. */
-    private class Table(val from: Int, val to: Int, val cols: List<Float>)
+    /** [long]: short labels in the first column, longer text in the others (a guideline's "Drug | What to give" table). */
+    private class Table(val from: Int, val to: Int, val cols: List<Float>, val long: Boolean = false)
 
     private fun tables(ls: List<Line>, h: Float): List<Table> {
         val out = ArrayList<Table>()
@@ -72,7 +73,10 @@ object PdfTables {
             val cols = ArrayList<MutableList<Float>>()
             starts.forEach { x -> if (cols.isNotEmpty() && x - cols.last().last() < h * 1.5f) cols.last() += x else cols += mutableListOf(x) }
             val lined = cols.filter { it.size * 2 >= multi.size }.map { it.average().toFloat() }
-            if (multi.size >= 3 && short && numbers && lined.size >= 2) out += Table(i, j, lined)
+            // long text beside short labels: the labels (first column) are short, and most rows have a label
+            val labels = if (lined.size >= 2) multi.mapNotNull { l -> l.cells.firstOrNull()?.takeIf { kotlin.math.abs(it.x1 - lined[0]) < h * 1.5f } } else emptyList()
+            val long = !short && lined.size >= 2 && labels.size * 2 >= multi.size && labels.map { it.text.length }.sorted()[labels.size / 2] <= 30
+            if (multi.size >= 3 && (short || long) && numbers && lined.size >= 2) out += Table(i, j, lined, long)
             i = j + 1
         }
         return out
@@ -80,7 +84,9 @@ object PdfTables {
 
     /** A one-cell line under a row that sits in one of its later columns: the rest of a cell that wrapped. */
     private fun continues(l: Line, header: List<Cell>, h: Float) =
-        l.cells.size == 1 && header.drop(1).any { kotlin.math.abs(it.x1 - l.cells[0].x1) < h * 1.5f }
+        l.cells.size == 1 && (header.drop(1).any { kotlin.math.abs(it.x1 - l.cells[0].x1) < h * 1.5f } ||
+            // a label that wrapped ("Anti platelet" / "therapy"): the first column again, starting with a small letter
+            (header.isNotEmpty() && kotlin.math.abs(header[0].x1 - l.cells[0].x1) < h * 1.5f && l.cells[0].text.firstOrNull()?.isLowerCase() == true))
 
     /** The table written one row per line, with the column names (from the first row, when it has no numbers). */
     private fun rows(ls: List<Line>, t: Table, h: Float): List<String> {
@@ -92,6 +98,9 @@ object PdfTables {
             l.cells.forEach { c -> val n = col(c); row[n] = (row[n] + " " + c.text).trim() }
             if (l.cells.size == 1 && grid.isNotEmpty() && continues(l, ls[t.from].cells, h)) {
                 val n = col(l.cells[0]); grid.last()[n] = (grid.last()[n] + " " + l.cells[0].text).trim()
+            } else if (grid.isNotEmpty() && (row[0].firstOrNull()?.isLowerCase() == true || (t.long && row[0].isEmpty()))) {
+                // a row that goes on over several lines: a label that wrapped ("Anti platelet" / "therapy"), or in a long table a line with no label
+                row.indices.forEach { n -> if (row[n].isNotEmpty()) grid.last()[n] = (grid.last()[n] + " " + row[n]).trim() }
             } else grid += row
         }
         val head = grid.first().takeIf { r -> r.none { c -> c.any { it.isDigit() } } && r.count { it.isNotEmpty() } >= 2 }

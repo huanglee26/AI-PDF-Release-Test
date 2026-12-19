@@ -113,6 +113,30 @@ Rules:
 
     private fun isTable(t: String) = t.lines().count { it.trimStart().startsWith("| ") } >= 2
 
+    private val BULLET = Regex("(?<![\\d°])\\s*[•●▪■◦➢►▸✓✔\uF0B7\uF0A7\uF076\uF0D8]\\s*(?=\\S)|(?<![\\d\\s])\\s+°\\s+(?=[A-Za-z(])|^\\s*°\\s+(?=[A-Za-z(])",
+        RegexOption.MULTILINE)
+    private val LONE_BULLET = Regex("(?<=[A-Za-z)])\\s+[0oO]\\s+(?=[A-Z][a-z])")
+    private val RANGE = Regex("(?<![\\dA-Za-z.,/:-])(\\d{1,3}(?:\\.\\d+)?)\\s?[-–]\\s?(\\d{1,3}(?:\\.\\d+)?)(?![\\d/:]|[.,]\\d|\\s?[-–]\\s?\\d)")
+
+    /**
+     * A book page as the AI should read it: list bullets (•, ▪, a lone ° or a stray "0" used as a bullet) become "; " in a table row
+     * and new lines elsewhere, and ranges are written out ("24-48 hours" → "24 to 48 hours"): a small AI that reads "24-48" can
+     * write "2448" or "248 to 488". No number is changed.
+     */
+    fun readable(t: String): String {
+        val bullets = BULLET.containsMatchIn(t)
+        return t.lines().joinToString("\n") { l0 ->
+            val row = l0.trimStart().startsWith("| ")
+            var l = l0
+            if (bullets) {
+                l = BULLET.replace(l) { m -> if (m.range.first == 0 || l.substring(0, m.range.first).isBlank()) "- " else if (row) "; " else "\n- " }
+                // "BID 0 Triflusal 300 mg": a "0" between list items where the page also has real bullets
+                l = LONE_BULLET.replace(l) { if (row) "; " else "\n- " }
+            }
+            RANGE.replace(l) { m -> "${m.groupValues[1]} to ${m.groupValues[2]}" }.replace(Regex("(:|\\|)\\s*;\\s*"), "$1 ")
+        }.replace(Regex("\n{3,}"), "\n\n")
+    }
+
     /** The sources for the prompt, with a total size cap so long questions can't overload the model. */
     private fun sources(q: String, hits: List<Src>, max: Int, firstMax: Int = max, cap: Int? = null) = buildString {
         val words = SearchKit.words(q)
@@ -121,11 +145,12 @@ Rules:
         var budget = cap ?: (max * maxOf(5, hits.size) + (firstMax - max))
         hits.forEachIndexed { i, h ->
             // a table is never cut: half a table gives wrong numbers
-            val table = isTable(h.text)
-            val room = if (table) maxOf(minOf(if (i == 0) firstMax else max, budget), minOf(h.text.length, 2400)) else minOf(if (i == 0) firstMax else max, budget)
+            val page = readable(h.text)
+            val table = isTable(page)
+            val room = if (table) maxOf(minOf(if (i == 0) firstMax else max, budget), minOf(page.length, 2400)) else minOf(if (i == 0) firstMax else max, budget)
             if (room < 150) return@forEachIndexed
             // a long page: the part around the question's words, not just its start
-            val text = (if (h.text.length > room) SearchKit.trim(h.text, words, room) else h.text).take(room)
+            val text = (if (page.length > room) SearchKit.trim(page, words, room) else page).take(room)
             budget -= text.length
             val peds = if (h.pediatric) " — PEDIATRIC" else ""
             append("[${i + 1}] (${h.book}, ${h.unit} ${h.page}$peds) $text\n\n")

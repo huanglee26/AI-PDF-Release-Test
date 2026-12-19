@@ -538,6 +538,43 @@ class AnswerFlowTest {
         check("a right answer is unchanged", ok == "- Clopidogrel 75 mg OD [1].", ok)
     }
 
+    @Test fun bookTextIsMadeReadableForTheAi() {
+        val r = AnswerKit.readable("Aspirin within 24-48 hours after onset. Anti platelet ° Clopidogrel 75 mg OD therapy ° Cilostazol 100 mg BID 0 Triflusal 300 mg BID\n" +
+            "Fever 38 °C or 38° C. pH 7.35–7.45, IL-6 and CD4-8, year 1990-2000, 2026-12-19, ratio 1:2, BP 140/90.")
+        check("range written out", r.contains("within 24 to 48 hours") && r.contains("pH 7.35 to 7.45"), r)
+        check("bullets become lines", r.contains("\n- Clopidogrel 75 mg OD therapy") && r.contains("\n- Cilostazol 100 mg BID") && r.contains("\n- Triflusal 300 mg BID"), r)
+        check("degrees kept", r.contains("38 °C") && r.contains("38° C"), r)
+        check("names, years, dates and ratios kept", r.contains("IL-6") && r.contains("CD4-8") && r.contains("1990-2000") && r.contains("2026-12-19") && r.contains("1:2") && r.contains("140/90"), r)
+        val row = AnswerKit.readable("| Treatment: Anti platelet therapy | Give: ° Clopidogrel 75 mg OD ° Cilostazol 100 mg BID 0 Triflusal 300 mg BID |")
+        check("bullets in a table row", row == "| Treatment: Anti platelet therapy | Give: Clopidogrel 75 mg OD; Cilostazol 100 mg BID; Triflusal 300 mg BID |", row)
+        check("no bullets: a lone 0 stays", AnswerKit.readable("Grade 0 Stage I") == "Grade 0 Stage I")
+        // the numbers the AI sees are the same numbers
+        val nums = { t: String -> Regex("\\d+(?:\\.\\d+)?").findAll(t).map { it.value }.toList() }
+        val page = "Aspirin within 24-48 hours ° Clopidogrel 75 mg OD ° Cilostazol 100 mg BID 0 Triflusal 300 mg BID, pH 7.35–7.45"
+        check("numbers unchanged (but a bullet 0)", nums(AnswerKit.readable(page)) == nums(page).filterIndexed { k, n -> !(n == "0" && k == 4) }, AnswerKit.readable(page))
+        // a guideline table: short labels on the left, long text on the right, a label that wraps, bullets that wrap
+        val gs = ArrayList<PdfTables.Glyph>()
+        fun put(t: String, x: Float, y: Float) { t.forEachIndexed { i, ch -> if (ch != ' ') gs += PdfTables.Glyph(ch, x + i * 5f, y, x + i * 5f + 4.5f, y + 9f) } }
+        val lines = listOf(
+            Triple(0f, "Treatment", "Recommendation"),
+            Triple(12f, "Aspirin", "Aspirin within 24-48 hours after stroke onset is recommended"),
+            Triple(24f, "", "(but delayed until 24 hours after IV alteplase)"),
+            Triple(36f, "Anti platelet", "° Clopidogrel 75 mg OD"),
+            Triple(48f, "therapy", "° Cilostazol 100 mg BID"),
+            Triple(60f, "", "0 Triflusal 300 mg BID"),
+            Triple(72f, "Severe HPN", "If SBP >220 or DBP >120 mmHg, then lower the BP by 15%"),
+            Triple(84f, "", "within the first 24 hours"))
+        lines.forEach { (y, a, b) -> if (a.isNotEmpty()) put(a, 0f, y); put(b, 200f, y) }
+        val flat = "Stroke care\n" + lines.joinToString("\n") { (_, a, b) -> listOf(a, b).filter { it.isNotEmpty() }.joinToString(" ") } + "\nNext section"
+        val rebuilt = PdfTables.rebuild(flat, gs)
+        check("long table rebuilt", rebuilt != null, flat)
+        val ai = AnswerKit.readable(rebuilt!!)
+        check("wrapped label and bullets in one row", ai.contains("| Treatment: Anti platelet therapy | Recommendation: Clopidogrel 75 mg OD; Cilostazol 100 mg BID; Triflusal 300 mg BID |"), ai)
+        check("wrapped text stays in its row", ai.contains("| Treatment: Severe HPN | Recommendation: If SBP >220 or DBP >120 mmHg, then lower the BP by 15% within the first 24 hours |"), ai)
+        check("range in a row", ai.contains("Aspirin within 24 to 48 hours after stroke onset is recommended (but delayed until 24 hours after IV alteplase)"), ai)
+        check("text around kept", ai.startsWith("Stroke care\n") && ai.endsWith("\nNext section"), ai)
+    }
+
     @Test fun misspeltTermsAreRespelled() {
         check("word list loads", (AnswerKit.english?.size ?: 0) > 50000)
         val src = "Aspirin within 24-48 hours after stroke onset (delayed until 24 hours in those given IV alteplase). Clopidogrel 75 mg OD, " +
