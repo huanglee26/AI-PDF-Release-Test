@@ -131,7 +131,9 @@ class AnswerFlow(
         // a small AI can miss the one line that answers: the line sharing most words with the question (with a number) goes in too
         val w = AnswerKit.meaning(q)
         val best = lines.indices.maxByOrNull { k -> val l = lines[k].second; w.count { l.lowercase().contains(it) } * 10 + (if (l.any(Char::isDigit)) 1 else 0) }
-        val ids = if (best != null && best !in ids0 && ids0.size < 3 && w.count { lines[best].second.lowercase().contains(it) } >= 2 && lines[best].second.any(Char::isDigit))
+        val topic = AnswerKit.topic(q)
+        val ids = if (best != null && best !in ids0 && ids0.size < 3 && w.count { lines[best].second.lowercase().contains(it) } >= 2 && lines[best].second.any(Char::isDigit) &&
+            (topic.isEmpty() || topic.any { lines[best].second.lowercase().contains(it) }))
             ids0 + best else ids0
         return AnswerKit.bookAnswer(sum, lines, ids)
     }
