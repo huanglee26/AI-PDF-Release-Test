@@ -105,12 +105,14 @@ jobs:
             ! grep -q "FATAL EXCEPTION" crash.txt
             grep -q "^OK (" checks.txt
             adb shell am force-stop com.makitian.aipdf
+            sleep 2
             adb shell "run-as com.makitian.aipdf mkdir -p files/crash"
             echo 1 | adb shell "run-as com.makitian.aipdf sh -c 'cat > files/crash/opening'"
             echo Test-crash-report | adb shell "run-as com.makitian.aipdf sh -c 'cat > files/crash/crash_app.txt'"
             adb shell "run-as com.makitian.aipdf ls -la files/crash"
+            adb shell pm grant com.makitian.aipdf android.permission.POST_NOTIFICATIONS || true
             adb logcat -c
-            adb shell monkey -p com.makitian.aipdf -c android.intent.category.LAUNCHER 1
+            adb shell am start -S -W -n com.makitian.aipdf/.MainActivity
             sleep 12
             adb logcat -d | grep -E "AIPDF|AndroidRuntime|System.err|aipdf.*Exception" | head -40
             adb shell dumpsys window | grep -E "mCurrentFocus|mFocusedApp" | head -3
